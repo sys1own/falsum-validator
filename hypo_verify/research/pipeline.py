@@ -1,0 +1,1163 @@
+"""Linear 5-stage hypothesis pipeline (replaces the legacy cyclic 9-stage agent loop).
+
+  Stage 1  literature grounding    research/search.py            (bounded, before sealing)
+  Stage 2  compile + seal          nl/frontend.py, nl_plan.py    (unified v2 NL compiler)
+  Stage 3  sandboxed execution     runtime/kernel_runner.py      (AST allow-list + OS isolation)
+  Stage 4  8-gate epistemic audit  research/epistemic.py         (+ archetype adapters)
+  Stage 5  vault + report          research/vault.py, reporter   (atomic, digest-checked)
+
+There is no code synthesis, healing or accretion here: a sealed kernel either passes
+every static and dynamic gate or the run ends in a typed, committed terminal verdict.
+``HypothesisPipeline.execute`` wraps the whole flow in ``TotalBoundaryAdapter`` so every
+boundary fault lifts into a ``VerdictReceipt`` instead of an HTTP 500.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import hashlib
+import inspect
+import json
+import logging
+import math
+import os
+import re
+import time
+import traceback
+import uuid
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Literal, Optional, Tuple
+
+from ..config import env_get
+from ..ir.evidence import AbsorbingVerdictState, InconclusiveReasonCode, VerdictReceipt
+from ..ir.total_fsm import TotalBoundaryAdapter, classify_exception_to_reason
+from ..llm.errors import LLMProviderError, backoff_delay
+from ..runtime.isolation import validate_kernel_ast_allowlist
+from ..runtime.kernel_runner import KernelExecutionError, IsolatedKernelRunner
+from ..runtime.purity import instrument_purity, purity_audit_from_diag
+from ..runtime.research_reference import ReferenceError
+from ..schemas.research import (
+    FeasibilityAssessment,
+    ResearchBlueprint,
+    SimulationResult,
+    VerificationContract,
+)
+from .horizon import _reconcile_time_horizon, program_has_temporal_equations
+from .invariants import (
+    PreWriteGuardError,
+    RESERVED_NAMES,
+    eval_invariant,
+    invariant_env,
+    observed_terms,
+)
+from .scientific_integrity import observed_roundoff_scales, validate_protocol, validate_variant_schemes
+from .search import LiteratureSearchClient, compute_literature_digest, retrieve_before_sealing
+from .slot_schema import validate_contract_faithfulness, validate_contract_slots, validate_slot_writes
+from .smt import check_invariants_consistent
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_INITIAL_STATE = [1.0] * 16
+_VAULT_STATUS_VERIFIED = {"VERIFIED", "VERIFIED_DISCOVERY", "VERIFIED_BOUNDARY_DISCOVERY"}
+_TERMINAL_VERDICTS = {"VERIFIED_FALSIFICATION", "VERIFIED_BOUNDARY_DISCOVERY", "VERIFIED_DISCOVERY"}
+_REFUSAL_VERDICTS = {"REFUSED_IMPOSSIBLE", "REFUSED_UNSUITABLE"}
+_NEEDS_CLARIFICATION = "NEEDS_CLARIFICATION"
+MAX_EXECUTIONS = 2  # one execution plus at most one precision refinement (Lyapunov b_exec <= 2)
+
+ProgressFn = Callable[[str, Dict[str, Any]], Awaitable[None]]
+LLMFn = Callable[[str], Awaitable[Optional[str]]]
+
+
+# --------------------------------------------------------------------------- helpers shared with
+# the archetype adapters (default_verification.py, stochastic_equilibrium.py, epistemic.py)
+def v9_transpiler_violations(code: str) -> List[str]:
+    """AST allow-list check applied to every sealed kernel before it can run."""
+    return validate_kernel_ast_allowlist(code, require_simulation_step=True)
+
+
+def _lower_kernel(code_template: str) -> Tuple[None, None]:
+    """No compiler stage exists; adapters execute through ``bridge.run_python``."""
+    return None, None
+
+
+def contracts_through_stage(bp: ResearchBlueprint, stage: int = 1) -> List[VerificationContract]:
+    """Sealed blueprints carry a single stage, so every contract applies."""
+    return list(bp.contracts or [])
+
+
+def code_hash(code: str) -> str:
+    return hashlib.blake2b(code.encode(), digest_size=32).hexdigest()
+
+
+def _sha256(code: str) -> str:
+    return hashlib.sha256(code.encode("utf-8")).hexdigest()
+
+
+# --------------------------------------------------------------------------- typed stage results
+@dataclass(frozen=True)
+class LiteratureStageResult:
+    items: list[dict[str, Any]]
+    digest: str
+    status: Literal["OK", "EMPTY", "DEADLINE", "DISABLED", "ERROR"]
+
+
+@dataclass(frozen=True)
+class CompileStageResult:
+    feasibility: Optional[FeasibilityAssessment]
+    blueprint: Optional[ResearchBlueprint]
+    sealed_sciir: Any
+    nl_report: dict[str, Any]
+    analyses: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class ExecutionStageResult:
+    kernel_code: str
+    executed_module_digest: str
+    simulation_results: list[SimulationResult]
+    telemetry: dict[str, float]
+    purity_audit: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class AuditStageResult:
+    epistemic_verdict: str
+    certificate: dict[str, Any]
+    gate_summary: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class PipelineReceipt:
+    run_uid: str
+    run_id: str
+    status: str  # COMPLETED | REFUSED | NEEDS_CLARIFICATION | FAILED
+    epistemic_verdict: str
+    report_markdown: str
+    vault_dir: Optional[Path]
+    verdict_receipt: dict[str, Any]
+
+
+@dataclass
+class ResearchPlanningFailure:
+    run_id: str
+    meaningfulness_certificate: Any
+    status: str = "INCONCLUSIVE_UNVERIFIED"
+    epistemic_verdict: str = "INCONCLUSIVE_UNVERIFIED"
+    blueprint: None = None
+    feasibility: Any = None
+    report: str = ""
+
+
+@dataclass
+class ResearchRunState:
+    blueprint: ResearchBlueprint
+    stage: str = "Ingest"
+    results: List[SimulationResult] = field(default_factory=list)
+    memory: List[Dict[str, Any]] = field(default_factory=list)
+    aborted: bool = False
+    status: str = "PENDING"  # VERIFIED | FAILED | REFUSED | ABORTED | <epistemic verdict>
+    research_stage: int = 1
+    literature: List[Dict[str, Any]] = field(default_factory=list)
+    refusal: Optional[Dict[str, Any]] = None
+    report: Optional[str] = None
+    ihcg: Any = None
+    meaningfulness_certificate: Any = None
+    canonical_signature: Any = None
+    epistemic_verdict: str = "INCONCLUSIVE_UNVERIFIED"
+    preserved_vs_enforced: Dict[str, Any] = field(default_factory=dict)
+    heal_count: int = 0  # kept for certificate/audit compatibility; the pipeline never heals
+    precision_refined: bool = False
+    executed_module_digest: Optional[str] = None
+    accepted_repairs: List[str] = field(default_factory=list)
+    last_error: Optional[str] = None
+    checkpoint_path: Optional[str] = None
+
+    def snapshot(self) -> Dict[str, Any]:
+        bp = self.blueprint
+        cert = self.meaningfulness_certificate
+        return {
+            "blueprint_id": bp.blueprint_id,
+            "title": bp.title,
+            "stage": self.stage,
+            "status": self.status,
+            "research_stage": self.research_stage,
+            "target_research_stages": bp.target_research_stages,
+            "verified_layers": [layer.layer_id for layer in bp.verified_layers],
+            "evolution_history": [h.model_dump() for h in bp.evolution_history],
+            "round": len(self.memory) + (1 if self.results else 0),
+            "aborted": self.aborted,
+            "checkpoint_path": self.checkpoint_path,
+            "refusal": self.refusal,
+            "report": self.report,
+            "epistemic_verdict": self.epistemic_verdict,
+            "heal_count": self.heal_count,
+            "meaningfulness_certificate": cert.model_dump(mode="json") if cert else None,
+            "results": [r.model_dump() for r in self.results],
+        }
+
+
+# --------------------------------------------------------------------------- telemetry helpers
+def _l2(xs: List[float]) -> float:
+    return math.sqrt(sum(x * x for x in xs)) if xs else 0.0
+
+
+def _telemetry(run: Dict[str, Any], initial: List[float]) -> Dict[str, float]:
+    state = run["state"]
+    finite = bool(run.get("finite", True))
+    tel = {
+        "execution_time_ms": max(0.0, float(run.get("execution_time_ms", 0.0))),
+        "steps": float(run.get("steps", 0)),
+        "finite": 1.0 if finite else 0.0,
+        "initial_l2": _l2(initial),
+    }
+    if finite and state:
+        drift = float(max(abs(a - b) for a, b in zip(state, initial)))
+        tel.update(final_min=float(min(state)), final_max=float(max(state)),
+                   final_mean=float(sum(state) / len(state)), final_l2=_l2(state),
+                   final_norm=_l2(state), max_abs_change=drift, energy_drift=drift)
+    else:
+        nan = float("nan")
+        tel.update(final_min=nan, final_max=nan, final_mean=nan, final_l2=nan,
+                   final_norm=nan, max_abs_change=nan, energy_drift=nan)
+    return tel
+
+
+def _json_safe(tel: Dict[str, float]) -> Dict[str, float]:
+    return {k: (v if isinstance(v, (int, float)) and math.isfinite(v) else -1.0) for k, v in tel.items()}
+
+
+def _aggregate_telemetry(results: Iterable[SimulationResult]) -> Dict[str, float]:
+    out: Dict[str, float] = {}
+    for result in results or []:
+        for key, value in (getattr(result, "telemetry", {}) or {}).items():
+            if isinstance(value, (int, float)) and math.isfinite(value):
+                out[key] = float(value)
+    return out
+
+
+def _fmt_vec(values: List[float], limit: int = 4) -> str:
+    vals = [float(v) for v in values]
+    if len(vals) <= 2 * limit:
+        return "[" + ", ".join(f"{v:.6g}" for v in vals) + "]"
+    head = ", ".join(f"{v:.6g}" for v in vals[:limit])
+    tail = ", ".join(f"{v:.6g}" for v in vals[-limit:])
+    return f"[{head}, ...({len(vals)} values)..., {tail}]"
+
+
+def _counterexample_context(run: Dict[str, Any]) -> str:
+    state = run.get("state") or []
+    return (f"final_state={_fmt_vec(state)}; trace_min={_fmt_vec(run.get('trace_min', state))}; "
+            f"trace_max={_fmt_vec(run.get('trace_max', state))}; "
+            f"first_nonfinite_step={run.get('first_nonfinite_step', -1)}")
+
+
+def kernel_mode_for_blueprint(bp: ResearchBlueprint) -> str:
+    """``custom_discrete_map`` for novel discrete-time update laws, else the RK4/ODE stepping mode."""
+    evidence = getattr(bp, "structured_evidence", None)
+    stepper = str(getattr(evidence, "recommended_stepper", "") or "").strip().lower() if evidence is not None else ""
+    text = f"{getattr(bp, 'falsifiable_hypothesis', '') or ''} {getattr(bp, 'title', '') or ''}"
+    if stepper in _CUSTOM_STEPPERS or _DISCRETE_MAP_RE.search(text):
+        return "custom_discrete_map"
+    return "rk4_ode"
+
+
+_DISCRETE_MAP_RE = re.compile(
+    r"discrete[\s_\-]*(?:time|map|gradient)|gonzalez|biorthogonal|automata|metriplectic|symplectic|"
+    r"strang|verlet|cayley|fixed[\s_\-]*point|discrete[\s_\-]*update", re.IGNORECASE)
+_CUSTOM_STEPPERS = {
+    "custom_discrete_map", "discrete_map", "discrete_gradient", "gonzalez", "biorthogonal",
+    "symplectic_verlet", "metriplectic", "semi_implicit_euler", "monte_carlo_xoshiro", "hin_exact_reduction",
+}
+
+
+def _declared_initial_state(contract: VerificationContract, bp: ResearchBlueprint) -> List[float]:
+    """The sealed contract's own initial vector, padded to every mapped slot (no guessing)."""
+    initial = list(contract.initial_state if contract.initial_state is not None else DEFAULT_INITIAL_STATE)
+    top = max((i for i in (bp.variable_map or {}).values() if isinstance(i, int)), default=-1)
+    if top >= len(initial) and top < 4096:
+        initial.extend([0.0] * (top - len(initial) + 1))
+    return initial
+
+
+def _format_literature(items: List[Dict[str, Any]], limit: int = 6, max_chars: int = 2800) -> str:
+    """Bounded evidence digest handed to the Stage-1 derivation prompt."""
+    lines: List[str] = []
+    used = 0
+    for it in items[:limit]:
+        if not isinstance(it, dict):
+            continue
+        year = f" ({it.get('year')})" if it.get("year") else ""
+        summary = str(it.get("summary") or "")[:220]
+        eqs = "; ".join(str(e) for e in (it.get("equations") or [])[:2])[:160]
+        consts = it.get("constants") or {}
+        const_bits = ", ".join(f"{k}={v}" for k, v in list(consts.items())[:4])[:120] if isinstance(consts, dict) else ""
+        extra = f" [eqs: {eqs}]" if eqs else ""
+        extra += f" [consts: {const_bits}]" if const_bits else ""
+        line = f"- [{it.get('source')}] {it.get('title')}{year}: {summary}{extra}"
+        if used + len(line) + 1 > max_chars and lines:
+            break
+        lines.append(line[:max_chars])
+        used += len(line) + 1
+    return "\n".join(lines) if lines else "(none retrieved)"
+
+
+# --------------------------------------------------------------------------- pipeline
+class HypothesisPipeline:
+    """Runs one hypothesis through Stages 1-5 and reports through ``progress_cb`` (SSE v2.0)."""
+
+    def __init__(self, workspace: Path, progress_cb: Optional[ProgressFn] = None,
+                 llm_planner: Optional[LLMFn] = None, llm_fast: Optional[LLMFn] = None,
+                 search_client: Optional[LiteratureSearchClient] = None,
+                 abort_flag: Optional[Callable[[], bool]] = None,
+                 workspace_root: Optional[Path] = None,
+                 verification_runner: Optional[Callable[..., Any]] = None,
+                 llm_formalizer: Optional[LLMFn] = None,
+                 preretrieved_literature: Optional[List[Dict[str, Any]]] = None,
+                 literature_digest: Optional[str] = None,
+                 nl_caller: Optional[Any] = None):
+        self.nl_caller = nl_caller
+        self._preretrieved_literature = list(preretrieved_literature) if preretrieved_literature is not None else None
+        self._literature_digest = literature_digest
+        self.workspace = Path(workspace)
+        self.progress_cb = progress_cb
+        self._provider_failure: Optional[BaseException] = None
+        self.llm_planner = self._retry_provider(llm_planner)
+        self.llm_formalizer = self._retry_provider(llm_formalizer) if llm_formalizer is not None else self.llm_planner
+        self.llm_fast = self.llm_planner if llm_fast is llm_planner else self._retry_provider(llm_fast)
+        if search_client is None:
+            offline = env_get("OFFLINE") == "1" or (
+                "PYTEST_CURRENT_TEST" in os.environ and env_get("RESEARCH_SEARCH_LIVE") != "1")
+            search_client = LiteratureSearchClient(offline=offline)
+        self.search_client = search_client
+        self.abort_flag = abort_flag
+        root = Path(workspace_root) if workspace_root else (
+            self.workspace.parent if self.workspace.name == "research" else self.workspace)
+        self.workspace_root = root
+        self.bridge = IsolatedKernelRunner(root / ".hypo" / "scratch" / "kernel")
+        self.retrieved_sources: List[Dict[str, Any]] = []
+        self._retrieved_source_keys: set = set()
+        self.blueprint: Optional[ResearchBlueprint] = None
+        self.planner_result: Optional[Dict[str, Any]] = None
+        self._runtime_purity: Dict[str, Any] = {}
+        if verification_runner is None:
+            from .default_verification import DefaultVerificationRunner
+            verification_runner = DefaultVerificationRunner(self)
+        self.verification_runner = verification_runner
+
+    # -- plumbing -------------------------------------------------------------------------------
+    def _retry_provider(self, callback):
+        if callback is None:
+            return None
+
+        async def complete(prompt):
+            if self._provider_failure is not None:
+                raise self._provider_failure
+            for attempt in range(3):
+                try:
+                    result = callback(prompt)
+                    return await result if inspect.isawaitable(result) else result
+                except LLMProviderError as error:
+                    if not error.retryable or attempt == 2:
+                        self._provider_failure = error
+                        raise
+                    await asyncio.sleep(backoff_delay(attempt))
+        return complete
+
+    def _record_literature(self, items: Iterable[Dict[str, Any]]) -> int:
+        added = 0
+        for item in items or []:
+            key = "|".join(str((item or {}).get(k) or "") for k in ("source", "title", "url"))
+            if not key.strip("|") or key in self._retrieved_source_keys:
+                continue
+            self._retrieved_source_keys.add(key)
+            self.retrieved_sources.append(dict(item))
+            added += 1
+        return added
+
+    def _literature_count(self) -> int:
+        return len(self.retrieved_sources)
+
+    async def _emit(self, channel: str, event: str, data: Dict[str, Any]) -> None:
+        if self._provider_failure is not None:
+            raise self._provider_failure
+        if self.progress_cb is not None:
+            await self.progress_cb(channel, {"event": event, **data, "event_version": "2.0"})
+
+    async def emit_activity(self, stage: str, step: str, message: str, level: str = "info",
+                            telemetry: Optional[Dict[str, Any]] = None) -> None:
+        await self._emit("activity_log", "activity", {
+            "timestamp": datetime.now(timezone.utc).isoformat(), "stage": stage, "step": step,
+            "message": message, "level": level, "literature_count": self._literature_count(),
+            "telemetry": telemetry or {}})
+
+    def _aborted(self, state: Optional[ResearchRunState] = None) -> bool:
+        flagged = self.abort_flag is not None and bool(self.abort_flag())
+        if flagged and state is not None:
+            state.aborted = True
+        return flagged or bool(state and state.aborted)
+
+    async def _stage(self, state: ResearchRunState, name: str, tag: Dict[str, Any]) -> None:
+        state.stage = name
+        await self._emit("accelerator_log", "kernel_stage", {**tag, "stage": name})
+
+    # -- Stage 1: literature -----------------------------------------------------------------------
+    async def literature_stage(self, question: str, *, deadline_s: Optional[float] = None) -> LiteratureStageResult:
+        kwargs: Dict[str, Any] = {"progress_cb": self.progress_cb}
+        if deadline_s is not None:
+            kwargs["deadline_s"] = deadline_s
+        try:
+            items, digest, status = await retrieve_before_sealing(question, self.search_client, **kwargs)
+        except Exception as exc:  # noqa: BLE001 - retrieval never fails a run
+            logger.warning("literature stage failed: %s", exc)
+            return LiteratureStageResult([], compute_literature_digest([]), "ERROR")
+        self._record_literature(items)
+        return LiteratureStageResult(list(items), digest, status)  # type: ignore[arg-type]
+
+    async def _literature_search(self, queries: List[str], tag: Dict[str, Any]) -> List[Dict[str, Any]]:
+        if self.search_client is None:
+            for q in queries:
+                await self._emit("search_log", "query", {**tag, "query": q, "results": 0, "note": "search client disabled"})
+            return []
+        from .search import is_numerical_method_query, strip_internal_diagnostic_tokens
+        bp = self.blueprint
+        bp_text = f"{bp.research_prompt} {bp.title} {bp.falsifiable_hypothesis}" if bp is not None else ""
+        out: List[Dict[str, Any]] = []
+        for q in queries:
+            q = strip_internal_diagnostic_tokens(q)
+            if not q:
+                continue
+            await self._emit("search_log", "query", {**tag, "query": q})
+            await self.emit_activity("INGEST", "literature_query", f"Querying multi-channel literature for '{q}'...")
+            ctx = q if is_numerical_method_query(q) else (f"{bp_text} {q}".strip() if bp_text else q)
+            try:
+                try:
+                    hits = await asyncio.to_thread(self.search_client.search, q, 3, None, ctx)
+                except TypeError:  # custom clients without prompt routing
+                    hits = await asyncio.to_thread(self.search_client.search, q, 3)
+            except Exception as exc:  # noqa: BLE001
+                await self._emit("search_log", "search_error", {**tag, "query": q, "error": str(exc)[:200]})
+                continue
+            for h in hits:
+                out.append(dict(h.__dict__))
+                badge = getattr(h, "badge", "") or h.source
+                await self._emit("search_log", "paper", {
+                    **tag, "query": q, "source": h.source, "badge": badge, "title": h.title[:200],
+                    "year": h.year, "url": h.url, "citation_count": getattr(h, "citation_count", None)})
+                if getattr(h, "tldr", ""):
+                    await self._emit("search_log", "insight", {
+                        **tag, "source": h.source, "badge": badge, "title": h.title[:120], "insight": h.tldr[:400]})
+                for eq in (getattr(h, "equations", None) or [])[:4]:
+                    await self._emit("search_log", "equation", {
+                        **tag, "source": h.source, "badge": badge, "title": h.title[:120], "latex": str(eq)[:400]})
+        return out
+
+    async def _ingest(self, state: ResearchRunState, tag: Dict[str, Any]) -> None:
+        bp = state.blueprint
+        queries = list(bp.search_queries)
+        await self._emit("search_log", "ingest", {
+            **tag, "hypothesis": bp.falsifiable_hypothesis, "queries": queries, "query_source": "blueprint"})
+        if self._preretrieved_literature is not None:
+            fresh = list(self._preretrieved_literature)
+            self._record_literature(fresh)
+            await self._emit("search_log", "literature_reused", {
+                **tag, "count": len(fresh), "literature_digest": self._literature_digest or ""})
+        else:
+            fresh = await self._literature_search(queries, tag)
+        merged: List[Dict[str, Any]] = []
+        seen: set = set()
+        for h in list(state.literature) + list(fresh or []):
+            if not isinstance(h, dict):
+                continue
+            h.setdefault("stage", 1)
+            title = re.sub(r"[^a-z0-9]+", " ", str(h.get("title") or "").lower()).strip()
+            url = str(h.get("url") or "").strip().lower().rstrip("/")
+            key = ("title", h.get("source"), h.get("badge"), title) if title else ("url", url)
+            if key not in seen:
+                seen.add(key)
+                merged.append(h)
+        state.literature = merged
+        from .extractor import QuantitativeInsightExtractor, extract_parameters_from_text
+        extractor = QuantitativeInsightExtractor()
+        for h in state.literature:
+            summary = str(h.get("summary") or "")
+            blob = f"{h.get('title') or ''}. {summary}".strip() if summary else ""
+            if not blob:
+                continue
+            src = str(h.get("source") or "literature")
+            eqs = list(h.get("equations") or [])
+            known = {str(x) for x in eqs}
+            for eq in extractor.equations_from_text(blob, source=src):
+                lhs = str(getattr(eq, "lhs", "") or "").strip()
+                rhs = str(getattr(eq, "rhs_latex", "") or getattr(eq, "rhs_python_hint", "") or "").strip()
+                text = f"{lhs} = {rhs}" if (lhs and rhs) else ""
+                if text and text not in known:
+                    known.add(text)
+                    eqs.append(text)
+            if eqs:
+                h["equations"] = eqs[:12]
+            params = extract_parameters_from_text(blob, source=src)
+            if params:
+                h.setdefault("constants", {}).update(
+                    {p.name: p.si_value for p in params[:8] if p.name not in (h.get("constants") or {})})
+        by_source: Dict[str, int] = {}
+        for h in state.literature:
+            name = str(h.get("source") or "unknown")
+            by_source[name] = by_source.get(name, 0) + 1
+        await self.emit_activity(
+            "INGEST", "literature_hit", f"Ingested {len(state.literature)} sources (by_source={by_source}).",
+            telemetry={"source_breakdown": by_source})
+
+    # -- Stage 2: compile + seal ---------------------------------------------------------------------
+    async def compile_stage(self, question: str, literature: str = "", *, assume_feasible: bool = False) -> CompileStageResult:
+        from .nl_plan import plan_with_nl_frontend
+
+        async def _progress(event: str, payload: Dict[str, Any]) -> None:
+            await self._emit("activity_log", event, payload)
+
+        planned = await plan_with_nl_frontend(
+            question, nl_caller=self.nl_caller, literature=literature,
+            progress_cb=_progress, assume_feasible=assume_feasible)
+        self.planner_result = planned
+        return CompileStageResult(
+            feasibility=planned.get("feasibility"), blueprint=planned.get("blueprint"),
+            sealed_sciir=planned.get("sealed_sciir"), nl_report=planned.get("nl_report") or {},
+            analyses=planned.get("equilibrium_analytics") or {})
+
+    async def plan_and_run(self, question: str):
+        """Stages 1-5 from a natural-language question (legacy entry kept for the server/CLI)."""
+        from .epistemic import incomplete_certificate
+        from .vault import ResearchVaultManager
+        self._provider_failure = None
+        try:
+            lit = await self.literature_stage(question)
+            planned = await self.compile_stage(question, _format_literature(lit.items))
+            if self._provider_failure is not None:
+                raise self._provider_failure
+            feas = planned.feasibility
+            verdict = str(getattr(getattr(feas, "verdict", None), "value", getattr(feas, "verdict", None)) or "").upper()
+            if planned.blueprint is None and (verdict in _REFUSAL_VERDICTS or verdict == _NEEDS_CLARIFICATION):
+                run_id = ("refused_" if verdict in _REFUSAL_VERDICTS else "clarify_") + uuid.uuid4().hex
+                rationale = getattr(feas, "rationale", "") or ""
+                violated = getattr(feas, "violated_boundary", "") or ""
+                questions = list(getattr(feas, "questions", []) or [])
+                title = "Research Request Refused" if verdict in _REFUSAL_VERDICTS else "Clarification Needed"
+                report_md = f"# {title} ({verdict})\n\n**Violated Boundary:** {violated}\n\n{rationale}\n"
+                if questions:
+                    report_md += "\n" + "\n".join(f"- {q}" for q in questions) + "\n"
+                certificate = incomplete_certificate(
+                    run_id, question, verdict,
+                    diagnostics={"feasibility": feas.model_dump(mode="json") if hasattr(feas, "model_dump") else str(feas)})
+                await self._emit("accelerator_log", "research_completed", dict(
+                    epistemic_verdict=verdict, reason=verdict,
+                    meaningfulness_certificate=certificate.model_dump(mode="json")))
+                return ResearchPlanningFailure(run_id=run_id, meaningfulness_certificate=certificate, status=verdict,
+                                               epistemic_verdict=verdict, blueprint=None, feasibility=feas, report=report_md)
+            blueprint = ResearchBlueprint.model_validate(planned.blueprint) if not isinstance(planned.blueprint, ResearchBlueprint) else planned.blueprint
+            if self._preretrieved_literature is None:
+                self._preretrieved_literature = list(lit.items)
+                self._literature_digest = lit.digest
+        except (LLMProviderError, ValueError, SyntaxError, TypeError, RuntimeError) as error:
+            self._provider_failure = None
+            run_id = "planning_" + uuid.uuid4().hex
+            if isinstance(error, LLMProviderError):
+                reason = "LLM_PROVIDER_RETRIES_EXHAUSTED" if error.retryable else "LLM_PROVIDER_ERROR"
+                detail = reason
+            else:
+                reason, detail = "PLANNING_VALIDATION_FAILED", str(error)
+            diagnostics = dict(error_type=type(error).__name__, error=detail,
+                               validation_attempts=list(getattr(error, "validation_attempts", ())))
+            certificate = incomplete_certificate(run_id, question, reason, diagnostics=diagnostics)
+            directory = ResearchVaultManager(self.workspace_root).run_dir(run_id)
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "meaningfulness_certificate.json").write_text(certificate.model_dump_json(indent=2), encoding="utf-8")
+            (directory / "report.md").write_text(f"# Research planning did not complete\n\n{reason}\n\n{detail}\n", encoding="utf-8")
+            (directory / "metadata.json").write_text(json.dumps(dict(
+                run_id=run_id, status="INCONCLUSIVE_UNVERIFIED", failure_reason=reason,
+                planning_error=detail, diagnostics=diagnostics)), encoding="utf-8")
+            await self._emit("accelerator_log", "research_completed", dict(
+                epistemic_verdict="INCONCLUSIVE_UNVERIFIED", reason=reason,
+                meaningfulness_certificate=certificate.model_dump(mode="json")))
+            return ResearchPlanningFailure(run_id, certificate)
+        return await self.run(blueprint)
+
+    async def execute(self, question: str, *, run_uid: Optional[str] = None) -> PipelineReceipt:
+        """Total entry point: always returns a committed receipt, never raises."""
+        uid = run_uid or uuid.uuid4().hex[:12]
+        holder: Dict[str, Any] = {}
+
+        async def _body() -> VerdictReceipt:
+            outcome = await self.plan_and_run(question)
+            holder["outcome"] = outcome
+            return self._verdict_receipt(outcome)
+
+        receipt = await TotalBoundaryAdapter.execute(_body)
+        outcome = holder.get("outcome")
+        verdict = str(getattr(outcome, "epistemic_verdict", None) or "INCONCLUSIVE_UNVERIFIED")
+        if outcome is None:
+            status = "FAILED"
+        elif isinstance(outcome, ResearchPlanningFailure):
+            status = "NEEDS_CLARIFICATION" if outcome.status == _NEEDS_CLARIFICATION else (
+                "REFUSED" if outcome.status in _REFUSAL_VERDICTS else "FAILED")
+        else:
+            status = {"REFUSED": "REFUSED", "FAILED": "FAILED", "ABORTED": "FAILED"}.get(outcome.status, "COMPLETED")
+        run_id = getattr(getattr(outcome, "blueprint", None), "blueprint_id", None) or getattr(outcome, "run_id", "") or ""
+        vault_dir = None
+        if run_id:
+            from .vault import ResearchVaultManager
+            candidate = ResearchVaultManager(self.workspace_root).run_dir(run_id)
+            vault_dir = candidate if candidate.exists() else None
+        return PipelineReceipt(run_uid=uid, run_id=run_id, status=status, epistemic_verdict=verdict,
+                               report_markdown=str(getattr(outcome, "report", "") or ""),
+                               vault_dir=vault_dir, verdict_receipt=receipt.model_dump(mode="json"))
+
+    @staticmethod
+    def _verdict_receipt(outcome: Any) -> VerdictReceipt:
+        verdict = str(getattr(outcome, "epistemic_verdict", "") or "INCONCLUSIVE_UNVERIFIED")
+        state_map = {
+            "VERIFIED_DISCOVERY": AbsorbingVerdictState.VERIFIED,
+            "VERIFIED_BOUNDARY_DISCOVERY": AbsorbingVerdictState.VERIFIED,
+            "COMPUTED_NO_CLAIM": AbsorbingVerdictState.VERIFIED,
+            "VERIFIED_FALSIFICATION": AbsorbingVerdictState.FALSIFIED,
+            "REFUSED_IMPOSSIBLE": AbsorbingVerdictState.REFUTED_FEASIBILITY,
+            "REFUSED_UNSUITABLE": AbsorbingVerdictState.REFUTED_FEASIBILITY,
+        }
+        terminal = state_map.get(verdict, AbsorbingVerdictState.INCONCLUSIVE_ILL_POSED)
+        bp = getattr(outcome, "blueprint", None)
+        cert = getattr(outcome, "meaningfulness_certificate", None)
+        reason = getattr(cert, "failure_reason", None) if cert is not None else None
+        return VerdictReceipt(
+            terminal_state=terminal, reason_code=InconclusiveReasonCode.NONE,
+            sciir_commitment_blake3=str(getattr(bp, "sciir_commitment_blake3", "") or ""),
+            kernel_commitment_blake3=str(getattr(outcome, "executed_module_digest", "") or ""),
+            summary=f"{verdict}" + (f": {reason}" if reason else ""),
+        ).finalize_commitment()
+
+    # -- run (Stages 3-5 for a sealed blueprint) -------------------------------------------------------
+    async def run(self, blueprint: ResearchBlueprint) -> ResearchRunState:
+        from ..llm.telemetry import _ACTIVE_SESSION, llm_telemetry_scope
+        if _ACTIVE_SESSION.get() is None:
+            with llm_telemetry_scope(run_id=blueprint.blueprint_id):
+                return await self._run_scoped(blueprint)
+        return await self._run_scoped(blueprint)
+
+    async def _run_scoped(self, blueprint: ResearchBlueprint) -> ResearchRunState:
+        self._provider_failure = None
+        from .epistemic import compile_blueprint_ihcg, incomplete_certificate
+        from .formal_evidence import attach_formal_evidence
+        ingest_error = None
+        try:
+            blueprint = attach_formal_evidence(blueprint)
+        except (ValueError, SyntaxError) as error:
+            ingest_error = str(error)
+        self.blueprint = blueprint
+        state = ResearchRunState(blueprint=blueprint)
+        self._runtime_purity = {}
+        if ingest_error:
+            return await self._conclude_unverified(state, f"FORMAL_INGEST_REJECTED: {ingest_error}")
+        try:
+            state.ihcg = compile_blueprint_ihcg(blueprint)
+        except ValueError as error:
+            return await self._conclude_unverified(state, str(error))
+        if state.ihcg is not None:
+            await self._evaluate_epistemic(state, phase="deductive", code=blueprint.code_template)
+            if state.epistemic_verdict == "VERIFIED_FALSIFICATION":
+                state.status = state.epistemic_verdict
+                await self._emit_report(state)
+                return state
+        refusal = await self._feasibility_gate(state)
+        if refusal:
+            return state
+        await self.emit_activity("FEASIBILITY", "gate_passed", "Feasibility gate passed; starting verified execution.")
+        try:
+            await self._execute_stage(state)
+            if not getattr(state, "_report_emitted", False):
+                await self._emit_report(state)
+            return state
+        except Exception as exc:  # noqa: BLE001 - total boundary: never lose a run to an exception
+            return await self._handle_exception(state, exc)
+        finally:
+            try:
+                self.bridge.cleanup_scratch()
+            except Exception:  # noqa: BLE001
+                pass
+
+    async def _conclude_unverified(self, state: ResearchRunState, reason: str) -> ResearchRunState:
+        from .epistemic import incomplete_certificate
+        bp = state.blueprint
+        state.meaningfulness_certificate = incomplete_certificate(bp.blueprint_id, bp.falsifiable_hypothesis, reason)
+        state.epistemic_verdict = "INCONCLUSIVE_UNVERIFIED"
+        state.status = "INCONCLUSIVE_UNVERIFIED"
+        await self._emit_report(state)
+        return state
+
+    async def _feasibility_gate(self, state: ResearchRunState) -> bool:
+        """Return True when the run was refused (report already emitted)."""
+        from .feasibility import _heuristic_verdict, override_refusal_for_computational_benchmark
+        bp = state.blueprint
+        raw = getattr(getattr(bp, "feasibility", None), "verdict", None)
+        verdict = str(getattr(raw, "value", raw) or "").upper()
+        if verdict in ("OPTIMAL_DIRECT", "REFORMULATED_SURROGATE"):
+            return False
+        text = f"{bp.title}. {bp.falsifiable_hypothesis}"
+        if verdict in _REFUSAL_VERDICTS and bp.feasibility is not None:
+            overridden = override_refusal_for_computational_benchmark(text, bp.feasibility)
+            if str(getattr(overridden.verdict, "value", overridden.verdict)).upper() == "REFORMULATED_SURROGATE":
+                state.blueprint = self.blueprint = bp.model_copy(update={"feasibility": overridden})
+                return False
+            state.refusal = bp.feasibility.model_dump()
+        else:
+            gate = _heuristic_verdict(text)
+            if not str(gate.verdict.value).upper().startswith("REFUSED"):
+                return False
+            state.refusal = gate.model_dump()
+        state.status = "REFUSED"
+        await self._emit("search_log", "refused", {"feasibility": state.refusal})
+        await self._emit_report(state)
+        return True
+
+    # -- Stage 3: guarded execution --------------------------------------------------------------------
+    def _prewrite_guard(self, state: ResearchRunState, code: str) -> Optional[str]:
+        bp = state.blueprint
+        try:
+            validate_contract_slots(bp.contracts, bp.variable_map)
+            validate_slot_writes(code, bp.variable_map, bp.slot_roles)
+            validate_contract_faithfulness(bp.contracts, bp.variable_map, prompt=bp.research_prompt,
+                                           code=code, require_sweep_coverage=False)
+        except (ValueError, SyntaxError, ReferenceError) as error:
+            return f"PreWrite_Guard: {error}"
+        violations = v9_transpiler_violations(code)
+        if violations:
+            return "PreWrite_Guard: " + "; ".join(violations)
+        return None
+
+    async def _horizon_guard(self, state: ResearchRunState, code: str, tag: Dict[str, Any]) -> Optional[str]:
+        """Temporal models must honour the requested physical horizon and visit every protocol phase."""
+        bp = state.blueprint
+        view = {**bp.model_dump(), "code_template": code, "unified_module_code": code}
+        if not program_has_temporal_equations(view):
+            return None
+        committed = bool(getattr(bp, "sciir_commitment_blake3", None)
+                         or (isinstance(bp.ihcg_evidence, dict) and bp.ihcg_evidence.get("sciir_commitment_blake3")))
+        schedule = ((bp.ihcg_evidence.get("evidence") or {}).get("forcing_schedule")) if isinstance(bp.ihcg_evidence, dict) else None
+        for contract in bp.contracts:
+            expected = _reconcile_time_horizon({**view, "contracts": [contract.model_dump()]}, bp.research_prompt)["contracts"][0]
+            if not math.isclose(contract.dt * contract.steps, expected["dt"] * expected["steps"], rel_tol=1e-12):
+                prefix = "COMPILER_INVARIANT" if committed else "SCIENTIFIC_INTEGRITY"
+                return f"PreWrite_Guard: {prefix}: horizon mismatch for {contract.contract_id}"
+            coverage = await asyncio.to_thread(validate_protocol, code, contract, bp.research_prompt, forcing_schedule=schedule)
+            if coverage:
+                await self._emit("accelerator_log", "phase_coverage", {**tag, "contract_id": contract.contract_id, "coverage": coverage})
+        schemes = await asyncio.to_thread(validate_variant_schemes, code, bp, list(bp.contracts))
+        if schemes:
+            await self._emit("accelerator_log", "integration_schemes", {**tag, "schemes": schemes})
+        return None
+
+    async def _execute_stage(self, state: ResearchRunState) -> None:
+        bp = state.blueprint
+        code = bp.unified_module_code or bp.code_template
+        tag = {"round": 1, "research_stage": 1, "attempt": 1}
+        await self._stage(state, "Ingest", tag)
+        await self._ingest(state, tag)
+        if self._aborted(state):
+            state.status = "ABORTED"
+            return
+        # Stage 3a: static gates
+        await self._stage(state, "PreWrite_Guard", tag)
+        failure = self._prewrite_guard(state, code)
+        if failure is None:
+            try:
+                failure = await self._horizon_guard(state, code, tag)
+            except (ValueError, SyntaxError, ReferenceError) as error:
+                failure = f"PreWrite_Guard: {error}"
+        if failure:
+            await self._emit("accelerator_log", "guard_reject", {**tag, "violations": [failure]})
+            return await self._fail(state, failure)
+        try:
+            from ..runtime.isolation import run_isolated_kernel_smoke
+            await asyncio.to_thread(run_isolated_kernel_smoke, code, dt=0.01, timeout_s=8.0, validate_ast=True)
+        except Exception as exc:  # noqa: BLE001
+            msg = f"PreWrite_Guard python_smoke: {type(exc).__name__}: {exc}"
+            await self._emit("accelerator_log", "guard_reject", {**tag, "violations": [msg]})
+            return await self._fail(state, msg)
+        await self._emit("accelerator_log", "guard_pass", {**tag, "kernel_bytes": len(code)})
+        await self._stage(state, "SMT_Concolic_Verify", tag)
+        for contract in bp.contracts:
+            report = check_invariants_consistent([i.assertion for i in contract.invariants])
+            await self._emit("goi_stream", "smt", {
+                **tag, "contract_id": contract.contract_id, "ok": report.satisfiable, "checked": report.checked,
+                "engine": report.engine, "unsat_core": report.unsat_core})
+            if not report.satisfiable:
+                state.status = "REFUSED"
+                state.refusal = {
+                    "verdict": "REFUSED_IMPOSSIBLE",
+                    "rationale": "Z3 proved the contract's invariants mutually unsatisfiable; no simulation can satisfy them.",
+                    "violated_boundary": "contradictory SMT constraints", "unsat_core": report.unsat_core,
+                    "reformulation": "Drop or relax one of the conflicting invariants."}
+                await self._emit("search_log", "refused", {**tag, "feasibility": state.refusal})
+                await self._emit_report(state)
+                return
+        if self._aborted(state):
+            state.status = "ABORTED"
+            return
+        # Stage 3b: dynamic execution (+ Stage 4 audit; one bounded precision refinement allowed)
+        for attempt in range(1, MAX_EXECUTIONS + 1):
+            tag = {"round": attempt, "research_stage": 1, "attempt": attempt}
+            await self._stage(state, "Sandbox_Execute", tag)
+            state.executed_module_digest = _sha256(code)
+            state.blueprint = state.blueprint.model_copy(update={"unified_module_code": code})
+            kernel_mode = kernel_mode_for_blueprint(state.blueprint)
+            state.results = [await self._execute_contract(state.blueprint, code, c, "execute_step", kernel_mode, tag)
+                             for c in state.blueprint.contracts]
+            for r in state.results:
+                await self._emit("accelerator_log", "result", {
+                    **tag, "contract_id": r.contract_id, "status": r.status,
+                    "execution_time_ms": round(r.execution_time_ms, 3), "telemetry": _json_safe(r.telemetry),
+                    "counterexample": r.failure_counterexample})
+            verified = sum(1 for r in state.results if r.status == "VERIFIED")
+            await self.emit_activity(
+                "STAGE_1_EXEC", "sandbox_step",
+                f"Sandbox execution complete: {len(state.results)} contract run(s), {verified} VERIFIED.",
+                telemetry=_json_safe(_aggregate_telemetry(state.results)))
+            if state.ihcg is None or state.ihcg.claimless:
+                break
+            await self._stage(state, "Epistemic_Audit", tag)
+            decision = await self._evaluate_epistemic(state, phase="post_execution", code=code, contracts=state.blueprint.contracts)
+            if state.epistemic_verdict in _TERMINAL_VERDICTS or state.epistemic_verdict == "INCONCLUSIVE_UNVERIFIED":
+                break
+            if decision is not None and decision.action == "REFINE_PRECISION_ONCE" and not state.precision_refined \
+                    and attempt < MAX_EXECUTIONS:
+                state.precision_refined = True
+                continue
+            if decision is not None and decision.action == "REFLEX_HEAL":
+                return await self._fail(state, decision.reason, verdict="INCONCLUSIVE_UNVERIFIED")
+            break
+        if state.ihcg is not None and not state.ihcg.claimless:
+            state.status = state.epistemic_verdict
+        elif state.results and all(r.status == "VERIFIED" for r in state.results):
+            state.status = "VERIFIED"
+        else:
+            failed = next((r for r in state.results if r.status != "VERIFIED"), None)
+            state.status = "FAILED"
+            if failed is not None:
+                state.last_error = f"{failed.status} on {failed.contract_id}: {failed.failure_counterexample}"
+
+    async def _fail(self, state: ResearchRunState, reason: str, *, verdict: str = "INCONCLUSIVE_UNVERIFIED") -> None:
+        from .epistemic import incomplete_certificate
+        bp = state.blueprint
+        state.last_error = reason
+        state.status = "FAILED"
+        state.epistemic_verdict = verdict
+        state.meaningfulness_certificate = incomplete_certificate(bp.blueprint_id, bp.falsifiable_hypothesis, reason)
+
+    async def _run_kernel(self, code: str, initial: List[float], contract: VerificationContract, entry: str,
+                          kernel_mode: str, trace_slots: tuple = ()) -> Dict[str, Any]:
+        kw: Dict[str, Any] = {}
+        if kernel_mode != "rk4_ode":
+            kw["kernel_mode"] = kernel_mode
+        if trace_slots:
+            kw["trace_slots"] = trace_slots
+        return await asyncio.to_thread(
+            self.bridge.run_python, instrument_purity(code), initial, contract.dt, contract.steps, entry,
+            contract.timeout_seconds, contract.max_memory_mb, **kw)
+
+    async def _execute_contract(self, bp: ResearchBlueprint, code: str, contract: VerificationContract, entry: str,
+                                kernel_mode: str, tag: Dict[str, Any]) -> SimulationResult:
+        start = time.perf_counter()
+        initial = _declared_initial_state(contract, bp)
+        telemetry: Dict[str, float] = {}
+        counterexample: Optional[str] = None
+        status = "ERROR"
+        try:
+            if contract.target_backend == "multi_variant" and any("variants" in str(i.assertion) for i in contract.invariants):
+                raise PreWriteGuardError("VARIANT_RUNNER_UNAVAILABLE: multi-variant execution is not part of this build")
+            pack = bp.ihcg_evidence or {}
+            reductions = {n: e for n, e in pack.get("evidence", {}).get("equations", {}).items()
+                          if e.get("kind") in {"TRAJECTORY_MAX", "TRAJECTORY_MIN"}}
+            trace_slots = tuple(bp.variable_map[e["state_symbol"]] for e in reductions.values())
+            schedule_data = pack.get("evidence", {}).get("forcing_schedule")
+            if schedule_data:
+                from .forcing import apply_forcing, forcing_grid, merge_segment_result
+                from .meaningfulness import ForcingSchedule
+                schedule = ForcingSchedule.model_validate_json(json.dumps(schedule_data))
+                run, vector = None, initial
+                for count, values in forcing_grid(schedule, bp.variable_map, contract.dt, contract.steps):
+                    segment = await self._run_kernel(code, apply_forcing(vector, values),
+                                                     contract.model_copy(update={"steps": count}), entry, kernel_mode, trace_slots)
+                    run = merge_segment_result(run, segment)
+                    if not segment.get("finite"):
+                        break
+                    vector = segment["state"]
+            else:
+                run = await self._run_kernel(code, initial, contract, entry, kernel_mode, trace_slots)
+            if reductions:
+                from .meaningfulness import quadratic_peak
+                run["state"] = list(run["state"])
+                for column, (name, equation) in enumerate(reductions.items()):
+                    source = bp.variable_map[equation["state_symbol"]]
+                    samples = [initial[source], *[row[column] for row in run["trace_values"]]]
+                    times = [i * contract.dt for i in range(len(samples))]
+                    value = quadratic_peak(times, samples, minimum=equation["kind"] == "TRAJECTORY_MIN")[0]
+                    target = bp.variable_map[name]
+                    run["state"][target] = value
+                    run["trace_min"][target] = min(initial[target], value)
+                    run["trace_max"][target] = max(initial[target], value)
+            telemetry = _telemetry(run, initial)
+            if "diag" in run:
+                domain_tag = f"stage1/{kernel_mode}/{contract.contract_id}"
+                audit = purity_audit_from_diag(run["diag"], domain_tag=domain_tag, static_purity_passed=False,
+                                               violations=("ARENA_PURITY_NOT_CERTIFIED",))
+                self._runtime_purity[domain_tag] = audit
+                for key in ("total_steps", "preserved_steps", "projected_steps", "stabilized_steps", "enforcement_ratio"):
+                    telemetry[f"purity_{key}"] = float(getattr(audit, key))
+                await self._emit("accelerator_log", "purity_audit", {"research_stage": 1, "audit": audit.model_dump(mode="json")})
+            telemetry.setdefault("dt", float(contract.dt))
+            state_vec = run.get("state") or []
+            for name, idx in (bp.variable_map or {}).items():
+                if isinstance(idx, int) and 0 <= idx < len(state_vec):
+                    try:
+                        telemetry[f"obs_{name}"] = float(state_vec[idx])
+                    except (TypeError, ValueError):
+                        continue
+            for inv in contract.invariants or []:
+                if inv.variable_name and f"obs_{inv.variable_name}" not in telemetry:
+                    slots = [int(x) for x in re.findall(r"(?:state|initial|buf(?:\.data)?|data)\[(\d+)\]", str(inv.assertion or ""))]
+                    if len(set(slots)) == 1 and 0 <= slots[0] < len(state_vec):
+                        try:
+                            telemetry[f"obs_{inv.variable_name}"] = float(state_vec[slots[0]])
+                        except (TypeError, ValueError):
+                            pass
+            run_ctx = _counterexample_context(run)
+            extra: Dict[str, Any] = {"initial": initial, "initial_state": initial,
+                                     "trace_min": run.get("trace_min", run["state"]),
+                                     "trace_max": run.get("trace_max", run["state"])}
+            for name, idx in (bp.variable_map or {}).items():
+                key = str(name)
+                if key in RESERVED_NAMES or not (isinstance(idx, int) and 0 <= idx < len(state_vec)):
+                    continue
+                try:
+                    extra[key] = float(state_vec[idx])
+                except (TypeError, ValueError):
+                    continue
+            if not run.get("finite", True):
+                status = "DIVERGED"
+                counterexample = (f"non-finite state at step {run.get('first_nonfinite_step', -1)} "
+                                  f"(dt={contract.dt}, steps={contract.steps}); {run_ctx}")
+            else:
+                status = "VERIFIED"
+                failed = []
+                roundoff = observed_roundoff_scales(code, run)
+                for inv in contract.invariants:
+                    env_extra = dict(extra, tol=inv.tolerance, _roundoff_scales=roundoff)
+                    if not eval_invariant(inv.assertion, run["state"], telemetry, env_extra):
+                        failed.append((inv, observed_terms(inv.assertion, invariant_env(run["state"], telemetry, env_extra))))
+                if failed:
+                    status = "FALSIFIED"
+                    counterexample = ("; ".join(f"`{inv.assertion}` ({inv.variable_name}) observed {obs}" for inv, obs in failed)
+                                      + f"; {run_ctx}")[:1500]
+        except KernelExecutionError as exc:
+            status = "DIVERGED" if exc.timed_out else "ERROR"
+            counterexample = str(exc)[:1500]
+            telemetry = telemetry or {"error": 1.0}
+        except PreWriteGuardError as exc:
+            status, counterexample = "ERROR", str(exc)[:1500]
+            telemetry = telemetry or {"error": 1.0}
+        except Exception as exc:  # noqa: BLE001
+            status, counterexample = "ERROR", f"{type(exc).__name__}: {str(exc)[:1400]}"
+            telemetry = telemetry or {"error": 1.0}
+        return SimulationResult(
+            blueprint_id=bp.blueprint_id, contract_id=contract.contract_id, status=status,
+            execution_time_ms=(time.perf_counter() - start) * 1000.0, telemetry=telemetry,
+            bundle_hash=code_hash(code), failure_counterexample=counterexample, stage=1)
+
+    # -- Stage 4: epistemic audit ------------------------------------------------------------------------
+    async def _evaluate_epistemic(self, state: ResearchRunState, *, phase: str, code: str, contracts=None):
+        if state.ihcg is None or state.ihcg.claimless or self.verification_runner is None:
+            return None
+        from dataclasses import replace
+        from .epistemic import evaluate_execution, incomplete_certificate
+        from .vault import ResearchVaultManager
+        try:
+            evidence = self.verification_runner(phase=phase, state=state, code=code, uast=None, results=state.results)
+            if inspect.isawaitable(evidence):
+                evidence = await evidence
+            if evidence is None:
+                return None
+            for domain, audit in self._runtime_purity.items():
+                enforced = audit.projected_steps > 0 or audit.stabilized_steps > 0
+                violations = (*evidence.purity.violations, "RUNTIME_ENFORCEMENT") if enforced else evidence.purity.violations
+                state.preserved_vs_enforced[domain] = audit.model_copy(update={
+                    "static_purity_passed": evidence.purity.static_purity_passed and not enforced, "violations": violations})
+                if enforced:
+                    evidence = replace(evidence, purity=evidence.purity.model_copy(update={
+                        "static_purity_passed": False, "violations": violations}))
+            state.preserved_vs_enforced[evidence.purity.domain_tag] = evidence.purity
+            blueprint = state.blueprint if contracts is None else state.blueprint.model_copy(update={"contracts": contracts})
+            certificate, signature, decision = evaluate_execution(
+                blueprint, state.ihcg, evidence, executable_digest=code_hash(code),
+                vault=ResearchVaultManager(self.workspace_root), attempt=state.heal_count,
+                precision_refined=state.precision_refined, preserved=state.preserved_vs_enforced)
+            state.meaningfulness_certificate, state.canonical_signature = certificate, signature
+            state.blueprint = state.blueprint.model_copy(update={"unified_module_code": code})
+            state.epistemic_verdict = certificate.epistemic_verdict.value
+            await self._emit("accelerator_log", "purity_audit", {"audit": evidence.purity.model_dump(mode="json"), "research_stage": 1})
+            await self._emit("epistemic_log", "epistemic_route", {
+                "action": decision.action, "halt_healing": state.epistemic_verdict == "VERIFIED_FALSIFICATION",
+                "epistemic_verdict": state.epistemic_verdict, "phase": phase})
+            return decision
+        except (ValueError, KeyError, TypeError) as error:
+            state.meaningfulness_certificate = incomplete_certificate(
+                state.blueprint.blueprint_id, state.blueprint.falsifiable_hypothesis, f"FORMAL_EVIDENCE_UNVERIFIED: {error}")
+            state.epistemic_verdict = "INCONCLUSIVE_UNVERIFIED"
+            await self._emit("accelerator_log", "epistemic_unverified", {"reason": str(error)})
+            return None
+
+    # -- Stage 5: report + vault -----------------------------------------------------------------------------
+    def _claimless_certificate(self, state: ResearchRunState):
+        import blake3 as _b3
+        from .claims import ComputationCertificate, ComputedQuantity, seal_computation_certificate
+        quantities: list = []
+        for r in state.results:
+            for key, value in (getattr(r, "telemetry", {}) or {}).items():
+                if key.startswith("obs_") and isinstance(value, (int, float)) and math.isfinite(float(value)):
+                    fv = float(value)
+                    quantities.append(ComputedQuantity(name=key[4:], expression=key[4:], unit="1", value=fv, lo=fv, hi=fv,
+                                                       epsilon_total=0.0, method="ALGEBRAIC_INTERVAL"))
+        if not quantities:
+            return None
+        return seal_computation_certificate(ComputationCertificate(
+            run_id=state.blueprint.blueprint_id,
+            ihcg_digest=getattr(state.ihcg, "ihcg_digest", "") or "0" * 64,
+            uast_digest=state.executed_module_digest or "0" * 64,
+            purity_audit={"preserved_vs_enforced": {k: str(v) for k, v in state.preserved_vs_enforced.items()}},
+            quantities=tuple(quantities[:32]), claim_set_digest=_b3.blake3(b"claimless").hexdigest(),
+            blake3_receipt="0" * 64))
+
+    async def _emit_report(self, state: ResearchRunState, *, terminal_event: str = "research_completed",
+                           extra: Optional[Dict[str, Any]] = None) -> None:
+        """Synthesize, archive and stream the verdict-derived report (exactly once per run)."""
+        if getattr(state, "_report_emitted", False):
+            return
+        state._report_emitted = True
+        state.preserved_vs_enforced.update(self._runtime_purity)
+        from .epistemic import incomplete_certificate
+        bp = state.blueprint
+        if (state.meaningfulness_certificate is not None and state.epistemic_verdict in {"VERIFIED_DISCOVERY", "VERIFIED_BOUNDARY_DISCOVERY"}
+                and state.status not in _VAULT_STATUS_VERIFIED):
+            state.epistemic_verdict = "INCONCLUSIVE_UNVERIFIED"
+            state.meaningfulness_certificate = incomplete_certificate(bp.blueprint_id, bp.falsifiable_hypothesis, "RUN_DID_NOT_COMPLETE")
+        if state.meaningfulness_certificate is None:
+            claimless_ok = (str(bp.blueprint_id or "").startswith("nl_") and state.ihcg is not None and state.ihcg.claimless
+                            and state.status in {"VERIFIED", "COMPLETE", "COMPLETED", "RUNNING"} and state.results)
+            cert = self._claimless_certificate(state) if claimless_ok else None
+            if cert is not None:
+                state.meaningfulness_certificate, state.epistemic_verdict = cert, "COMPUTED_NO_CLAIM"
+            else:
+                state.meaningfulness_certificate = incomplete_certificate(
+                    bp.blueprint_id, bp.falsifiable_hypothesis,
+                    "NO_PROMPT_GROUNDED_HYPOTHESIS" if state.ihcg is not None and state.ihcg.claimless
+                    else "FORMAL_IHCG_OR_EXECUTION_EVIDENCE_MISSING")
+        # Execute-and-archive identical bytes: fail closed on any digest mismatch.
+        if state.executed_module_digest is not None:
+            archived = state.blueprint.unified_module_code or state.blueprint.code_template or ""
+            if _sha256(archived) != state.executed_module_digest:
+                state.epistemic_verdict = "INCONCLUSIVE_UNVERIFIED"
+                state.meaningfulness_certificate = incomplete_certificate(
+                    bp.blueprint_id, bp.falsifiable_hypothesis, "EXECUTED_ARCHIVE_DIGEST_MISMATCH")
+        if state.ihcg is not None and state.status == "VERIFIED":
+            state.status = state.epistemic_verdict
+        await self._emit("accelerator_log", "synthesizing_report", {"research_stage": 1, "status": state.status})
+        try:
+            from .reporter import generate_comprehensive_research_report
+            telemetry = dict(state.results[-1].telemetry) if state.results else {}
+            state.report = generate_comprehensive_research_report(
+                state.blueprint, telemetry, state.literature, results=state.results, status=state.status,
+                checkpoint_path=state.checkpoint_path, epistemic_verdict=state.epistemic_verdict)
+        except Exception as exc:  # noqa: BLE001 - report is best-effort
+            state.report = f"(report synthesis failed: {str(exc)[:200]})"
+        from .report import render_meaningfulness_certificate
+        state.report += "\n\n" + render_meaningfulness_certificate(state.meaningfulness_certificate, state.preserved_vs_enforced)
+        await self.emit_activity("REPORT", "report_generated",
+                                 f"Synthesized report ({len(state.report or '')} chars, status {state.status}).")
+        report_path: Optional[Path] = None
+        digest_mismatch = False
+        try:
+            from ..llm.telemetry import get_llm_telemetry_summary
+            from .vault import ResearchVaultManager
+            vault = ResearchVaultManager(self.workspace_root)
+            telemetry_all: Dict[str, Any] = {}
+            for result in state.results or []:
+                telemetry_all.update(getattr(result, "telemetry", {}) or {})
+            llm_summary = get_llm_telemetry_summary()
+            for src, dst in (("prompt_tokens", "llm_prompt_tokens"), ("completion_tokens", "llm_completion_tokens"),
+                             ("reasoning_tokens", "llm_reasoning_tokens"), ("cache_hit_tokens", "llm_cache_hit_tokens"),
+                             ("total_calls", "llm_total_calls"), ("total_latency_s", "llm_total_latency_s")):
+                telemetry_all[dst] = float(llm_summary.get(src, 0) or 0)
+            backend = next((str(telemetry_all[k]) for k in ("backend", "target_backend", "accelerator") if k in telemetry_all), "")
+            planned = self.planner_result if isinstance(self.planner_result, dict) else {}
+            meta = vault.register_run(
+                run_id=bp.blueprint_id, title=bp.title, blueprint=state.blueprint, report_md=state.report,
+                status=state.status, telemetry=telemetry_all, target_backend=backend,
+                literature_count=(self._literature_count() or len(state.literature)),
+                meaningfulness_certificate=state.meaningfulness_certificate,
+                canonical_signature=state.canonical_signature, llm_telemetry=llm_summary,
+                sci_ir=planned.get("sci_ir"), intent_blueprint_jcs=planned.get("intent_blueprint_jcs"),
+                nl_compile_report=planned.get("nl_report"))
+            run_dir = vault.run_dir(bp.blueprint_id)
+            report_path = run_dir / "report.md"
+            archived_file = run_dir / "unified_module.py"
+            if state.executed_module_digest is not None and archived_file.exists():
+                on_disk = _sha256(archived_file.read_text(encoding="utf-8"))
+                digest_mismatch = on_disk != state.executed_module_digest
+            await self._emit("accelerator_log", "vault_archived", {"run_id": meta.get("run_id"), "status": state.status})
+            await self._emit("accelerator_log", "vault_updated", {"run_id": meta.get("run_id"), "status": state.status})
+            await self.emit_activity("VAULT", "vault_saved", f"Archived run `{meta.get('run_id')}` to the Research Vault (status {state.status}).")
+        except Exception as exc:  # noqa: BLE001 - vault archival is best-effort
+            await self._emit("accelerator_log", "vault_archive_error", {"error": str(exc)[:200]})
+        if digest_mismatch:
+            state.epistemic_verdict = "INCONCLUSIVE_UNVERIFIED"
+            state.meaningfulness_certificate = incomplete_certificate(
+                bp.blueprint_id, bp.falsifiable_hypothesis, "EXECUTED_ARCHIVE_DIGEST_MISMATCH")
+            await self._emit("accelerator_log", "vault_archive_error", {"error": "EXECUTED_ARCHIVE_DIGEST_MISMATCH"})
+        payload: Dict[str, Any] = {
+            "epistemic_verdict": state.epistemic_verdict,
+            "meaningfulness_certificate": state.meaningfulness_certificate.model_dump(mode="json"),
+            "status": state.status, "report": state.report, "run_id": bp.blueprint_id,
+            "report_path": str(report_path) if report_path else "",
+            "literature_count": self._literature_count() or len(getattr(bp, "retrieved_sources", []) or [])}
+        if extra:
+            payload.update(extra)
+        await self._emit("accelerator_log", terminal_event, payload)
+
+    async def _handle_exception(self, state: ResearchRunState, exc: Exception) -> ResearchRunState:
+        from .epistemic import incomplete_certificate
+        provider_error = self._provider_failure or (exc if isinstance(exc, LLMProviderError) else None)
+        bp = state.blueprint
+        if provider_error is not None:
+            self._provider_failure = None
+            reason = "LLM_PROVIDER_RETRIES_EXHAUSTED" if getattr(provider_error, "retryable", False) else "LLM_PROVIDER_ERROR"
+            state.status = state.epistemic_verdict = "INCONCLUSIVE_UNVERIFIED"
+            state._report_emitted = False
+            state.meaningfulness_certificate = incomplete_certificate(bp.blueprint_id, bp.research_prompt or bp.falsifiable_hypothesis, reason)
+            await self._emit_report(state)
+            return state
+        trace = traceback.format_exc()
+        logger.error("Research pipeline error in stage %s: %s", state.stage, trace)
+        await self.emit_activity("ERROR", "exception_caught", f"Execution halted: {str(exc)[:300]}", level="error",
+                                 telemetry={"traceback": trace[-600:]})
+        lifted_state, reason = classify_exception_to_reason(exc)
+        state.status = "FAILED"
+        state.last_error = str(exc)
+        state.epistemic_verdict = "INCONCLUSIVE_UNVERIFIED"
+        state._report_emitted = False
+        state.meaningfulness_certificate = incomplete_certificate(
+            bp.blueprint_id, bp.falsifiable_hypothesis, f"{reason.value}: {type(exc).__name__}: {str(exc)[:300]}")
+        try:
+            await self._emit_report(state, terminal_event="research_failed", extra={
+                "blueprint_id": bp.blueprint_id, "error": str(exc), "traceback": trace, "partial_results_available": False})
+        except Exception:  # noqa: BLE001 - last resort: still signal failure
+            await self._emit("accelerator_log", "research_failed", {
+                "blueprint_id": bp.blueprint_id, "error": str(exc), "traceback": trace})
+        return state

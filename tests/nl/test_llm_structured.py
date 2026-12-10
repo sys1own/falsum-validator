@@ -193,8 +193,8 @@ def test_tier_d_sap_recovery_and_block_a_byte_stability() -> None:
     assert "escape_invalid_backslashes" in rec.recovery_steps
     assert "wrap_scalar_to_list" in rec.recovery_steps
 
-    # Block A prompt files are byte-identical across loads and contain zero SHBT text
-    for fn in ("stage1_research.txt", "stage1_builder.txt", "stage2_project.txt", "micro_repair.txt", "builder_leaf.txt"):
+    # Block A prompt files are byte-identical across loads and contain zero federation text
+    for fn in ("stage1_research.txt", "stage2_project.txt", "micro_repair.txt"):
         t1 = load_prompt_text(fn)
         t2 = load_prompt_text(fn)
         assert t1 == t2
