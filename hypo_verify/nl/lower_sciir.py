@@ -41,10 +41,7 @@ from hypo_verify.ir.state_family import BoundarySpec, StateFamily, expand_state_
 from hypo_verify.ir.typechecker import scope_check_and_lower
 from hypo_verify.ir.unit_algebra import (
     NodeUnit,
-    ScaleConversion,
     UnitAlgebraError,
-    UnitRewriteResult,
-    build_symbol_unit_map,
     parse_unit_checked,
     rewrite_expression_units,
 )

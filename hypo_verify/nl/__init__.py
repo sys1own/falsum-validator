@@ -189,8 +189,11 @@ from hypo_verify.nl.frontend import (
 
 __all__ = [
     "CompileResult",
+    "FidelityResult",
     "FrontendResult",
     "NLCaller",
+    "NormalizationResult",
+    "ResearchLoweringResult",
     "compile_blueprint",
     "load_prompt_text",
     "run_frontend",

@@ -16,8 +16,6 @@ from tests.fixtures.nl.golden_blueprints import (
     TRACE2_PROMPT,
     TRACE3B,
     TRACE3B_PROMPT,
-    TRACE4,
-    TRACE4_PROMPT,
     doc,
     eq,
     sym,

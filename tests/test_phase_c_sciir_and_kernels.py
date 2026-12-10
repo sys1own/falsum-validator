@@ -2,15 +2,13 @@
 from __future__ import annotations
 
 import math
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import scipy.optimize as opt
 import numpy as np
 
-from hypo_verify.ir.lower import emit_python_kernel_from_sciir, sciir_to_research_blueprint
-from hypo_verify.ir.ihcg_bridge import seal_sciir_ihcg
+from hypo_verify.ir.lower import emit_python_kernel_from_sciir
 from hypo_verify.ir.schema import (
     Archetype,
     EquationSpec,

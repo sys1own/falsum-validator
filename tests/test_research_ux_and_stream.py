@@ -1,0 +1,197 @@
+"""Research UX hardening: offline UI contract, SSE heartbeats, vault auto-recovery and literature
+query normalization.
+
+Fully hermetic: offline search clients and DOM/source inspection. ZERO live API tokens.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from typing import Dict, List
+
+import pytest
+from fastapi.testclient import TestClient
+
+from hypo_verify.research.search import LiteratureSearchClient, _sanitize_query
+from hypo_verify.research.vault import ResearchVaultManager
+
+INDEX_HTML = (Path(__file__).resolve().parents[1]
+              / "hypo_verify" / "static" / "index.html")
+
+def _function_source(text: str, name: str, end_marker: str) -> str:
+    start = text.index(f"function {name}(")
+    end = text.index(end_marker, start)
+    return text[start:end]
+
+
+# -- Test 1: offline single-page UI contract -----------------------------------
+
+def test_ui_is_offline_and_verdict_contract_holds():
+    html = INDEX_HTML.read_text(encoding="utf-8")
+    # Offline: every script/stylesheet/image is served from /static (vendored KaTeX + marked), no CDN.
+    assert not re.search(r"""(?:src|href)=["']https?://""", html), "UI must not load remote assets"
+    assert "xterm" not in html.lower(), "the terminal drawer belongs to the dropped coding agent"
+    for asset in ("/static/vendor/marked.min.js", "/static/vendor/katex/katex.min.js",
+                  "/static/vendor/katex/katex.min.css", "/static/assets/logo.png"):
+        assert asset in html
+        assert (INDEX_HTML.parent / asset.removeprefix("/static/")).is_file(), asset
+    # "Verified" wording is reachable only through a VERIFIED_* verdict prefix; everything else is labelled neutrally.
+    label = _function_source(html, "verdictLabel", "function badge")
+    assert re.search(r"if \(v\.startsWith\('VERIFIED_'\)\) return 'Verified", label)
+    cls = _function_source(html, "verdictClass", "function verdictLabel")
+    assert cls.index("VERIFIED_FALSIFICATION") < cls.index("startsWith('VERIFIED_')")
+    # Plan Mode expert card: visible, editable, never hidden or collapsed.
+    plan = _function_source(html, "planResearch", "async function runResearch")
+    assert "<textarea" in plan and "display:none" not in plan
+    # Report HTML is sanitised (allow-list) before it reaches the DOM.
+    assert "ALLOWED_TAGS" in html and 'name.startsWith("on")' in html
+    # The UI calls only routes the server registers.
+    import hypo_verify.server as server
+    registered = {r.path for r in server.create_app(workspace_root=None).routes}
+    called = set(re.findall(r"""['"](/api/[A-Za-z0-9/_-]+)""", html))
+    assert called
+    for path in called:
+        base = path.rstrip("/")
+        assert any(r == base or r.startswith(base + "/") for r in registered), f"UI calls unregistered route {path}"
+
+
+# -- Test 2: SSE keep-alive heartbeat ---------------------------------------------
+
+@pytest.mark.asyncio
+async def test_sse_heartbeat_keeps_idle_stream_open(tmp_path):
+    # Drive the real ASGI app and assert the `: keep-alive` comment arrives well under the 15 s production
+    # interval when the interval is shrunk for the test (receive() blocks until disconnect, like a real server).
+    import asyncio
+
+    import hypo_verify.server as server
+    orig = server.RESEARCH_SSE_HEARTBEAT
+    server.RESEARCH_SSE_HEARTBEAT = 0.05
+    app = server.create_app(workspace_root=str(tmp_path))
+    scope = {"type": "http", "http_version": "1.1", "method": "GET",
+             "scheme": "http", "path": "/api/v1/research/stream",
+             "raw_path": b"/api/v1/research/stream", "query_string": b"",
+             "headers": [], "client": ("test", 50000), "server": ("test", 80),
+             "asgi": {"version": "3.0", "spec_version": "2.4"}}
+    request_sent = {"done": False}
+    got_keepalive = asyncio.Event()
+    headers: Dict[str, str] = {}
+
+    async def receive():
+        if not request_sent["done"]:
+            request_sent["done"] = True
+            return {"type": "http.request", "body": b"", "more_body": False}
+        await got_keepalive.wait()
+        return {"type": "http.disconnect"}
+
+    async def collect_sse() -> List[bytes]:
+        bodies: List[bytes] = []
+
+        async def send(msg):
+            if msg.get("type") == "http.response.start":
+                headers.update({k.decode().lower(): v.decode() for k, v in msg.get("headers", [])})
+            if msg.get("type") == "http.response.body":
+                chunk = msg.get("body") or b""
+                bodies.append(chunk)
+                if b": keep-alive" in chunk:
+                    got_keepalive.set()
+
+        task = asyncio.create_task(app(scope, receive, send))
+        try:
+            await asyncio.wait_for(got_keepalive.wait(), timeout=15.0)
+        except asyncio.TimeoutError:
+            pass
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+        return bodies
+
+    try:
+        bodies = await collect_sse()
+        assert any(b": keep-alive" in body for body in bodies), "SSE stream emitted no keep-alive heartbeat"
+        assert headers.get("cache-control") == "no-cache, no-transform"
+        assert headers.get("x-accel-buffering") == "no"
+        assert headers.get("content-type", "").startswith("text/event-stream")
+    finally:
+        server.RESEARCH_SSE_HEARTBEAT = orig
+
+
+# -- Test 3: vault auto-recovery via the HTTP API --------------------------------
+
+def test_vault_auto_recovery_and_listing(tmp_path):
+    run_dir = tmp_path / ".hypo" / "research_vault" / "test_run"
+    run_dir.mkdir(parents=True)
+    (run_dir / "report.md").write_text(
+        "# Report\n\nVerified peak deceleration obs_peak_g = 16.42 Earth g.\n",
+        encoding="utf-8")
+    metadata = {
+        "run_id": "test_run",
+        "title": "Recovered dummy run",
+        "created_at": "2026-11-06T00:00:00Z",
+        "verdict": "OPTIMAL_DIRECT",
+        "status": "VERIFIED",
+        "target_backend": "cpp",
+        "stages_completed": 1,
+        "key_metrics": {"peak_g": {"value": 16.42, "unit": "Earth g",
+                                   "verified": True}},
+        "extracted_constants": {},
+        "governing_equations": [],
+        "verified_functions": ["simulation_step"],
+    }
+    (run_dir / "metadata.json").write_text(json.dumps(metadata), encoding="utf-8")
+
+    # Orphan without metadata is auto-recovered on listing.
+    orphan = tmp_path / ".hypo" / "research_vault" / "orphan_run"
+    orphan.mkdir(parents=True)
+    (orphan / "report.md").write_text("# Orphan\npartial report\n", encoding="utf-8")
+
+    import hypo_verify.server as server
+    server._STATE = None
+    client = TestClient(server.create_app(workspace_root=str(tmp_path)))
+    resp = client.get("/api/v1/research/vault")
+    assert resp.status_code == 200
+    runs = {r["run_id"]: r for r in resp.json()["runs"]}
+    assert "test_run" in runs
+    assert runs["test_run"]["status"] == "VERIFIED"
+    assert runs["test_run"]["key_metrics"]["peak_g"]["value"] == 16.42
+    # Orphan recovered with reconstructed metadata.
+    assert "orphan_run" in runs
+    assert runs["orphan_run"].get("recovered") is True
+
+    # Manager-level recovery agrees.
+    manager_runs = {r["run_id"]: r
+                    for r in ResearchVaultManager(tmp_path).list_runs()}
+    assert set(manager_runs) >= {"test_run", "orphan_run"}
+
+
+# -- Test 4: literature query normalizer -----------------------------------------
+
+def test_query_normalizer_reduces_sentences_to_technical_terms():
+    out = _sanitize_query(
+        "Sutton-Graves stagnation heating coefficient Mars CO2 N2 SI units")
+    words = out.split()
+    assert len(words) <= 5, f"too many words: {out!r}"
+    assert "Sutton-Graves" in words
+    assert "Mars" in words
+
+    # Filler phrases and punctuation are stripped; decimals survive.
+    out2 = _sanitize_query(
+        "Simulate Martian aeroshell aerothermodynamics at 5.8 km/s "
+        "(entry interface conditions) using Mars-GRAM 2010 SI units")
+    assert "5.8" in out2.split()
+    assert "SI" not in out2.split() and "units" not in out2.split()
+    assert len(out2.split()) <= 5
+
+    # Short technical queries pass through untouched.
+    assert _sanitize_query("KdV soliton") == "KdV soliton"
+
+    # Zero-result fallback: aerospace domain constants keep the kernel fed.
+    client = LiteratureSearchClient(offline=True)
+    hits = client.search("Sutton-Graves stagnation heating Mars CO2 N2")
+    assert hits and hits[0].source == "fallback_constants"
+    assert "sutton_graves_stagnation_coeff" in hits[0].summary
+    # Non-domain queries still degrade to empty (no fabricated constants).
+    assert client.search("offline query with no domain") == []

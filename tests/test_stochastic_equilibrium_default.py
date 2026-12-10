@@ -56,15 +56,15 @@ def sirs_model():
 
 @pytest.mark.asyncio
 async def test_default_mc_comparison_executes_crn_replicates(tmp_path,monkeypatch):
-    from hypo_verify.runtime.cabi_bridge import DynamicCABIBridge
+    from hypo_verify.runtime.kernel_runner import IsolatedKernelRunner
     from hypo_verify.algorithms.prng import invar_rand_u01
-    original = DynamicCABIBridge.run
+    original = IsolatedKernelRunner.run_python
     traces = []
     def capture(self,code,initial,*args,**kwargs):
         result = original(self,code,initial,*args,**kwargs)
         if len(initial) > 2048: traces.append(result["state"][-2048:])
         return result
-    monkeypatch.setattr(DynamicCABIBridge,"run",capture)
+    monkeypatch.setattr(IsolatedKernelRunner,"run_python",capture)
     bp = mc_model()
     state = await HypothesisPipeline(tmp_path,workspace_root=tmp_path).run(bp)
     cert = parse_run_certificate(state.meaningfulness_certificate)
@@ -97,16 +97,18 @@ async def test_default_sirs_endemic_equilibrium(tmp_path):
 
 @pytest.mark.asyncio
 async def test_default_equilibrium_rejects_mislowered_jacobian(tmp_path,monkeypatch):
-    from hypo_verify.research import state_machine
-    original = state_machine._lower_kernel
-    def faulty_lower(code):
-        class Corrupt(ast.NodeTransformer):
-            def visit_Assign(self,node):
-                if any(isinstance(t,ast.Subscript) and isinstance(t.slice,ast.Constant) and t.slice.value in (5,6) for t in node.targets):
-                    node.value = ast.BinOp(left=ast.Constant(2.0),op=ast.Mult(),right=node.value)
-                return node
-        return original(ast.unparse(ast.fix_missing_locations(Corrupt().visit(ast.parse(code)))))
-    monkeypatch.setattr(state_machine,"_lower_kernel",faulty_lower)
+    """An executed kernel that disagrees with the verified symbolic Jacobian is refused (fault injected at the runner seam)."""
+    from hypo_verify.runtime.kernel_runner import IsolatedKernelRunner
+    original = IsolatedKernelRunner.run_python
+    class Corrupt(ast.NodeTransformer):
+        def visit_Assign(self,node):
+            if any(isinstance(t,ast.Subscript) and ast.unparse(t.value) == "buf.data" and isinstance(t.slice,ast.Constant) and t.slice.value in (5,6) for t in node.targets):
+                node.value = ast.BinOp(left=ast.Constant(2.0),op=ast.Mult(),right=node.value)
+            return node
+    def faulty(self,code,*args,**kwargs):
+        corrupted = ast.unparse(ast.fix_missing_locations(Corrupt().visit(ast.parse(code))))
+        return original(self,corrupted,*args,**kwargs)
+    monkeypatch.setattr(IsolatedKernelRunner,"run_python",faulty)
     state = await HypothesisPipeline(tmp_path,workspace_root=tmp_path).run(sirs_model())
     cert = parse_run_certificate(state.meaningfulness_certificate)
     assert state.epistemic_verdict == "INCONCLUSIVE_UNVERIFIED",cert.model_dump_json(indent=2)

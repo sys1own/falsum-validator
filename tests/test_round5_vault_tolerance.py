@@ -1,12 +1,13 @@
 import json
 
+import pytest
 from fastapi.testclient import TestClient
 
 from hypo_verify import server
 from hypo_verify.research import meaningfulness as m
 from hypo_verify.research.claims import ComputationCertificate, seal_computation_certificate
 from hypo_verify.research.uniqueness import check_intra_vault_uniqueness, load_verified_vault_entries
-from hypo_verify.research.vault import ResearchVaultManager, write_vault_manifest
+from hypo_verify.research.vault import ResearchVaultManager, VaultAdmissionError, admit_vault_run, write_vault_manifest
 
 from test_falsification_uniqueness_core import cds, fidelity, graph
 
@@ -75,8 +76,9 @@ def test_vault_http_and_uniqueness_tolerate_compute_and_tampered_entries(tmp_pat
             "verified": "VERIFIED_DISCOVERY", "computation": "COMPUTED_NO_CLAIM", "tampered": "INTEGRITY_ERROR",
         }
         for run_id, code in (("computation", "COMPUTED_NO_CLAIM_NOT_EVIDENCE"), ("tampered", "VAULT_CERTIFICATE_MISMATCH")):
-            result = client.post("/api/v1/builder/ingest", data={"vault_ids": json.dumps([run_id])})
-            assert result.status_code == 422 and result.json()["detail"]["code"] == code
+            with pytest.raises(VaultAdmissionError) as refused:
+                admit_vault_run(tmp_path, run_id)
+            assert refused.value.code == code and refused.value.status_code == 422
 
     entries = load_verified_vault_entries(vault)
     assert [entry.run_id for entry in entries] == ["verified"]

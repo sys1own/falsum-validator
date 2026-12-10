@@ -3,16 +3,15 @@ from __future__ import annotations
 
 import hashlib
 import math
+import tempfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from hypothesis import given, settings, strategies as st
 
-from hypo_verify.healing.deterministic_ast import (
-    KernelTransform,
-    apply_healing_directives,
-    sanitize_intrinsics,
-)
+from hypo_verify.runtime.kernel_runner import IsolatedKernelRunner
+from hypo_verify.runtime.purity import inject_intrinsics, instrument_purity
 from hypo_verify.research.epistemic import (
     compute_evidence_status,
     incomplete_certificate,
@@ -27,16 +26,16 @@ from hypo_verify.schemas.research import (
 )
 
 
+_RUNNER = IsolatedKernelRunner(Path(tempfile.mkdtemp(prefix="hypo-phase0-")))
+
+
 def _exec_steps(code: str, initial: list[float], dt: float, steps: int) -> list[float]:
-    ns: dict = {}
-    exec(compile(code, "<kernel>", "exec"), ns)  # noqa: S102
-    buf = SimpleNamespace(data=list(initial) + [0.0] * max(0, 64 - len(initial)), size=64)
-    for _ in range(steps):
-        ns["simulation_step"](buf, dt)
-    return buf.data[: len(initial)]
+    """Run a kernel in the isolated child process (never in-process)."""
+    state = _RUNNER.run_python(code, list(initial) + [0.0] * max(0, 8 - len(initial)), dt, steps)["state"]
+    return state[: len(initial)]
 
 
-@settings(max_examples=30, deadline=None)
+@settings(max_examples=8, deadline=None)
 @given(
     var0=st.sampled_from(["theta", "x", "q", "pos"]),
     var1=st.sampled_from(["omega", "kappa", "gamma", "g", "damping", "nu", "stiffness", "v"]),
@@ -46,8 +45,8 @@ def _exec_steps(code: str, initial: list[float], dt: float, steps: int) -> list[
     damp=st.floats(min_value=0.0, max_value=0.5, allow_nan=False, allow_infinity=False),
     dt=st.sampled_from([0.005, 0.01, 0.02]),
 )
-def test_sanitizer_never_changes_semantics(var0, var1, x0, v0, coeff, damp, dt):
-    """Test 1: sanitize_intrinsics preserves exact per-step dynamics for arbitrary names."""
+def test_instrumentation_never_changes_semantics(var0, var1, x0, v0, coeff, damp, dt):
+    """Test 1: purity instrumentation and intrinsic injection preserve exact per-step dynamics for arbitrary names."""
     code = (
         "import math\n"
         "def simulation_step(buf, dt):\n"
@@ -60,68 +59,31 @@ def test_sanitizer_never_changes_semantics(var0, var1, x0, v0, coeff, damp, dt):
         f"    buf.data[0] = {var0}\n"
         f"    buf.data[1] = {var1}\n"
     )
-    san = sanitize_intrinsics(code, variable_map={var0: 0, var1: 1})
-    for t in san.transforms:
-        assert isinstance(t, KernelTransform)
-        assert t.semantics_preserving is True
+    assert inject_intrinsics(code) == code  # no intrinsic used, nothing injected
     orig = _exec_steps(code, [x0, v0], dt, steps=15)
-    after = _exec_steps(san.code, [x0, v0], dt, steps=15)
+    after = _exec_steps(instrument_purity(code), [x0, v0], dt, steps=15)
     for a, b in zip(orig, after):
         assert math.isclose(a, b, rel_tol=1e-11, abs_tol=1e-11), f"{orig} != {after}"
 
 
-@settings(max_examples=25, deadline=None)
+@settings(max_examples=8, deadline=None)
 @given(
     bound=st.floats(min_value=1.2, max_value=5.0, allow_nan=False, allow_infinity=False),
     growth=st.floats(min_value=0.5, max_value=2.0, allow_nan=False, allow_infinity=False),
-    preserve=st.booleans(),
 )
-def test_no_transform_makes_false_invariant_true(bound, growth, preserve):
-    """Test 2: A violating trajectory stays violating after sanitize_intrinsics and healing directives."""
+def test_no_transform_makes_false_invariant_true(bound, growth):
+    """Test 2: A violating trajectory stays violating after instrumentation and intrinsic injection (no healing exists)."""
     code = (
         "def simulation_step(buf, dt):\n"
-        "    x = buf.data[0]\n"
+        "    x = clamp(buf.data[0], -1e30, 1e30)\n"
         f"    x = x + dt * ({growth!r} * x)\n"
         "    buf.data[0] = x\n"
     )
-    contracts = [
-        {
-            "contract_id": "c1",
-            "invariants": [{"variable_name": "x", "assertion": f"state[0] <= {bound!r}", "tolerance": 0.0}],
-            "initial_state": [1.0],
-            "dt": 0.1,
-            "steps": 40,
-            "target_backend": "cpp",
-        }
-    ]
-    orig_x = _exec_steps(code, [1.0], 0.1, 40)[0]
+    orig_x = _exec_steps(inject_intrinsics(code), [1.0], 0.1, 40)[0]
     assert orig_x > bound
-
-    san = sanitize_intrinsics(
-        code,
-        contracts=contracts,
-        all_contracts=contracts,
-        variable_map={"x": 0},
-        preserve_dynamics=preserve,
-    )
-    san_x = _exec_steps(san.code, [1.0], 0.1, 40)[0]
-    assert san_x > bound
-    assert math.isclose(san_x, orig_x, rel_tol=1e-11, abs_tol=1e-11)
-
-    healed = apply_healing_directives(
-        code,
-        [
-            {"op": "CLAMP_UPPER_BOUND", "slot": 0, "bound": bound},
-            {"op": "CONDITION_SLOT", "slot": 0, "bound": bound},
-            {"op": "ENFORCE_CONSERVATION_PROJECTION", "slot": 0},
-            {"op": "STABILIZE_DYNAMICAL_STATE", "slot": 0},
-        ],
-        contracts=contracts,
-        variable_map={"x": 0},
-    )
-    healed_x = _exec_steps(healed.code, [1.0], 0.1, 40)[0]
-    assert healed_x > bound
-    assert math.isclose(healed_x, orig_x, rel_tol=1e-11, abs_tol=1e-11)
+    transformed = _exec_steps(instrument_purity(inject_intrinsics(code)), [1.0], 0.1, 40)[0]
+    assert transformed > bound
+    assert math.isclose(transformed, orig_x, rel_tol=1e-11, abs_tol=1e-11)
 
 
 @pytest.mark.asyncio

@@ -1,19 +1,14 @@
 """Formalization error type and diagnostic persistence (the legacy multi-attempt loop is removed)."""
 
-import ast
 import copy
-import hashlib
 import json
 import os
 import re
-import time
-import unicodedata
 from contextvars import ContextVar
-from fractions import Fraction
 from pathlib import Path
-from typing import Any, Iterable, Literal, Optional, Union
+from typing import Any, Iterable, Optional
 
-from .blueprint_compiler import BlueprintDiagnostic, compile_and_preflight_blueprint
+from .blueprint_compiler import BlueprintDiagnostic
 
 
 _FORMALIZATION_ATTEMPT_SINK: ContextVar[Optional[list[dict[str, Any]]]] = ContextVar(

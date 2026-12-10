@@ -1,7 +1,6 @@
 """Runtime lossless-acceleration kill switch (`HYPO_ACCEL_CACHE=0`; legacy `INVAR_ACCEL_CACHE`)."""
 from __future__ import annotations
 
-import os
 
 from hypo_verify.config import env_get
 

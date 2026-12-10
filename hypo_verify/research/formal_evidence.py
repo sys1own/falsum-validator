@@ -3,18 +3,14 @@ from __future__ import annotations
 
 import ast
 import copy
-from decimal import Decimal
 import re
 import unicodedata
 
-from pydantic import ValidationError
 
 from ..ir.provenance import (
-    _CLAIM,
     _NUMBER,
     bind_obligation_provenance,
 )
-from ..ir.schema import ObligationProvenance
 
 from . import meaningfulness as m
 from .expr_frontend import normalize_expression as _fe_normalize

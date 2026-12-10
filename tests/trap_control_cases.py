@@ -1,6 +1,5 @@
 """Offline scientific inputs; no injected verification evidence or runners."""
 import ast
-import json
 
 from hypo_verify.research.epistemic import parse_run_certificate
 from hypo_verify.research.pipeline import HypothesisPipeline
@@ -47,7 +46,7 @@ async def run_case(tmp_path,bp,expected):
     async def record(channel,payload): events.append(payload)
     machine = HypothesisPipeline(tmp_path,workspace_root=tmp_path,progress_cb=record)
     state = await machine.run(bp)
-    path = tmp_path/".invar"/"research_vault"/bp.blueprint_id/"meaningfulness_certificate.json"
+    path = tmp_path/".hypo"/"research_vault"/bp.blueprint_id/"meaningfulness_certificate.json"
     certificate = parse_run_certificate(path.read_text(encoding="utf-8"))
     assert len(certificate.blake3_receipt) == 64
     if isinstance(certificate,m.MeaningfulnessCertificate): assert m.verify_certificate_receipt(certificate)

@@ -1,0 +1,70 @@
+# CI workflow for hypo-verify. Install it by copying this file to .github/workflows/ci.yml.
+# (Kept here because the token used for the initial push lacked the GitHub `workflow` scope.)
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (${{ matrix.os }}, py${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        python: ["3.12"]
+    # PYTHONUTF8 is deliberately left unset: every text open() names its encoding explicitly (ruff PLW1514).
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: hypo_verify/_native
+
+      - name: Rust unit tests
+        run: cargo test --manifest-path hypo_verify/_native/Cargo.toml --release
+
+      - name: Create virtual environment and build the native extension
+        shell: bash
+        run: |
+          python -m venv .venv
+          if [ -d .venv/Scripts ]; then BIN=.venv/Scripts; else BIN=.venv/bin; fi
+          "$BIN/python" -m pip install --upgrade pip maturin
+          "$BIN/maturin" develop --release --extras dev
+          echo "$PWD/$BIN" >> "$GITHUB_PATH"
+
+      - name: Lint (undefined names, missing encodings)
+        shell: bash
+        run: python -m ruff check hypo_verify tests --select F821,PLW1514
+
+      - name: Offline test suite
+        shell: bash
+        run: python -m pytest -m "not live" -q -p no:cacheprovider
+
+      - name: Import-DAG gate
+        shell: bash
+        run: python -m pytest tests/test_import_dag.py -q -p no:cacheprovider
+
+      - name: Z3 decidability ladder (0 wrong answers)
+        shell: bash
+        run: python -m pytest tests/test_z3_ladder_benchmark.py -q -s -p no:cacheprovider
+
+      - name: Optional live gate
+        # Skips cleanly (every test self-skips) when the repository has no DEEPSEEK_API_KEY secret.
+        shell: bash
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: python -m pytest -m live tests/test_live_meaningfulness_deepseek.py tests/test_live_research_deepseek.py -q -s -p no:cacheprovider

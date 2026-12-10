@@ -1,25 +1,20 @@
 """Phase A Hard Gate: Containment, Trust Boundaries, Vault Manifest v2, Concurrency & Encoding."""
 from __future__ import annotations
 
-import asyncio
-import json
-import os
 import threading
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from hypo_verify.builder.ingestion import CanonicalResearchIngestionPipeline, IngestionRequest
-from hypo_verify.builder.ingestion.archive_guard import IngestionError
-from hypo_verify.builder.ingestion.vault_adapter import load_vault_bundle
-from hypo_verify.research.broadcaster import ResearchEventBroadcaster, ResearchRunManager
+from hypo_verify.research.broadcaster import ResearchEventBroadcaster
 from hypo_verify.research.epistemic import incomplete_certificate
-from hypo_verify.research.pipeline import HypothesisPipeline
 from hypo_verify.research.vault import (
     REQUIRED_VAULT_ARTIFACTS,
     ResearchVaultManager,
+    VaultAdmissionError,
     VaultIntegrityError,
+    admit_vault_run,
     verify_vault_manifest,
 )
 from hypo_verify.runtime.isolation import (
@@ -152,8 +147,8 @@ def test_vault_admission_matrix(tmp_path: Path) -> None:
     assert manifest["epistemic_verdict"] == "INCONCLUSIVE_UNVERIFIED"
 
     # Inconclusive MUST be rejected with 422
-    with pytest.raises(IngestionError) as exc_inc:
-        load_vault_bundle(tmp_path, "run_inc")
+    with pytest.raises(VaultAdmissionError) as exc_inc:
+        admit_vault_run(tmp_path, "run_inc")
     assert exc_inc.value.status_code == 422
     assert exc_inc.value.code == "INCONCLUSIVE_UNVERIFIED"
 
@@ -168,8 +163,8 @@ def test_vault_admission_matrix(tmp_path: Path) -> None:
             target.write_bytes(bytes(flipped))
             with pytest.raises(VaultIntegrityError):
                 verify_vault_manifest(run_dir)
-            with pytest.raises(IngestionError) as exc_tamp:
-                load_vault_bundle(tmp_path, "run_inc")
+            with pytest.raises(VaultAdmissionError) as exc_tamp:
+                admit_vault_run(tmp_path, "run_inc")
             assert exc_tamp.value.status_code == 422
         finally:
             target.write_bytes(original)
@@ -182,8 +177,8 @@ def test_vault_admission_matrix(tmp_path: Path) -> None:
     try:
         cert_file.unlink()
         manifest_file.unlink()
-        with pytest.raises(IngestionError) as exc_miss:
-            load_vault_bundle(tmp_path, "run_inc")
+        with pytest.raises(VaultAdmissionError) as exc_miss:
+            admit_vault_run(tmp_path, "run_inc")
         assert exc_miss.value.status_code == 422
         assert exc_miss.value.code == "VAULT_CERTIFICATE_MISSING"
     finally:
@@ -191,25 +186,12 @@ def test_vault_admission_matrix(tmp_path: Path) -> None:
         manifest_file.write_bytes(manifest_bytes)
 
 
-# ── 3. BUG-032 Export Guard & ARCH-005 Bearer Auth ──────────────────────────
+# ── 3. ARCH-005 Bearer Auth ──────────────────────────
 
-def test_export_requires_completed_and_bearer_auth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bearer_auth_on_mutating_routes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("hypo_verify.server._STATE", None)
     app = create_app(workspace_root=tmp_path)
     client = TestClient(app)
-
-    # Inject a synthetic ABORTED_CRITICAL build status in builder workspace
-    build_id = "aborted_test_build"
-    build_root = tmp_path / ".invar" / "builds" / build_id
-    (build_root / "workspace").mkdir(parents=True)
-    status_dir = tmp_path / ".invar" / "builder" / "status"
-    status_dir.mkdir(parents=True, exist_ok=True)
-    (status_dir / f"{build_id}.json").write_text(
-        json.dumps({"build_id": build_id, "status": "ABORTED_CRITICAL", "error": "boom"}),
-        encoding="utf-8",
-    )
-    resp = client.get(f"/api/v1/builder/export/{build_id}.zip")
-    assert resp.status_code == 409, f"Expected 409 for aborted build export, got {resp.status_code}: {resp.text}"
 
     # Optional Bearer auth enforcement
     monkeypatch.setenv("HYPO_API_TOKEN", "secret-phase-a-token")

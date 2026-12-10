@@ -6,7 +6,7 @@ from fractions import Fraction
 from typing import Any, Optional, TYPE_CHECKING
 
 from hypo_verify.ir.function_registry import FUNCTION_REGISTRY, MATH_FUNCS, lower_nary_binary_tree
-from hypo_verify.ir.ihcg_bridge import SealedSciIR, seal_sciir_ihcg
+from hypo_verify.ir.ihcg_bridge import SealedSciIR
 from hypo_verify.ir.schema import SciIR, SlotRole, trajectory_reduction_diagnostics
 from hypo_verify.ir.forcing import aligned_steps
 
@@ -1051,7 +1051,7 @@ def sciir_to_research_blueprint(
         from hypo_verify.research.pilot_domain import propose_domains
         from hypo_verify.runtime.kernel_runner import IsolatedKernelRunner
 
-        with TemporaryDirectory(prefix="invar-pilot-") as pilot_dir:
+        with TemporaryDirectory(prefix="hypo-pilot-") as pilot_dir:
             pilot = propose_domains(
                 kernel_code, ir, SimpleNamespace(initial_state=initial_state, dt=dt, steps=steps),
                 IsolatedKernelRunner(Path(pilot_dir)), user_domains={name: tuple(b) for name, b in domain.items()},

@@ -1,7 +1,6 @@
 """UPG-002 Full (BUG-002, 012, 013): Typed claims, anti-gaming, obligation classification, COMPUTED_NO_CLAIM."""
 from __future__ import annotations
 
-import pytest
 
 from hypo_verify.research import meaningfulness as m
 from hypo_verify.research.claims import (

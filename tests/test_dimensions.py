@@ -4,8 +4,6 @@ from __future__ import annotations
 from fractions import Fraction
 import pytest
 
-from hypo_verify.builder.ingestion.equation_lowerer import FormalGateError, unit_dimension
-from hypo_verify.builder.ingestion.schemas import CanonicalResearchIR
 from hypo_verify.ir.ihcg_bridge import seal_sciir_ihcg
 from hypo_verify.ir.lower import sciir_to_research_blueprint
 from hypo_verify.ir.schema import (
@@ -20,7 +18,7 @@ from hypo_verify.ir.schema import (
     SymbolDecl,
 )
 from hypo_verify.ir.typechecker import scope_check_and_lower
-from hypo_verify.ir.units import builder_to_sci, parse_unit, sci_to_builder
+from hypo_verify.ir.units import UnitError, builder_to_sci, parse_unit, sci_to_builder
 from hypo_verify.research.reference_annotations import ANNOTATIONS
 
 
@@ -48,13 +46,22 @@ def test_nf06_reference_annotations_in_sci_order():
     assert rl_dims["B"] == (1, 0, -2, -1, 0, 0, 0)
 
 
-def test_nf12_builder_unit_dimension_rejects_fractional_and_supports_new_units():
-    assert unit_dimension("m s^-1").exponents == (1, 0, -1, 0, 0, 0, 0)
-    assert unit_dimension("H").exponents == (2, 1, -2, -2, 0, 0, 0)
-    assert unit_dimension("Ohm").exponents == (2, 1, -3, -2, 0, 0, 0)
-    with pytest.raises(FormalGateError) as exc:
-        unit_dimension("m^0.5")
-    assert exc.value.code == "HIN_FRACTIONAL_DIMENSION"
+def _integer_dimension(unit: str):
+    """Builder-order integer exponents of a unit string; fractional exponents are rejected (HIN_FRACTIONAL_DIMENSION)."""
+    exps = sci_to_builder(parse_unit(unit).dim)
+    if any(Fraction(e).denominator != 1 for e in exps):
+        raise ValueError("HIN_FRACTIONAL_DIMENSION")
+    return tuple(int(e) for e in exps)
+
+
+def test_nf12_unit_dimension_rejects_fractional_and_supports_new_units():
+    assert _integer_dimension("m s^-1") == (1, 0, -1, 0, 0, 0, 0)
+    assert _integer_dimension("H") == (2, 1, -2, -2, 0, 0, 0)
+    assert _integer_dimension("Ohm") == (2, 1, -3, -2, 0, 0, 0)
+    with pytest.raises(ValueError, match="HIN_FRACTIONAL_DIMENSION"):
+        _integer_dimension("m^0.5")
+    with pytest.raises(UnitError):
+        parse_unit("furlongs_per_fortnight_squared_cubed")
 
 
 def test_nf17_literal_polymorphism_and_rhs_target_check():

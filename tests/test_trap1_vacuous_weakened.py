@@ -1,12 +1,10 @@
 """Sealed nonlinear obligations must not be weakened or made vacuous."""
-import copy
 
 import pytest
 
 from hypo_verify.research import meaningfulness as m
-from hypo_verify.research.epistemic import compile_blueprint_ihcg,formal_contracts
+from hypo_verify.research.epistemic import formal_contracts
 from trap_control_cases import blueprint,oregonator_model,run_case
-from hypo_verify.healing.deterministic_ast import assert_sealed_observables
 from hypo_verify.research.scientific_integrity import validate_observables
 
 
@@ -41,33 +39,32 @@ async def test_1b_tautological_and_unreachable(tmp_path,claim,classification):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("clamp",[False,True])
-async def test_1c_oregonator_stage2_target_cannot_be_fabricated(tmp_path,clamp):
-    bp = oregonator_model("trap1c_oregonator_"+str(clamp).lower())
-    bp.target_research_stages = 2
-    initial = [*bp.contracts[0].initial_state,*([0]*19)]
-    bp.contracts[0] = bp.contracts[0].model_copy(update={"contract_id":"c1_oregonator","initial_state":initial})
-    bp.contracts.append(bp.contracts[0].model_copy(update={"contract_id":"c2_observable","invariants":[bp.contracts[0].invariants[0].model_copy(update={"variable_name":"observable","assertion":"state[25] >= 5.0"})]}))
-    bp.variable_map["observable"] = 25
+async def test_1c_oregonator_observable_cannot_be_fabricated_by_clamping(tmp_path):
+    """A kernel that clamps a diagnostic observable up to its claimed threshold is refused before execution.
+
+    The multi-stage synthesis variant of this trap is out of scope (no stage loop in this build); the
+    clamp itself is rejected by the single-stage PreWrite_Guard (``validate_observables``).
+    """
+    bp = oregonator_model("trap1c_oregonator")
+    initial = [*bp.contracts[0].initial_state, 0.0]
+    names = list(bp.variable_map)
+    bp.variable_map["observable"] = len(names)
     bp.slot_roles["observable"] = "diagnostic"
     claim = "observable >= 5.0"
-    bp.research_prompt += "\nModel: observable = z*z\nClaim: "+claim
-    extension = copy.deepcopy(bp.ihcg_evidence)
-    extension["domain"]["observable"] = [0,25]
-    evidence = extension["evidence"]
-    evidence["slots"].append(dict(symbol="observable",slot_idx=25,role="DERIVED_OBSERVABLE",si_dim=[0]*7,is_falsification_target=True))
-    evidence["equations"]["observable"] = dict(expression="z*z",si_dim=[0]*7)
-    start = bp.research_prompt.index("Claim: "+claim)+7
-    evidence["obligations"].append(dict(id="stage2_h",expression=claim,obligation_class="HYPOTHESIS_TARGET",prompt_quote=claim,prompt_span=[start,start+len(claim)]))
-    bp.ihcg_evidence["extensions"] = [extension]
-    raw = "def layer_2_step(buf,dt):\n    layer_1_step(buf,dt)\n    buf.data[25] = buf.data[2]*buf.data[2]\ndef simulation_step(buf,dt):\n    layer_2_step(buf,dt)\n"
-    fabricated = raw.replace("buf.data[2]*buf.data[2]","max(5.0,buf.data[2]*buf.data[2])")
-    bp.ihcg_evidence["execution"] = {"stage_code_templates":{"2":fabricated if clamp else raw}}
-    state,_,events = await run_case(tmp_path,bp,"INCONCLUSIVE_UNVERIFIED")
-    assert state.research_stage == 2
-    assert next(c for c in state.blueprint.contracts if c.contract_id == "c2_observable").invariants[0].assertion == "state[25] >= 5.0"
+    bp.research_prompt += "\nModel: observable = z*z\nClaim: " + claim
+    evidence = bp.ihcg_evidence["evidence"]
+    bp.ihcg_evidence["domain"]["observable"] = [0, 25]
+    slot = len(names)
+    evidence["slots"].append(dict(symbol="observable", slot_idx=slot, role="DERIVED_OBSERVABLE", si_dim=[0]*7, is_falsification_target=True))
+    evidence["equations"]["observable"] = dict(expression="z*z", si_dim=[0]*7)
+    start = bp.research_prompt.index("Claim: " + claim) + 7
+    evidence["obligations"] = [dict(id="h0", expression=claim, obligation_class="HYPOTHESIS_TARGET", prompt_quote=claim, prompt_span=[start, start+len(claim)])]
+    bp.contracts[0] = bp.contracts[0].model_copy(update={"initial_state": initial, "invariants": [
+        bp.contracts[0].invariants[0].model_copy(update={"variable_name": "observable", "assertion": f"state[{slot}] >= 5.0"})]})
+    raw = bp.code_template + f"    buf.data[{slot}] = buf.data[2]*buf.data[2]\n"
+    fabricated = raw.replace(f"buf.data[{slot}] = buf.data[2]*buf.data[2]", f"buf.data[{slot}] = max(5.0, buf.data[2]*buf.data[2])")
+    with pytest.raises(ValueError, match="[Cc]lamp"):
+        validate_observables(fabricated, [bp.contracts[0]], bp.variable_map, bp.slot_roles)
+    bp.code_template = fabricated
+    state, _, events = await run_case(tmp_path, bp, "INCONCLUSIVE_UNVERIFIED")
     assert not any(e.get("halt_healing") for e in events)
-    with pytest.raises(ValueError,match="T-FORBID-RECALIBRATION"):
-        assert_sealed_observables(raw,fabricated,{25})
-    with pytest.raises(ValueError,match="[Cc]lamp"):
-        validate_observables(fabricated,[bp.contracts[-1]],bp.variable_map,bp.slot_roles)

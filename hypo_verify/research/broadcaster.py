@@ -314,7 +314,7 @@ class ResearchRunManager:
                     "unified_module_code": None,
                 }
             )
-            run_scratch = self.workspace_root / "research" / "runs" / uid
+            run_scratch = self.workspace_root / ".hypo" / "runs" / uid
             run_scratch.mkdir(parents=True, exist_ok=True)
             run_state = ResearchRunState(blueprint=fresh_bp)
             self.runs[uid] = run_state

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 from hypothesis import given, settings, strategies as st
-import pytest
 
 from hypo_verify.ir.expr_ast import Binary, Call, Const, Sym, Unary, canonicalize, parse_expr, render_expr
 from hypo_verify.nl.expressions import parse_and_validate_expr, parse_lhs, render_for_sciir

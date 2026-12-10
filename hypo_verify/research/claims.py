@@ -1,4 +1,5 @@
 """Typed claim records, span verification, and sound SMT contradiction detection (UPG-002, UPG-003)."""
+# ruff: noqa: F401  (this module re-exports the clause helpers from ``ir.lower`` for ``research`` callers and tests)
 from __future__ import annotations
 
 import ast

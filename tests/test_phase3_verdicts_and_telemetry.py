@@ -15,7 +15,6 @@ from hypo_verify.research.claim_ledger import (
     extract_claim_ledger,
     verify_claim_fidelity,
 )
-from hypo_verify.research.epistemic import parse_run_certificate
 from hypo_verify.research.feasibility import compile_ingest_ihcg
 from hypo_verify.research.pipeline import HypothesisPipeline
 from hypo_verify.research.vault import ResearchVaultManager

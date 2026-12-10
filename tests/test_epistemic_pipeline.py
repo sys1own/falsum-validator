@@ -1,22 +1,17 @@
 import dataclasses
-import json
 
 import pytest
 
-from hypo_verify.builder.ingestion.pipeline import seal_ir
-from hypo_verify.builder.ingestion.schemas import CanonicalResearchIR
-from hypo_verify.builder.ingestion.vault_adapter import load_vault_bundle
-from hypo_verify.builder.research_bridge import compile_research_build_packet, validate_research_ir
-from hypo_verify.healing.deterministic_ast import assert_sealed_observables, instrument_purity, purity_audit_from_diag
+from hypo_verify.runtime.purity import instrument_purity, purity_audit_from_diag
 from hypo_verify.research import meaningfulness as m
 from hypo_verify.research import uniqueness as u
 from hypo_verify.research.epistemic import ExecutionEvidence, incomplete_certificate, parse_run_certificate
 from hypo_verify.research.falsification import WitnessEvaluation
 from hypo_verify.research.reference_annotations import ANNOTATIONS, typed_reference_packs
 from hypo_verify.research.extractor import ReferenceRegistry as LEGACY_PACKS
-from hypo_verify.research.pipeline import HypothesisPipeline, _lower_kernel, _reconcile_hallucinated_bounds, code_hash
-from hypo_verify.research.vault import ResearchVaultManager
-from hypo_verify.runtime.cabi_bridge import DynamicCABIBridge
+from hypo_verify.research.pipeline import HypothesisPipeline, code_hash
+from hypo_verify.research.vault import ResearchVaultManager, admit_vault_run, verify_vault_manifest
+from hypo_verify.runtime.kernel_runner import IsolatedKernelRunner
 from hypo_verify.schemas.research import ResearchBlueprint
 
 
@@ -62,13 +57,10 @@ async def test_deductive_terminal_has_zero_heals_and_receipted_vault_report(tmp_
     assert "libm bounds are assumed" in result.report and "not hard preemption" in result.report
     assert all(e["event_version"] == "2.0" for e in events)
     assert any(e["event"] == "purity_audit" for e in events)
-    packet = compile_research_build_packet("Use the result", vault.list_runs(), workspace_dir=tmp_path)
-    assert packet.negative_constraints and not packet.reference_kernels and not packet.governing_equations and not packet.key_metrics
-    bundle = load_vault_bundle(tmp_path, certificate.run_id)
-    assert bundle.research_import_role == "NEGATIVE_CONSTRAINT_ONLY" and not bundle.equations
-    seal_ir(bundle)
-    assert validate_research_ir(bundle, positive_import=False) is bundle
-    with pytest.raises(ValueError, match="NEGATIVE_CONSTRAINT_ONLY"): validate_research_ir(bundle)
+    manifest = verify_vault_manifest(vault.run_dir(certificate.run_id))
+    assert manifest["run_id"] == certificate.run_id and "unified_module.py" in manifest["artifacts"]
+    admission = admit_vault_run(tmp_path, certificate.run_id)
+    assert admission.role == "NEGATIVE_CONSTRAINT_ONLY" and admission.certificate == certificate
 
 
 @pytest.mark.asyncio
@@ -108,42 +100,19 @@ def test_incomplete_receipt_tampering_and_empty_diagnostics():
 
 
 @pytest.mark.parametrize("helper, expected", [("_invar_project_test", "projected_steps"), ("_invar_stabilize_test", "stabilized_steps")])
-def test_compiled_and_python_purity_counters_match_real_intervention(tmp_path, helper, expected):
+def test_python_purity_counters_match_real_intervention(tmp_path, helper, expected):
     code = f"def {helper}(buf):\n    buf.data[0] = max(0.0, buf.data[0])\ndef simulation_step(buf, dt):\n    {helper}(buf)\n"
     instrumented = instrument_purity(code)
     assert instrument_purity(instrumented) == instrumented
-    _, cpp = _lower_kernel(instrumented)
-    bridge = DynamicCABIBridge(tmp_path)
-    native = bridge.run(cpp, [-1.0], 0.1, 3)
-    python = bridge.run_python(instrumented, [-1.0], 0.1, 3)
-    for result in (native, python):
-        audit = purity_audit_from_diag(result["diag"], domain_tag="stage1/test", static_purity_passed=True)
-        assert getattr(audit, expected) == 1 and audit.preserved_steps == 2 and audit.total_steps == 3
-        assert audit.enforcement_ratio == 1/3
-    assert native["diag"] == python["diag"]
+    result = IsolatedKernelRunner(tmp_path).run_python(instrumented, [-1.0], 0.1, 3)
+    audit = purity_audit_from_diag(result["diag"], domain_tag="stage1/test", static_purity_passed=True)
+    assert getattr(audit, expected) == 1 and audit.preserved_steps == 2 and audit.total_steps == 3
+    assert audit.enforcement_ratio == 1/3
 
 
-def test_recalibration_is_permanently_disabled_and_reserved_diag_cannot_be_forged():
-    assert _reconcile_hallucinated_bounds("state[0] >= 10", [1.0], {}) is None
-    original = "def simulation_step(buf, dt):\n    buf.data[0] = 1.0\n"
-    with pytest.raises(ValueError, match="T-FORBID-RECALIBRATION"):
-        assert_sealed_observables(original, original.replace("1.0", "2.0"), {0})
-    assert_sealed_observables(original, original.replace("1.0", "2.0"), {1})
-    aliased = original.replace("buf.data[0] = 1.0", "alias = buf.data\n    alias[0] = 1.0")
-    with pytest.raises(ValueError, match="T-FORBID-RECALIBRATION"):
-        assert_sealed_observables(aliased, aliased.replace("1.0", "2.0"), {0})
-    delegated = "def observe(value):\n    return value*2.0\ndef simulation_step(buf, dt):\n    buf.data[0] = observe(buf.data[1])\n"
-    with pytest.raises(ValueError, match="T-FORBID-RECALIBRATION"):
-        assert_sealed_observables(delegated, delegated.replace("value*2.0", "value*3.0"), {0})
+def test_reserved_diag_cannot_be_forged():
     with pytest.raises(ValueError, match="runtime-owned"):
         instrument_purity("def simulation_step(buf, dt):\n    buf.diag[7] = 0.0\n")
-
-
-def test_canonical_ir_receipt_detects_changes_and_legacy_is_explicit():
-    ir = seal_ir(CanonicalResearchIR(ir_id="i", source_mode="upload", title="Example"))
-    assert validate_research_ir(ir) is ir and ir.research_import_role == "LEGACY_UNVERIFIED"
-    ir.title = "Forged"
-    with pytest.raises(ValueError, match="receipt"): validate_research_ir(ir)
 
 
 def test_default_reference_annotation_inventory_and_native_coverage():

@@ -45,7 +45,7 @@ async def test_offline_default_runner_real_pipeline(tmp_path,mode,verdict):
     if verdict == "VERIFIED_BOUNDARY_DISCOVERY":
         assert certificate.certified_valid_domain and certificate.domain_compression_bits > 0
         assert certificate.certified_valid_domain["theta"][0] > 1
-    assert (tmp_path/".invar"/"research_vault"/bp.blueprint_id/"meaningfulness_certificate.json").is_file()
+    assert (tmp_path/".hypo"/"research_vault"/bp.blueprint_id/"meaningfulness_certificate.json").is_file()
 
 
 def test_literal_extraction_is_span_exact_and_does_not_guess_dimensions_or_domains():
@@ -158,11 +158,11 @@ async def test_autonomous_rk4_uses_default_compiled_dual_scheme(tmp_path,monkeyp
             invariants=[dict(variable_name="x",assertion="state[2] > 0.25")])],max_feedback_rounds=1)
     machine = HypothesisPipeline(tmp_path,workspace_root=tmp_path)
     observed = []
-    actual_run = machine.bridge.run
+    actual_run = machine.bridge.run_python
     def recording_run(*args,**kwargs):
         if len(args) >= 4: observed.append((args[2],args[3]))
         return actual_run(*args,**kwargs)
-    monkeypatch.setattr(machine.bridge,"run",recording_run)
+    monkeypatch.setattr(machine.bridge,"run_python",recording_run)
     state = await machine.run(bp)
     certificate = parse_run_certificate(state.meaningfulness_certificate)
     assert state.epistemic_verdict == "VERIFIED_DISCOVERY", certificate.model_dump_json(indent=2)

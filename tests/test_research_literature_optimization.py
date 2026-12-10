@@ -17,7 +17,6 @@ import pytest
 
 from hypo_verify.research.extractor import (
     QuantitativeInsightExtractor,
-    classify_registry_domains,
     extract_ar5iv_equations,
     extract_infobox_parameters,
     extract_wikitext_math,
@@ -32,17 +31,15 @@ from hypo_verify.research.search import (
     _channels_for_prompt,
     classify_research_domain,
 )
-from hypo_verify.research.pipeline import (
-    HypothesisPipeline,
+from hypo_verify.research.diagnostics import (
     formulate_diagnostic_search_query,
     unit_scaling_diagnostic,
     validate_blueprint_grounding,
 )
+from hypo_verify.research.pipeline import HypothesisPipeline
 from hypo_verify.research.vault import ResearchVaultManager
-from hypo_verify.context_compactor import build_research_vault_context
 from hypo_verify.schemas.research import (
     ResearchBlueprint,
-    StructuredResearchEvidence,
     VerificationContract,
     InvariantConstraint,
 )
@@ -311,26 +308,12 @@ def simulation_step(buf, dt):
     data[0] = data[0] * math.exp(-dt / 11100.0)
 '''
 
-_STAGE2_CODE = '''
-import math
-
-def simulation_step(buf, dt):
-    layer_1_step(buf, dt)
-    data = buf.data
-    data[1] = data[1] + dt * 9.81
-'''
-
 
 class _FakeSearch:
     def search(self, q: str, limit: int = 3, *args, **kwargs):
         return [LiteratureResult(
             source="arxiv", title=f"Paper: {q}", summary="Sutton-Graves k=1.83e-4",
             url="https://arxiv.org/abs/2401.00001", year=2024, badge="arXiv")]
-
-
-async def _synth_stage2(**kw):
-    return {"code": _STAGE2_CODE, "contracts": [],
-            "rationale": "accrete stage 2"}
 
 
 def _blueprint() -> ResearchBlueprint:
@@ -349,16 +332,8 @@ def _blueprint() -> ResearchBlueprint:
                     variable_name="density_decay",
                     assertion="state[0] < initial_state[0] + 1e-9", tolerance=1e-6)],
                 initial_state=[0.020, 1000.0], dt=0.05, steps=40),
-            VerificationContract(
-                contract_id="c2_energy", target_backend="cpp",
-                invariants=[InvariantConstraint(
-                    variable_name="energy_growth",
-                    assertion="state[1] > initial_state[1]", tolerance=0.0)],
-                initial_state=[0.020, 1000.0], dt=0.05, steps=40),
         ],
         code_template=_STAGE1_CODE,
-        target_research_stages=2,
-        stage_objectives=["exponential atmosphere", "energy accretion"],
         variable_map={"density": 0, "velocity": 1},
         structured_evidence=evidence,
         extracted_constants={n: float(p.si_value) for n, p in evidence.parameters.items()})
@@ -372,14 +347,13 @@ async def test_end_to_end_evidence_grounded_vault_commit(tmp_path):
         events.append((channel, payload))
 
     machine = HypothesisPipeline(tmp_path, progress_cb=cb,
-                                   search_client=_FakeSearch(),
-                                   stage_synthesizer=_synth_stage2)
+                                   search_client=_FakeSearch())
     state = await machine.run(_blueprint())
     assert state.status == "VERIFIED", [
         (r["contract_id"], r["status"], r.get("failure_counterexample"))
         for _, p in events if p.get("event") == "result" for r in [p]]
 
-    run_dir = tmp_path / ".invar" / "research_vault" / "evidence_vault_run"
+    run_dir = tmp_path / ".hypo" / "research_vault" / "evidence_vault_run"
     meta = json.loads((run_dir / "metadata.json").read_text(encoding="utf-8"))
     report = (run_dir / "report.md").read_text(encoding="utf-8")
 
@@ -397,22 +371,10 @@ async def test_end_to_end_evidence_grounded_vault_commit(tmp_path):
     assert "Extracted Literature Equations & SI Constants" in report
     assert "SI value" in report or "rhs_python_hint" in report or "Python hint" in report
 
-    # build_research_vault_context exposes the SI constants to the Builder.
-    ctx = build_research_vault_context(tmp_path, referenced_ids=["evidence_vault_run"])
-    assert "structured_evidence_si_constants" in ctx
-    assert "evidence_vault_run" in ctx
+    # The vault index lists the run and carries the persisted SI constants.
+    listed = ResearchVaultManager(tmp_path).list_runs()
+    assert any(r.get("blueprint_id", r.get("run_id")) == "evidence_vault_run" for r in listed)
 
     # Blueprint grounding validator is clean for this grounded blueprint.
     warnings = validate_blueprint_grounding(state.blueprint)
     assert isinstance(warnings, list)
-
-
-def test_planner_prompts_request_concise_2_to_4_term_queries():
-    from hypo_verify.research.planner import PLANNER_PROMPT
-    import hypo_verify.research.planner as planner_mod
-    prompts = [PLANNER_PROMPT]
-    src = Path(planner_mod.__file__).read_text(encoding="utf-8")
-    # Both planner prompt variants demand concise keyword queries, never sentences.
-    assert "2-4 terms" in src
-    assert "NEVER full sentences" in src or "no full sentences" in src
-    assert "vs" in src and "versus" in src  # filler words explicitly banned

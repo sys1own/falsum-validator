@@ -1,9 +1,7 @@
 """Phase 2 regression & property tests (ARCH-005, ARCH-006, ARCH-007 -> BUG-006..009, BUG-029)."""
 from __future__ import annotations
 
-import importlib
 import math
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -11,17 +9,6 @@ import sympy as sp
 from hypothesis import given, settings, strategies as st
 from scipy.integrate import solve_ivp
 
-from hypo_verify.builder.ingestion.pipeline import seal_ir
-from hypo_verify.builder.ingestion.schemas import (
-    CanonicalResearchIR,
-    EquationRole,
-    ExtractedConstant,
-    ExtractedEquation,
-    SIDimensionVectorModel,
-    SourceSpan,
-    StateVariableSpec,
-)
-from hypo_verify.builder.state_machine import BuildRequest, BuilderStateMachine
 from hypo_verify.ir.function_registry import (
     formal_gate_arities,
     formal_gate_vocabulary,
@@ -32,7 +19,6 @@ from hypo_verify.ir.lower import (
     _render_expr_to_python,
     emit_python_kernel_from_sciir,
 )
-from hypo_verify.ir.prompt_templates import PASS2_SYSTEM_BLOCK_A
 from hypo_verify.ir.schema import (
     Archetype,
     EquationSpec,
@@ -51,111 +37,28 @@ from hypo_verify.research.default_verification import _prove_rk4_assignments
 from hypo_verify.research.meaningfulness import _parse
 
 
-def _make_algebraic_ir(ir_id: str, title: str, lhs: str, rhs: str, constants: list[tuple[str, float]]) -> CanonicalResearchIR:
-    prov = SourceSpan(file="test.md", location="line:1", quote=f"{lhs} = {rhs}")
-    ir = CanonicalResearchIR(
-        ir_id=ir_id,
-        source_mode="upload",
-        title=title,
-        constants=[
-            ExtractedConstant(
-                constant_id=f"c_{name}",
-                name=name,
-                symbol=name,
-                si_value=val,
-                raw_value=str(val),
-                raw_unit="1",
-                dimension=SIDimensionVectorModel(),
-                provenance=prov,
-            )
-            for name, val in constants
-        ],
-        state_variables=[
-            StateVariableSpec(
-                symbol=lhs,
-                slot_index=0,
-                initial_value=0.0,
-                dimension=SIDimensionVectorModel(),
-                provenance=prov,
-            )
-        ],
-        equations=[
-            ExtractedEquation(
-                equation_id=f"eq_{lhs}",
-                role=EquationRole.ALGEBRAIC_CLOSURE,
-                lhs_symbol=lhs,
-                raw_latex=f"{lhs} = {rhs}",
-                canonical_latex=f"{lhs} = {rhs}",
-                sympy_expr=rhs,
-                hin_homogeneous=True,
-                z3_satisfiable=True,
-                provenance=prov,
-            )
-        ],
-        user_approved=True,
-    )
-    return seal_ir(ir)
+ERLANG_W = ("((lam/mu)**3 / (6.0 * (1.0 - lam/(c*mu)))) / (1.0 + (lam/mu) + (lam/mu)**2/2.0 + "
+            "((lam/mu)**3 / (6.0 * (1.0 - lam/(c*mu))))) / (c*mu - lam)")
 
 
 @pytest.mark.asyncio
 async def test_algebraic_program_invariant_to_horizon(tmp_path):
-    """Test 8: AlgebraicMap outputs (F = S*exp(r*T) and Erlang-C W) are strictly invariant to horizon."""
-    # 1. Forward price F = S * exp(r * T)
-    ir = _make_algebraic_ir(
-        "alg_forward_ir",
-        "Forward Price",
-        "F",
-        "S * exp(r * T)",
-        [("S", 100.0), ("r", 0.05), ("T", 1.0)],
-    )
-    machine = BuilderStateMachine(tmp_path)
-    res = await machine.run(BuildRequest(build_id="alg_forward_test", ir=ir))
-    assert res.status in ("COMPLETED", "COMPLETED_WITH_FALLBACKS"), f"Build failed: {res.error_code} {res.error}"
+    """Test 8: algebraic-closure outputs (F = S*exp(r*T) and Erlang-C W) are strictly invariant to the horizon.
 
-    src_dir = str(machine.workspace / "src")
-    sys.path.insert(0, src_dir)
-    try:
-        pkg = next(p.name for p in (machine.workspace / "src").iterdir() if p.is_dir())
-        sdk = importlib.import_module(f"{pkg}.sdk")
-        expected_F = 100.0 * math.exp(0.05 * 1.0)
-        ev = sdk.evaluate()
-        assert math.isclose(ev["F"], expected_F, rel_tol=1e-10)
-        sim1 = sdk.simulate(sdk.SimulationConfig(dt=0.1, steps=10))   # t = 1.0
-        sim3 = sdk.simulate(sdk.SimulationConfig(dt=0.3, steps=10))   # t = 3.0
-        assert math.isclose(sim1.trajectories["F"][-1], expected_F, rel_tol=1e-10)
-        assert math.isclose(sim3.trajectories["F"][-1], expected_F, rel_tol=1e-10)
-        # Rust parity
-        sim_rs = sdk.simulate(sdk.SimulationConfig(dt=0.1, steps=5, backend="rust"))
-        assert math.isclose(sim_rs.trajectories["F"][-1], expected_F, rel_tol=1e-10)
-    finally:
-        if src_dir in sys.path:
-            sys.path.remove(src_dir)
-
-    # 2. Erlang-C analytical golden value (c=3, lam=2, mu=1 -> a=2, rho=2/3 -> W = 4/9)
-    ir2 = _make_algebraic_ir(
-        "alg_erlang_ir",
-        "Erlang C Queue",
-        "W",
-        "((lam/mu)**3 / (6.0 * (1.0 - lam/(c*mu)))) / (1.0 + (lam/mu) + (lam/mu)**2/2.0 + ((lam/mu)**3 / (6.0 * (1.0 - lam/(c*mu))))) / (c*mu - lam)",
-        [("c", 3.0), ("mu", 1.0), ("lam", 2.0)],
-    )
-    machine2 = BuilderStateMachine(tmp_path)
-    res2 = await machine2.run(BuildRequest(build_id="alg_erlang_test", ir=ir2))
-    assert res2.status in ("COMPLETED", "COMPLETED_WITH_FALLBACKS"), f"Build failed: {res2.error_code} {res2.error}"
-    src_dir2 = str(machine2.workspace / "src")
-    sys.path.insert(0, src_dir2)
-    try:
-        pkg2 = next(p.name for p in (machine2.workspace / "src").iterdir() if p.is_dir())
-        sdk2 = importlib.import_module(f"{pkg2}.sdk")
-        ev2 = sdk2.evaluate()
-        assert math.isclose(ev2["W"], 4.0 / 9.0, rel_tol=1e-10)
-        sim_t1 = sdk2.simulate(sdk2.SimulationConfig(dt=0.2, steps=5))
-        sim_t5 = sdk2.simulate(sdk2.SimulationConfig(dt=1.0, steps=5))
-        assert math.isclose(sim_t1.trajectories["W"][-1], 4.0 / 9.0, rel_tol=1e-10)
-        assert math.isclose(sim_t5.trajectories["W"][-1], 4.0 / 9.0, rel_tol=1e-10)
-    finally:
-        if src_dir2 in sys.path:
-            sys.path.remove(src_dir2)
+    Executed in the isolated child process for several (dt, steps) horizons.
+    """
+    from hypo_verify.runtime.kernel_runner import IsolatedKernelRunner
+    runner = IsolatedKernelRunner(tmp_path / "scratch")
+    forward = "import math\ndef simulation_step(buf, dt):\n    buf.data[3] = buf.data[0] * math.exp(buf.data[1] * buf.data[2])\n"
+    expected_F = 100.0 * math.exp(0.05 * 1.0)
+    for dt, steps in ((0.1, 10), (0.3, 10), (0.05, 5)):
+        run = runner.run_python(forward, [100.0, 0.05, 1.0, 0.0], dt, steps)
+        assert math.isclose(run["state"][3], expected_F, rel_tol=1e-10)
+    erlang = ("def simulation_step(buf, dt):\n    c = buf.data[0]\n    mu = buf.data[1]\n    lam = buf.data[2]\n"
+              f"    buf.data[3] = {ERLANG_W}\n")
+    for dt, steps in ((0.2, 5), (1.0, 5)):
+        run = runner.run_python(erlang, [3.0, 1.0, 2.0, 0.0], dt, steps)
+        assert math.isclose(run["state"][3], 4.0 / 9.0, rel_tol=1e-10)
 
 
 @settings(max_examples=30, deadline=None)
@@ -261,12 +164,11 @@ def test_staged_ode_kernel_passes_scheme_proof_and_running_max():
 
 
 def test_prompt_vocabulary_equals_gate_vocabulary():
-    """Test 11: Prompt advertised function vocabulary equals the formal gate allow-list."""
+    """Test 11: The advertised function vocabulary equals the formal gate allow-list (the NL prompts carry no separate copy)."""
     prompt_vocab = set(prompt_function_vocabulary())
     gate_vocab = set(formal_gate_vocabulary())
     assert prompt_vocab == gate_vocab - {"implies"}
     for fn in prompt_vocab:
-        assert f"`{fn}`" in PASS2_SYSTEM_BLOCK_A
         assert fn in formal_gate_arities()
 
     # Verify newly harmonized functions parse cleanly through the formal gate

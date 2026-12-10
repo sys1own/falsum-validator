@@ -102,7 +102,7 @@ def _external_check(smt2: str, requested: bool) -> str:
     if importlib.util.find_spec("cvc5") is None or not shutil.which("cvc5") or not shutil.which("carcara"):
         return "UNAVAILABLE"
     try:
-        with tempfile.TemporaryDirectory(prefix="invar-alethe-") as directory:
+        with tempfile.TemporaryDirectory(prefix="hypo-alethe-") as directory:
             source, proof = Path(directory)/"core.smt2", Path(directory)/"core.alethe"
             source.write_text(smt2+"\n(get-proof)\n", encoding="utf-8")
             result = subprocess.run(["cvc5", "--lang=smt2", "--produce-proofs", "--proof-format-mode=alethe", str(source)], capture_output=True, text=True, timeout=2)

@@ -4,7 +4,6 @@ from __future__ import annotations
 from contextlib import contextmanager
 import gc
 import threading
-import time
 from typing import Iterator
 
 import pytest
@@ -18,7 +17,6 @@ from hypo_verify.runtime.isolation import (
     get_z3_worker_tid,
     run_on_z3_thread,
 )
-from hypo_verify.verification.concolic import ConcolicExecutor
 from hypo_verify.verification.smt_solver import SMTStatus, SMTSolverBridge
 
 
@@ -193,18 +191,7 @@ def test_z3_zero_foreign_releases_across_all_entry_points():
         assert smt_res.status == SMTStatus.UNSAT_PROVEN
         del bridge
 
-        # 4. verification.concolic.ConcolicExecutor (previously unguarded)
-        def target(x):
-            if x == 7:
-                return 1 / 0
-            return 0
-
-        concolic_rep = ConcolicExecutor(max_explorations=8, solver_timeout_ms=2000).explore(
-            target, ["x"], {"x": 0}
-        )
-        assert any(f.exception == "ZeroDivisionError" for f in concolic_rep.findings)
-
-        # 5. Exception escaping Z3 worker must not leak Z3 locals in traceback frames.
+        # 4. Exception escaping Z3 worker must not leak Z3 locals in traceback frames.
         def _raise_with_z3_locals():
             s = z3.Solver()
             v = z3.Real("leak_test")

@@ -195,24 +195,85 @@ def format_advisory_hint(heuristic: FeasibilityAssessment) -> str:
 
 # -- LLM refinement ------------------------------------------------------------
 
-def _extract_json(text: str) -> Optional[Dict[str, Any]]:
+_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
+_FENCE_RE = re.compile(r"```[a-zA-Z]*\s*\n?(.*?)```", re.S)
+
+
+def _iter_balanced(text: str, open_c: str, close_c: str, limit: int = 12):
+    """Yield balanced open_c..close_c chunks, string-aware, left to right."""
+    i, n, yielded = 0, len(text), 0
+    while yielded < limit:
+        start = text.find(open_c, i)
+        if start == -1:
+            return
+        depth, in_str, esc, j = 0, False, False, start
+        closed = False
+        while j < n:
+            ch = text[j]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+            elif ch == '"':
+                in_str = True
+            elif ch == open_c:
+                depth += 1
+            elif ch == close_c:
+                depth -= 1
+                if depth == 0:
+                    yield text[start:j + 1]
+                    yielded += 1
+                    closed = True
+                    break
+            j += 1
+        i = (j + 1) if closed else (start + 1)
+
+
+def _extract_json(text: str) -> Optional[Any]:
+    """Robust JSON extraction: strip think-blocks, unwrap fences, then take string-aware balanced objects so
+    trailing prose (even prose containing braces) never breaks parsing. A dict that carries a
+    ``feasibility`` or blueprint key outranks incidental objects; the first fenced block wins ties."""
     text = (text or "").strip()
-    # Strip reasoning-model chain-of-thought wrappers before fence/JSON parsing.
-    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S | re.I).strip()
-    fence = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.S)
-    if fence:
-        text = fence.group(1)
-    start, end = text.find("{"), text.rfind("}")
-    if start == -1 or end == -1:
-        return None
+    from ..latex_normalizer import repair_json_strings
     try:
-        data = json.loads(text[start:end + 1])
+        document = json.loads(text)
     except json.JSONDecodeError:
+        pass
+    else:
+        if isinstance(document, (dict, list)) and document != {}:
+            return repair_json_strings(document)
+    text = _THINK_BLOCK.sub("", text).strip()
+    if not text:
         return None
-    if isinstance(data, dict):
-        from ..latex_normalizer import repair_json_strings
-        return repair_json_strings(data)
-    return None
+    candidates = [m.group(1).strip() for m in _FENCE_RE.finditer(text)]
+    candidates = [c for c in candidates if c] + [text]
+    first_valid: Optional[Any] = None
+    best: Optional[Dict[str, Any]] = None
+    best_rank = 0
+    for candidate in candidates:
+        for open_c, close_c in (("{", "}"), ("[", "]")):
+            for chunk in _iter_balanced(candidate, open_c, close_c):
+                try:
+                    parsed = json.loads(chunk)
+                except json.JSONDecodeError:
+                    try:
+                        parsed = json.loads(re.sub(r'\\(?!["\\/bfnrtu])', r'\\\\', chunk))
+                    except json.JSONDecodeError:
+                        continue
+                if first_valid is None and parsed != {}:
+                    first_valid = parsed
+                if isinstance(parsed, dict) and parsed:
+                    blueprint = parsed.get("blueprint")
+                    rank = (4 if isinstance(blueprint, dict) and (blueprint.get("blueprint_id") or blueprint.get("contracts")) else
+                            3 if any(k in parsed for k in ("blueprint_id", "contracts", "code", "directives")) else
+                            2 if "feasibility" in parsed else 1)
+                    if rank > best_rank or (rank == best_rank == 1 and best is not None and len(parsed) > len(best)):
+                        best, best_rank = parsed, rank
+    chosen = best if best is not None else first_valid
+    return repair_json_strings(chosen) if chosen is not None else None
 
 
 def truncate_at_sentence(text: str, limit: int = 1200) -> str:

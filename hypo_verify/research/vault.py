@@ -1,7 +1,7 @@
 """Research Vault: isolated storage for Research Agent outputs.
 
 Every completed research run is archived under
-``<workspace>/.invar/research_vault/<run_id>/`` with a machine-readable
+``<workspace>/.hypo/research_vault/<run_id>/`` with a machine-readable
 ``metadata.json``, the full ``report.md``, the verified
 ``unified_module.py`` and the serialized ``blueprint.json``. The vault is
 completely separate from the software codebase so the Builder Agent never
@@ -19,6 +19,7 @@ import shutil
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -27,7 +28,7 @@ import blake3
 from ..schemas.research import ResearchBlueprint
 from .reporter import _unit_for
 
-VAULT_DIRNAME = ".invar"
+VAULT_DIRNAME = ".hypo"
 VAULT_SUBDIR = "research_vault"
 VAULT_MANIFEST_SCHEMA_VERSION = "invar.vault.manifest.v2"
 VAULT_MANIFEST_DOMAIN = b"invar:vault:manifest:v2:"
@@ -351,7 +352,7 @@ def _governing_equations(blueprint: ResearchBlueprint) -> List[str]:
 
 
 class ResearchVaultManager:
-    """CRUD + search over ``<workspace>/.invar/research_vault/``."""
+    """CRUD + search over ``<workspace>/.hypo/research_vault/``."""
 
     def __init__(self, workspace_root: str | Path) -> None:
         self.workspace_root = Path(workspace_root)
@@ -726,7 +727,7 @@ class ResearchVaultManager:
     # -- user uploads ---------------------------------------------------------
 
     def restore_research_bundle(self, files: List[Dict[str, str]]) -> Optional[Dict[str, Any]]:
-        """Restore an exported ``.invar-research.zip`` bundle (metadata.json +
+        """Restore an exported ``.hypo-research.zip`` bundle (metadata.json +
         report.md at the zip root or one level down) into the vault.
 
         Returns the restored run_id, or None when the files are not a bundle.
@@ -783,7 +784,7 @@ class ResearchVaultManager:
         """First-class vault entry for user-uploaded research.
 
         ``files`` are ``{"filename", "content", "encoding"}`` dicts (UTF-8 or
-        base64). A portable ``.invar-research.zip`` bundle is restored
+        base64). A portable ``.hypo-research.zip`` bundle is restored
         directly; any other ``.md``/``.tex``/``.txt``/``.py``/``.json``/``.csv``
         files (or a general ``.zip`` of them) are extracted deterministically
         by :class:`QuantitativeInsightExtractor` into a ``UPLOADED_READY`` run.
@@ -1450,9 +1451,9 @@ def migrate_legacy_research_artifacts(workspace_dir: str | Path) -> Dict[str, An
                 if run_id:
                     migrated.append(run_id)
 
-    # 3. Compiler scratch: move cabi artifacts under .invar/scratch/cabi, then
+    # 3. Compiler scratch: move cabi artifacts under .hypo/scratch/cabi, then
     #    drop unreferenced binaries so the software root stays clean.
-    scratch_target = workspace / ".invar" / "scratch" / "cabi"
+    scratch_target = workspace / ".hypo" / "scratch" / "cabi"
     for cabi in (workspace / "research" / "cabi", workspace / "cabi"):
         if cabi.is_dir():
             scratch_target.mkdir(parents=True, exist_ok=True)
@@ -1471,3 +1472,85 @@ def migrate_legacy_research_artifacts(workspace_dir: str | Path) -> Dict[str, An
             shutil.rmtree(directory, ignore_errors=True)
 
     return {"migrated": migrated, "vault_root": str(vault.root)}
+
+
+class VaultAdmissionError(ValueError):
+    """A vault entry failed admission as verified evidence (HTTP 422 at the API boundary)."""
+
+    status_code = 422
+
+    def __init__(self, code: str, message: str = "", *, details: Optional[Dict[str, Any]] = None) -> None:
+        super().__init__(f"{code}: {message}")
+        self.code = code
+        self.details = details
+
+
+@dataclass(frozen=True)
+class VaultAdmission:
+    """A cryptographically verified vault entry together with its parsed certificate."""
+
+    run_id: str
+    role: str  # EVIDENCE | NEGATIVE_CONSTRAINT_ONLY
+    certificate: Any
+    metadata: Dict[str, Any]
+    blueprint: Dict[str, Any]
+    module_code: str
+    report_md: str
+
+
+def admit_vault_run(workspace_root: Path, run_id: str) -> VaultAdmission:
+    """Verify manifest, artifact digests and the certificate receipt of a vault entry; fail closed.
+
+    Verified discoveries are admitted as evidence, verified falsifications only as negative constraints;
+    inconclusive, refused and claim-less runs are rejected.
+    """
+    from .epistemic import validate_certificate_artifacts
+
+    manager = ResearchVaultManager(Path(workspace_root))
+    if not run_id or manager.run_dir(run_id).name != run_id:
+        raise VaultAdmissionError("VAULT_INVALID_RUN_ID", run_id)
+    root = manager.run_dir(run_id)
+    certificate_path = root / "meaningfulness_certificate.json"
+    if not certificate_path.is_file():
+        raise VaultAdmissionError("VAULT_CERTIFICATE_MISSING", f"Vault entry {run_id!r} is missing meaningfulness_certificate.json")
+    if not (root / "manifest.json").is_file():
+        raise VaultAdmissionError("VAULT_MANIFEST_MISSING", f"Vault entry {run_id!r} is missing mandatory manifest.json")
+    try:
+        manifest = verify_vault_manifest(root)
+    except VaultIntegrityError as error:
+        raise VaultAdmissionError(error.code, error.message) from error
+    except OSError as error:
+        raise VaultAdmissionError("VAULT_BUNDLE_INVALID", str(error)) from error
+    if manifest.get("run_id") != run_id:
+        raise VaultAdmissionError("VAULT_CERTIFICATE_MISMATCH", run_id)
+    try:
+        texts = {name: (root / name).read_text(encoding="utf-8") for name in ("metadata.json", "blueprint.json", "unified_module.py", "report.md")}
+        metadata, blueprint = json.loads(texts["metadata.json"]), json.loads(texts["blueprint.json"])
+        raw_certificate = json.loads(certificate_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise VaultAdmissionError("VAULT_BUNDLE_INVALID", str(error)) from error
+    if not isinstance(metadata, dict) or not isinstance(blueprint, dict):
+        raise VaultAdmissionError("VAULT_BUNDLE_INVALID", "Expected metadata and blueprint objects")
+    if metadata.get("run_id") not in (None, "", run_id):
+        raise VaultAdmissionError("VAULT_BUNDLE_INVALID", "Vault metadata run identity mismatch")
+    if metadata.get("meaningfulness_certificate") not in (None, raw_certificate):
+        raise VaultAdmissionError("VAULT_CERTIFICATE_MISMATCH", run_id)
+    try:
+        certificate = validate_certificate_artifacts(raw_certificate, texts["unified_module.py"], blueprint)
+    except ValueError as error:
+        raise VaultAdmissionError("VAULT_CERTIFICATE_INVALID", str(error)) from error
+    if certificate.run_id != run_id:
+        raise VaultAdmissionError("VAULT_CERTIFICATE_MISMATCH", run_id)
+    verdict = certificate.epistemic_verdict.value
+    common = dict(run_id=run_id, certificate=certificate, metadata=metadata, blueprint=blueprint,
+                  module_code=texts["unified_module.py"], report_md=texts["report.md"])
+    if verdict == "VERIFIED_FALSIFICATION":
+        return VaultAdmission(role="NEGATIVE_CONSTRAINT_ONLY", **common)
+    if verdict == "COMPUTED_NO_CLAIM":
+        raise VaultAdmissionError("COMPUTED_NO_CLAIM_NOT_EVIDENCE",
+                                  f"Vault entry {run_id!r} has verdict COMPUTED_NO_CLAIM and cannot be admitted as verified claim evidence",
+                                  details={"epistemic_verdict": verdict})
+    if verdict not in {"VERIFIED_DISCOVERY", "VERIFIED_BOUNDARY_DISCOVERY"}:
+        raise VaultAdmissionError("INCONCLUSIVE_UNVERIFIED", f"Vault entry {run_id!r} cannot be admitted with verdict {verdict!r}",
+                                  details={"epistemic_verdict": verdict, "failure_reason": getattr(certificate, "failure_reason", None)})
+    return VaultAdmission(role="EVIDENCE", **common)

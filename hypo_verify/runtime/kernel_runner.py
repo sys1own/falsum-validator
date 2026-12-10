@@ -22,7 +22,6 @@ import json
 import math
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -435,7 +434,7 @@ def _audit(event, args):
         raise PermissionError("ISOLATION_DENIED: " + event)
 sys.addaudithook(_audit)
 
-namespace = {"__name__": "invar_kernel_fallback", "math": math,
+namespace = {"__name__": "hypo_kernel_fallback", "math": math,
              "clamp": clamp, "clip": clip, "sign": sign, "sgn": sgn,
              "sq": sq, "lerp": lerp, "safe_div": safe_div,
              "sqrt": math.sqrt, "sin": math.sin, "cos": math.cos,

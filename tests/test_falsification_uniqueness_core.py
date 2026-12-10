@@ -3,7 +3,6 @@ import json
 import pytest
 from pydantic import ValidationError
 
-from hypo_verify import _native
 from hypo_verify.research import falsification as f
 from hypo_verify.research import meaningfulness as m
 from hypo_verify.research import uniqueness as u

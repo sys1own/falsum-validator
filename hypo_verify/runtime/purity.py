@@ -345,3 +345,28 @@ def _intrinsic_defs(used: Iterable[str]) -> List[ast.FunctionDef]:
         if name in needed:
             out.extend(ast.parse(src[name]).body)
     return out
+
+
+def inject_intrinsics(code: str) -> str:
+    """Prepend the canonical definitions of scalar intrinsics a kernel calls but does not define.
+
+    Deterministic and idempotent: only names that are used and not defined at module level are added, and a
+    kernel-supplied redefinition of an intrinsic is left untouched so downstream gates can reject it.
+    """
+    tree = ast.parse(code)
+    defined = {n.name for n in tree.body if isinstance(n, ast.FunctionDef)}
+    used = {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load)} - defined
+    helpers = [d for d in _intrinsic_defs(used) if d.name not in defined]
+    if not helpers:
+        return code
+    prefix_len = 0
+    for index, node in enumerate(tree.body):
+        is_doc = index == 0 and isinstance(node, ast.Expr) and isinstance(getattr(node, "value", None), ast.Constant) and isinstance(node.value.value, str)
+        if is_doc or isinstance(node, (ast.Import, ast.ImportFrom)):
+            prefix_len = index + 1
+        else:
+            break
+    tree.body[prefix_len:prefix_len] = helpers
+    if not any(isinstance(n, ast.Import) and any(a.name == "math" and a.asname in {None, "math"} for a in n.names) for n in tree.body):
+        tree.body.insert(0, ast.Import(names=[ast.alias(name="math")]))
+    return ast.unparse(ast.fix_missing_locations(tree)) + "\n"

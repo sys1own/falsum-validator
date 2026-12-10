@@ -6,9 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from hypo_verify.research.broadcaster import (
-    GLOBAL_BUILDER_SCOPE,
     ResearchEventBroadcaster,
-    scope_key,
 )
 from hypo_verify.server import create_app
 
@@ -26,7 +24,7 @@ def test_broadcaster_requires_keyword_run_uid_and_isolates_scopes():
 
     b.publish("accelerator_log", "step", {"n": 1}, run_uid="r1")
     b.publish("accelerator_log", "step", {"n": 2}, run_uid="r2")
-    b.publish("goi_stream", "builder_ingest", {"mode": "builder"}, run_uid=GLOBAL_BUILDER_SCOPE)
+    b.publish("goi_stream", "ingest", {"mode": "research"}, run_uid="r3")
 
     q1 = b.subscribe(run_uid="r1")
     ev1 = []
@@ -43,7 +41,7 @@ def test_broadcaster_requires_keyword_run_uid_and_isolates_scopes():
     while not qf.empty():
         evf.append(qf.get_nowait())
     assert len(evf) == 3
-    assert [e["scope"] for e in evf] == ["research:r1", "research:r2", "builder:global"]
+    assert [e["scope"] for e in evf] == ["research:r1", "research:r2", "research:r3"]
 
 
 def test_late_subscriber_gets_verbatim_terminal_payload_nf22():
@@ -95,7 +93,7 @@ def test_async_plan_returns_202_and_scoped_stream_terminates(tmp_path):
 def test_plan_events_do_not_leak_into_prior_run(tmp_path):
     app = create_app(workspace_root=tmp_path)
     with TestClient(app) as client:
-        b = app.state.invar_state.research_broadcaster
+        b = app.state.hypo_state.research_broadcaster
         b.begin_run("prior_run")
         q_prior = b.subscribe(run_uid="prior_run")
         resp = client.post(

@@ -26,7 +26,7 @@ def _clean_single_path(raw: str, workspace_root: Path | None = None) -> str:
         posix = posix[7:]
 
     # Check vault path marker
-    vm = re.search(r"\.invar/research_vault/([^/]+)/(.+)$", posix)
+    vm = re.search(r"\.hypo/research_vault/([^/]+)/(.+)$", posix)
     if vm:
         return f"vault:{vm.group(1)}/{vm.group(2)}"
 
@@ -75,7 +75,7 @@ def to_portable_uri(
         if workspace_root is not None:
             try:
                 ws = Path(workspace_root).resolve()
-                vdir = (ws / ".invar" / "research_vault" / vault_run_id).resolve()
+                vdir = (ws / ".hypo" / "research_vault" / vault_run_id).resolve()
                 p = Path(raw).resolve()
                 if p.is_relative_to(vdir):
                     rel = p.relative_to(vdir).as_posix()

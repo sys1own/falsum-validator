@@ -14,7 +14,6 @@ boundary fault lifts into a ``VerdictReceipt`` instead of an HTTP 500.
 
 from __future__ import annotations
 
-import ast
 import asyncio
 import hashlib
 import inspect
@@ -37,7 +36,7 @@ from ..ir.total_fsm import TotalBoundaryAdapter, classify_exception_to_reason
 from ..llm.errors import LLMProviderError, backoff_delay
 from ..runtime.isolation import validate_kernel_ast_allowlist
 from ..runtime.kernel_runner import KernelExecutionError, IsolatedKernelRunner
-from ..runtime.purity import instrument_purity, purity_audit_from_diag
+from ..runtime.purity import inject_intrinsics, instrument_purity, purity_audit_from_diag
 from ..runtime.research_reference import ReferenceError
 from ..schemas.research import (
     FeasibilityAssessment,
@@ -45,6 +44,7 @@ from ..schemas.research import (
     SimulationResult,
     VerificationContract,
 )
+from .diagnostics import formulate_diagnostic_search_query
 from .horizon import _reconcile_time_horizon, program_has_temporal_equations
 from .invariants import (
     PreWriteGuardError,
@@ -53,7 +53,8 @@ from .invariants import (
     invariant_env,
     observed_terms,
 )
-from .scientific_integrity import observed_roundoff_scales, validate_protocol, validate_variant_schemes
+from .scientific_integrity import (observed_roundoff_scales, validate_observables, validate_protocol,
+                                   validate_variant_schemes)
 from .search import LiteratureSearchClient, compute_literature_digest, retrieve_before_sealing
 from .slot_schema import validate_contract_faithfulness, validate_contract_slots, validate_slot_writes
 from .smt import check_invariants_consistent
@@ -273,6 +274,15 @@ _CUSTOM_STEPPERS = {
 }
 
 
+def kernel_log_label(mode: str) -> str:
+    """Human-readable kernel archetype for stage log lines."""
+    if mode == "custom_discrete_map":
+        return "custom discrete-map (z[k+1] = Phi_dt(z[k]))"
+    if mode == "rk4_ode":
+        return "RK4 trajectory"
+    return mode.replace("_", " ")
+
+
 def _declared_initial_state(contract: VerificationContract, bp: ResearchBlueprint) -> List[float]:
     """The sealed contract's own initial vector, padded to every mapped slot (no guessing)."""
     initial = list(contract.initial_state if contract.initial_state is not None else DEFAULT_INITIAL_STATE)
@@ -452,6 +462,15 @@ class HypothesisPipeline:
                 for eq in (getattr(h, "equations", None) or [])[:4]:
                     await self._emit("search_log", "equation", {
                         **tag, "source": h.source, "badge": badge, "title": h.title[:120], "latex": str(eq)[:400]})
+            meta = getattr(self.search_client, "last_query_meta", None) or {}
+            await self._emit("search_log", "query_done", {
+                **tag, "query": q, "results": len(hits), "status": meta.get("status"),
+                "channel_counts": meta.get("channel_counts") or {}, "raw_counts": meta.get("raw_counts") or {},
+                "channel_errors": meta.get("channel_errors") or {}, "by_source": meta.get("by_source") or {},
+                "arxiv_categories": meta.get("arxiv_categories") or [], "relaxed_query": meta.get("relaxed_query") or "",
+                "error": meta.get("error") or "",
+                "offline": bool(meta.get("offline", getattr(self.search_client, "offline", True))),
+                "elapsed_ms": meta.get("elapsed_ms", 0)})
         return out
 
     async def _ingest(self, state: ResearchRunState, tag: Dict[str, Any]) -> None:
@@ -645,7 +664,7 @@ class HypothesisPipeline:
 
     async def _run_scoped(self, blueprint: ResearchBlueprint) -> ResearchRunState:
         self._provider_failure = None
-        from .epistemic import compile_blueprint_ihcg, incomplete_certificate
+        from .epistemic import compile_blueprint_ihcg
         from .formal_evidence import attach_formal_evidence
         ingest_error = None
         try:
@@ -724,6 +743,7 @@ class HypothesisPipeline:
         try:
             validate_contract_slots(bp.contracts, bp.variable_map)
             validate_slot_writes(code, bp.variable_map, bp.slot_roles)
+            validate_observables(code, bp.contracts, bp.variable_map, bp.slot_roles)
             validate_contract_faithfulness(bp.contracts, bp.variable_map, prompt=bp.research_prompt,
                                            code=code, require_sweep_coverage=False)
         except (ValueError, SyntaxError, ReferenceError) as error:
@@ -757,7 +777,10 @@ class HypothesisPipeline:
 
     async def _execute_stage(self, state: ResearchRunState) -> None:
         bp = state.blueprint
-        code = bp.unified_module_code or bp.code_template
+        try:
+            code = inject_intrinsics(bp.unified_module_code or bp.code_template)
+        except SyntaxError as error:
+            return await self._fail(state, f"PreWrite_Guard: kernel is not parseable Python: {error}")
         tag = {"round": 1, "research_stage": 1, "attempt": 1}
         await self._stage(state, "Ingest", tag)
         await self._ingest(state, tag)
@@ -843,6 +866,9 @@ class HypothesisPipeline:
             state.status = "FAILED"
             if failed is not None:
                 state.last_error = f"{failed.status} on {failed.contract_id}: {failed.failure_counterexample}"
+                queries = formulate_diagnostic_search_query(bp, failed)
+                await self._emit("search_log", "diagnostic_queries",
+                                 {**tag, "contract_id": failed.contract_id, "status": failed.status, "queries": queries})
 
     async def _fail(self, state: ResearchRunState, reason: str, *, verdict: str = "INCONCLUSIVE_UNVERIFIED") -> None:
         from .epistemic import incomplete_certificate

@@ -6,7 +6,6 @@ Layer 1 (`llm`): must not import `ir` or `nl`. Models come exclusively from
 from __future__ import annotations
 
 from dataclasses import dataclass
-import os
 from typing import Any, Mapping
 
 from hypo_verify.config import Tier, env_get

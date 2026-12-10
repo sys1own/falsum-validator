@@ -1,4 +1,4 @@
-"""UPG-007 (BUG-009): Certified domain & resolution pilot protocol via DynamicCABIBridge."""
+"""UPG-007 (BUG-009): Certified domain & resolution pilot protocol via IsolatedKernelRunner (isolated Python child)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -10,7 +10,6 @@ from hypo_verify.ir.lower import emit_python_kernel_from_sciir
 from hypo_verify.ir.schema import (
     Archetype,
     EquationSpec,
-    IntervalBound,
     SciIR,
     ScientificDomain,
     SiDimension,
@@ -18,7 +17,7 @@ from hypo_verify.ir.schema import (
     SymbolDecl,
 )
 from hypo_verify.research.pilot_domain import PilotDomainError, propose_domains
-from hypo_verify.runtime.cabi_bridge import DynamicCABIBridge
+from hypo_verify.runtime.kernel_runner import IsolatedKernelRunner
 
 
 def _harmonic_ir() -> SciIR:
@@ -65,7 +64,7 @@ def test_upg007_pilot_derives_oscillator_envelope_and_stiffness_steps(tmp_path: 
     ir = _harmonic_ir()
     code = emit_python_kernel_from_sciir(ir)
     contract = SimpleNamespace(dt=0.05, steps=20, initial_state=[5.0, 0.0], timeout_seconds=5.0)
-    bridge = DynamicCABIBridge(tmp_path)
+    bridge = IsolatedKernelRunner(tmp_path)
 
     res = propose_domains(code, ir, contract, bridge)
     # Envelope must contain [-5, 5] for x and padded box strictly encloses it
@@ -81,7 +80,7 @@ def test_fixed_point_without_declared_domain_cannot_use_padded_initial_guess(tmp
     ir = _harmonic_ir().model_copy(update={"archetype": Archetype.FIXED_POINT})
     contract = SimpleNamespace(dt=0.05, steps=20)
     with pytest.raises(PilotDomainError, match="FIXED_POINT_DOMAIN_UNCERTIFIED"):
-        propose_domains("", ir, contract, DynamicCABIBridge(tmp_path))
+        propose_domains("", ir, contract, IsolatedKernelRunner(tmp_path))
 
 
 def test_upg007_pilot_sign_preservation_and_singular_exclusion(tmp_path: Path):
@@ -129,7 +128,7 @@ def test_upg007_pilot_sign_preservation_and_singular_exclusion(tmp_path: Path):
     )
     code = emit_python_kernel_from_sciir(ir)
     contract = SimpleNamespace(dt=0.1, steps=50, initial_state=[10.0, 2.302585], timeout_seconds=5.0)
-    bridge = DynamicCABIBridge(tmp_path)
+    bridge = IsolatedKernelRunner(tmp_path)
 
     res = propose_domains(code, ir, contract, bridge)
     assert res.omega["T"][0] > 0.0, f"Positive state floor must stay strictly positive: {res.omega['T']}"
@@ -165,7 +164,7 @@ def test_upg007_pilot_diverged_on_blowup(tmp_path: Path):
     )
     code = emit_python_kernel_from_sciir(ir)
     contract = SimpleNamespace(dt=0.1, steps=20, initial_state=[10.0], timeout_seconds=5.0)
-    bridge = DynamicCABIBridge(tmp_path)
+    bridge = IsolatedKernelRunner(tmp_path)
 
     with pytest.raises(PilotDomainError, match="PILOT_DIVERGED"):
         propose_domains(code, ir, contract, bridge)

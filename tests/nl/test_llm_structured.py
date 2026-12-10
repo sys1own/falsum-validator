@@ -10,7 +10,6 @@ from hypo_verify.ir.json_recovery import recover_json_sap
 from hypo_verify.llm.capabilities import resolve_capabilities
 from hypo_verify.llm.structured import call_structured_llm, reset_downgrade_cache
 from hypo_verify.llm.telemetry import llm_telemetry_scope
-from hypo_verify.nl.contracts import IntentBlueprint, to_portable_wire_schema
 from hypo_verify.nl.frontend import load_prompt_text, sap_recover_for_structured
 
 

@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-from fractions import Fraction
 import inspect
 import json
 import re

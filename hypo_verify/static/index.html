@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>hypo-verify</title>
+<link rel="icon" type="image/png" href="/static/assets/logo.png">
+<script src="/static/vendor/marked.min.js"></script>
+<link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
+<script defer src="/static/vendor/katex/katex.min.js"></script>
+<style>
+  :root { --bg:#0f1217; --panel:#161b22; --card:#1a202c; --surface:#1e2430; --border:#2d3748; --text:#f8fafc; --text2:#cbd5e1;
+          --muted:#94a3b8; --accent:#38bdf8; --green:#34d399; --amber:#fbbf24; --red:#f87171; --mono:ui-monospace,Consolas,"Courier New",monospace; }
+  * { box-sizing:border-box; }
+  body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg); color:var(--text);
+         font:14px/1.55 "Segoe UI", system-ui, sans-serif; }
+  header { display:flex; align-items:center; gap:12px; padding:8px 16px; border-bottom:1px solid var(--border); background:var(--panel); flex-wrap:wrap; }
+  header .logo { height:32px; width:32px; border-radius:6px; }
+  header .brand { font-weight:700; letter-spacing:.2px; }
+  header .spacer { flex:1; }
+  button { background:#242c3d; color:#e2e8f0; border:1px solid #3b475d; border-radius:6px; padding:6px 12px; cursor:pointer; font:inherit; font-size:13px; }
+  button:hover:not(:disabled) { background:#303b50; border-color:#64748b; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  button.primary { background:#0e5a82; border-color:#1d7fb0; }
+  button.danger { color:var(--red); }
+  .pill { display:inline-block; padding:2px 10px; border-radius:999px; border:1px solid var(--border); font-size:12px; color:var(--muted); }
+  .pill.ok { color:var(--green); border-color:#059669; }
+  .pill.warn { color:var(--amber); border-color:#b45309; }
+  .pill.bad { color:var(--red); border-color:#b91c1c; }
+  .seg { display:flex; border:1px solid var(--border); border-radius:6px; overflow:hidden; background:#12161f; }
+  .seg button { background:transparent; border:none; border-radius:0; color:var(--muted); }
+  .seg button.active { background:#283347; color:var(--text); font-weight:600; }
+  main { flex:1; display:flex; min-height:0; }
+  #work { flex:1; display:flex; flex-direction:column; min-width:0; }
+  #side { width:340px; flex:none; border-left:1px solid var(--border); background:var(--panel); display:flex; flex-direction:column; min-height:0; }
+  #stepper { display:flex; gap:6px; padding:8px 14px; border-bottom:1px solid var(--border); background:#12161f; overflow-x:auto; }
+  .step { font-size:12px; color:var(--muted); padding:3px 10px; border-radius:999px; border:1px solid var(--border); white-space:nowrap; }
+  .step.active { color:var(--accent); border-color:var(--accent); animation:pulse 1.2s ease-in-out infinite; }
+  .step.completed { color:var(--green); border-color:#059669; background:#064e3b; }
+  .step.inc { color:var(--amber); border-color:var(--amber); }
+  .step.failed { color:var(--red); border-color:var(--red); background:#3f1d1d; }
+  @keyframes pulse { 50% { opacity:.55; } }
+  #feed { flex:1; overflow:auto; padding:16px; display:flex; flex-direction:column; gap:12px; }
+  .msg { background:var(--card); border:1px solid var(--border); border-radius:10px; padding:10px 14px; max-width:100%; overflow-wrap:anywhere; }
+  .msg.user { background:#183b52; border-color:#1d6a96; align-self:flex-end; max-width:80%; white-space:pre-wrap; }
+  .msg.system { color:var(--text2); font-size:13px; }
+  .msg.error { border-color:var(--red); color:#fecaca; }
+  .msg h4 { margin:0 0 6px; }
+  .msg .row { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+  .log { font:12px/1.5 var(--mono); max-height:260px; overflow:auto; background:#0b0e13; border-radius:6px; padding:8px; }
+  .log .line.warn { color:var(--amber); } .log .line.error { color:var(--red); }
+  .log .tag { color:var(--accent); }
+  .badge { display:inline-block; padding:1px 8px; border-radius:6px; font-size:12px; font-weight:600; border:1px solid var(--border); }
+  .badge.verified { color:var(--green); border-color:#059669; background:#064e3b; }
+  .badge.falsified { color:var(--red); border-color:#b91c1c; background:#3f1d1d; }
+  .badge.inc { color:var(--amber); border-color:#b45309; }
+  .badge.neutral { color:var(--text2); }
+  #composer { border-top:1px solid var(--border); padding:10px 14px; background:var(--panel); display:flex; gap:10px; align-items:flex-end; }
+  textarea, input[type=text], input[type=password], select { background:var(--bg); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:8px; font:inherit; }
+  #input { flex:1; min-height:54px; max-height:200px; resize:vertical; }
+  .md pre, pre.code { background:#0b0e13; border:1px solid var(--border); border-radius:6px; padding:10px; overflow:auto; font:12px/1.5 var(--mono); }
+  .md code { font-family:var(--mono); font-size:12.5px; background:#0b0e13; padding:1px 4px; border-radius:4px; }
+  .md pre code { background:none; padding:0; }
+  .md table { border-collapse:collapse; margin:8px 0; display:block; overflow:auto; }
+  .md th, .md td { border:1px solid var(--border); padding:4px 10px; text-align:left; }
+  .md blockquote { margin:8px 0; padding:2px 12px; border-left:3px solid var(--border); color:var(--text2); }
+  .md a { color:var(--accent); }
+  .side-head { padding:10px 12px; border-bottom:1px solid var(--border); display:flex; flex-direction:column; gap:8px; }
+  .side-head .row { display:flex; gap:6px; flex-wrap:wrap; align-items:center; }
+  #vault-search { width:100%; }
+  #vault-list { flex:1; overflow:auto; padding:8px; display:flex; flex-direction:column; gap:8px; }
+  .vcard { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:8px 10px; font-size:13px; overflow-wrap:anywhere; }
+  .vcard.attached { border-color:var(--accent); }
+  .vcard .title { font-weight:600; cursor:pointer; }
+  .vcard .title:hover { color:var(--accent); }
+  .vcard .meta { color:var(--muted); font-size:11px; margin:2px 0 6px; }
+  .vcard .row { display:flex; gap:6px; flex-wrap:wrap; }
+  .vcard button { padding:2px 8px; font-size:12px; }
+  #attach-strip { display:flex; gap:6px; flex-wrap:wrap; padding:0 14px 8px; background:var(--panel); }
+  .chip { font-size:12px; border:1px solid var(--accent); border-radius:999px; padding:1px 8px; color:var(--accent); cursor:pointer; }
+  dialog { background:var(--panel); color:var(--text); border:1px solid var(--border); border-radius:12px; padding:0; max-width:min(920px, 94vw); width:100%; }
+  dialog::backdrop { background:rgba(0,0,0,.6); }
+  .dlg-head { display:flex; align-items:center; gap:10px; padding:12px 16px; border-bottom:1px solid var(--border); }
+  .dlg-body { padding:14px 16px; max-height:72vh; overflow:auto; }
+  .tabs { display:flex; gap:4px; margin-bottom:10px; flex-wrap:wrap; }
+  .tabs button.active { background:#283347; border-color:var(--accent); }
+  label.field { display:block; margin:10px 0 4px; color:var(--text2); font-size:13px; }
+  .field-input { width:100%; }
+  .kv { display:grid; grid-template-columns:140px 1fr; gap:4px 12px; font-size:13px; }
+  .kv div:nth-child(odd) { color:var(--muted); }
+  .hidden { display:none !important; }
+  @media (max-width: 900px) { main { flex-direction:column; } #side { width:100%; max-height:40vh; border-left:none; border-top:1px solid var(--border); } }
+</style>
+</head>
+<body>
+<header>
+  <img class="logo" src="/static/assets/logo.png" alt="">
+  <span class="brand">hypo-verify</span>
+  <span class="pill" id="llm-pill">LLM: checking</span>
+  <span class="pill" id="lit-pill">literature</span>
+  <div class="seg" id="mode-seg" role="group" aria-label="Execution mode">
+    <button id="mode-direct" class="active" onclick="setMode('direct')" title="Plan and run in one step">Direct</button>
+    <button id="mode-plan" onclick="setMode('plan')" title="Review an editable expert prompt first">Plan</button>
+  </div>
+  <span class="spacer"></span>
+  <span id="run-status" class="pill hidden"></span>
+  <button onclick="openSettings()">Settings</button>
+</header>
+
+<main>
+  <section id="work">
+    <div id="stepper" aria-label="Pipeline stages">
+      <span class="step" id="step-feasibility">1 Feasibility</span>
+      <span class="step" id="step-ingest">2 Literature</span>
+      <span class="step" id="step-compile">3 Compile and seal</span>
+      <span class="step" id="step-execute">4 Verified execution</span>
+      <span class="step" id="step-report">5 Verdict and report</span>
+      <span class="pill" id="lit-count" title="Literature sources ingested">0 sources</span>
+    </div>
+    <div id="feed" aria-live="polite">
+      <div class="msg system">
+        State a falsifiable physics or technology hypothesis. The pipeline checks feasibility, retrieves literature,
+        compiles a sealed model, runs it in an isolated process and reports a verdict from its own evidence. Nothing is
+        reported as verified unless the certificate says so.
+      </div>
+    </div>
+    <div id="attach-strip"></div>
+    <div id="composer">
+      <textarea id="input" placeholder="Example: Does a damped pendulum of length 1 m lose more than 90% of its energy within 60 s for damping 0.2 1/s?" aria-label="Hypothesis"></textarea>
+      <div style="display:flex; flex-direction:column; gap:6px;">
+        <button class="primary" id="send" onclick="sendResearch()">Run</button>
+        <button class="danger" id="abort" onclick="abortRun()" disabled>Abort</button>
+      </div>
+    </div>
+  </section>
+
+  <aside id="side">
+    <div class="side-head">
+      <div class="row"><strong>Research Vault</strong><span class="pill" id="vault-count">0</span><span style="flex:1"></span>
+        <button onclick="document.getElementById('upload-input').click()" title="Import files into the vault">Import</button>
+        <button onclick="downloadUrl('/api/v1/research/vault/export-all-zip')" title="Download the scanned vault bundle">Export all</button>
+        <input type="file" id="upload-input" class="hidden" multiple onchange="uploadFiles(this)">
+      </div>
+      <input type="text" id="vault-search" placeholder="Search runs, equations, constants" oninput="onVaultSearch()" aria-label="Search vault">
+    </div>
+    <div id="vault-list"></div>
+  </aside>
+</main>
+
+<dialog id="viewer">
+  <div class="dlg-head"><strong id="viewer-title">Run</strong><span id="viewer-badge"></span><span style="flex:1"></span>
+    <button onclick="exportCurrent()">Export zip</button>
+    <button onclick="document.getElementById('viewer').close()">Close</button></div>
+  <div class="dlg-body">
+    <div class="tabs" id="viewer-tabs">
+      <button data-tab="report" class="active">Report</button><button data-tab="cert">Certificate</button>
+      <button data-tab="bp">Blueprint</button><button data-tab="code">Kernel</button><button data-tab="meta">Metadata</button>
+    </div>
+    <div id="viewer-body"></div>
+  </div>
+</dialog>
+
+<dialog id="settings">
+  <div class="dlg-head"><strong>LLM provider</strong><span style="flex:1"></span><button onclick="document.getElementById('settings').close()">Close</button></div>
+  <div class="dlg-body">
+    <label class="field" for="provider">Provider</label>
+    <select id="provider" class="field-input" onchange="onProviderChange()">
+      <option value="deepseek">DeepSeek</option><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option>
+      <option value="anthropic">Anthropic</option><option value="groq">Groq</option><option value="openrouter">OpenRouter</option>
+    </select>
+    <label class="field" for="api-key">API key (kept in server memory; never written to the vault)</label>
+    <input type="password" id="api-key" class="field-input" autocomplete="off" placeholder="paste key">
+    <div id="tier-models" class="kv" style="margin-top:12px"></div>
+    <div class="row" style="display:flex; gap:8px; margin-top:14px">
+      <button class="primary" onclick="saveKey()">Save and validate</button>
+      <button onclick="testConnection()">Test connection</button>
+    </div>
+    <div id="settings-msg" style="margin-top:10px" class="msg system hidden"></div>
+  </div>
+</dialog>
+
+<script>
+'use strict';
+// ---------------------------------------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------------------------------------
+const $ = (id) => document.getElementById(id);
+const feed = $('feed');
+let executionMode = 'direct';          // 'direct' | 'plan'
+let source = null;                      // active EventSource
+let activeRunUid = null;
+let lastSeq = 0;
+let runLog = null;                      // active execution-log card body
+let attached = [];                      // vault run ids attached as planning context
+let vaultRuns = [];
+let current = null;                     // run detail shown in the viewer
+let searchTimer = null;
+let busy = false;
+
+async function api(path, opts) {
+  const res = await fetch(path, opts);
+  let data = null;
+  try { data = await res.json(); } catch (_) { data = null; }
+  if (!res.ok) {
+    const d = data && data.detail;
+    const msg = typeof d === 'string' ? d : (d && (d.message || d.error || d.code)) || res.statusText;
+    const err = new Error(msg); err.status = res.status; err.detail = d; throw err;
+  }
+  return data;
+}
+function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function el(html) { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; }
+function scrollFeed(force) {
+  if (force || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 160) feed.scrollTop = feed.scrollHeight;
+}
+function addMsg(cls, text) {
+  const m = el('<div class="msg"></div>'); m.className = 'msg ' + cls; m.textContent = text;
+  feed.appendChild(m); scrollFeed(true); return m;
+}
+function setStatus(text) {
+  const s = $('run-status'); s.textContent = text || ''; s.classList.toggle('hidden', !text);
+}
+function setBusy(on) {
+  busy = on; $('send').disabled = on; $('abort').disabled = !on;
+  if (!on) setStatus('');
+}
+function downloadUrl(url) { window.location = url; }
+
+// Verdict classification: "Verified" is shown only for VERIFIED_* verdicts issued by the server.
+function verdictClass(v) {
+  v = String(v || '').toUpperCase();
+  if (v.startsWith('VERIFIED_FALSIFICATION')) return 'falsified';
+  if (v.startsWith('VERIFIED_')) return 'verified';
+  if (v === 'COMPUTED_NO_CLAIM' || v === 'NEEDS_CLARIFICATION') return 'neutral';
+  if (v.startsWith('REFUSED') || v === 'FAILED' || v === 'INTEGRITY_ERROR') return 'falsified';
+  return 'inc';
+}
+function verdictLabel(v) {
+  v = String(v || 'INCONCLUSIVE_UNVERIFIED').toUpperCase();
+  if (v === 'VERIFIED_FALSIFICATION') return 'Falsified (verified)';
+  if (v.startsWith('VERIFIED_')) return 'Verified: ' + v.slice(9).toLowerCase().replace(/_/g, ' ');
+  if (v === 'COMPUTED_NO_CLAIM') return 'Computed, no claim tested';
+  return v.toLowerCase().replace(/_/g, ' ');
+}
+// A refusal or clarification request is reported by its status, not by the placeholder certificate verdict.
+function outcomeOf(r) { const st = String(r.status || '').toUpperCase(); return /^(REFUSED|NEEDS)/.test(st) ? st : (r.epistemic_verdict || r.status || 'INCONCLUSIVE_UNVERIFIED'); }
+function badge(v) { return '<span class="badge ' + verdictClass(v) + '">' + esc(verdictLabel(v)) + '</span>'; }
+
+// ---------------------------------------------------------------------------------------------------------
+// Markdown + LaTeX rendering (offline: vendored marked + KaTeX) with an allow-list HTML sanitiser
+// ---------------------------------------------------------------------------------------------------------
+const ALLOWED_TAGS = new Set(['A','B','BLOCKQUOTE','BR','CODE','DEL','DIV','EM','H1','H2','H3','H4','H5','H6','HR','I','LI','OL','P','PRE',
+  'SPAN','STRONG','SUB','SUP','TABLE','TBODY','TD','TH','THEAD','TR','UL','DETAILS','SUMMARY','SVG','MATH','SEMANTICS','MROW','MI','MO','MN',
+  'MSUP','MSUB','MSUBSUP','MFRAC','MSQRT','MROOT','MTEXT','MSPACE','MTABLE','MTR','MTD','MOVER','MUNDER','MUNDEROVER','MSTYLE','MPADDED',
+  'MPHANTOM','ANNOTATION','PATH','LINE','G']);
+function sanitize(root) {
+  const walk = (node) => {
+    for (const child of Array.from(node.children)) {
+      if (!ALLOWED_TAGS.has(child.tagName.toUpperCase())) { child.remove(); continue; }
+      for (const attr of Array.from(child.attributes)) {
+        const name = attr.name.toLowerCase(), val = attr.value.trim().toLowerCase();
+        if (name.startsWith("on") || (name === "style" && /url\(|expression|javascript:/.test(val))) child.removeAttribute(attr.name);
+        else if ((name === 'href' || name === 'src' || name === 'xlink:href') && !/^(https?:|#|mailto:)/.test(val)) child.removeAttribute(attr.name);
+      }
+      if (child.tagName === 'A') { child.setAttribute('rel', 'noopener noreferrer'); child.setAttribute('target', '_blank'); }
+      walk(child);
+    }
+  };
+  walk(root); return root;
+}
+function renderMath(expr, display) {
+  if (!window.katex) return '<code>' + esc(expr) + '</code>';
+  try { return window.katex.renderToString(expr, {displayMode: display, throwOnError: false, trust: false, strict: 'ignore'}); }
+  catch (_) { return '<code>' + esc(expr) + '</code>'; }
+}
+function renderMarkdown(text) {
+  const stash = [];
+  const keep = (expr, display) => { stash.push([expr, display]); return '\u0000M' + (stash.length - 1) + '\u0000'; };
+  let src = String(text || '');
+  src = src.replace(/\$\$([\s\S]+?)\$\$/g, (_, e) => keep(e, true))
+           .replace(/\\\[([\s\S]+?)\\\]/g, (_, e) => keep(e, true))
+           .replace(/\\\(([\s\S]+?)\\\)/g, (_, e) => keep(e, false))
+           .replace(/(^|[^\\$\w])\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?![\w$])/g, (m, pre, e) => pre + keep(e, false));
+  let html = window.marked ? window.marked.parse(src, {gfm: true, breaks: false}) : '<pre>' + esc(src) + '</pre>';
+  const box = document.createElement('div'); box.innerHTML = html; sanitize(box);
+  let out = box.innerHTML.replace(/\u0000M(\d+)\u0000/g, (_, i) => renderMath(stash[+i][0], stash[+i][1]));
+  const final = document.createElement('div'); final.className = 'md'; final.innerHTML = out;
+  return final;
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Status / settings
+// ---------------------------------------------------------------------------------------------------------
+async function refreshStatus() {
+  try {
+    const s = await api('/api/status');
+    const pill = $('llm-pill');
+    pill.textContent = s.configured ? 'LLM: ' + s.provider : 'LLM: not configured';
+    pill.className = 'pill ' + (s.configured ? 'ok' : 'warn');
+    const lit = $('lit-pill'); lit.textContent = s.literature_offline ? 'literature: offline' : 'literature: live';
+    lit.className = 'pill ' + (s.literature_offline ? 'warn' : 'ok');
+    renderTierModels(s.tier_models);
+    if (s.provider) $('provider').value = s.provider;
+    return s;
+  } catch (e) { $('llm-pill').textContent = 'server unreachable'; $('llm-pill').className = 'pill bad'; return null; }
+}
+function renderTierModels(models) {
+  const box = $('tier-models'); box.replaceChildren();
+  Object.entries(models || {}).forEach(([tier, model]) => {
+    const a = document.createElement('div'); a.textContent = tier;
+    const b = document.createElement('div'); b.textContent = model || 'unset'; box.append(a, b);
+  });
+}
+function openSettings() { $('settings').showModal(); refreshStatus(); }
+function onProviderChange() { $('api-key').value = ''; }
+function settingsMsg(text, bad) { const m = $('settings-msg'); m.textContent = text; m.classList.remove('hidden'); m.classList.toggle('error', !!bad); }
+async function saveKey() {
+  try {
+    const d = await api('/api/config', {method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({provider: $('provider').value, api_key: $('api-key').value})});
+    $('api-key').value = '';
+    settingsMsg('Saved. Key validated: ' + d.key_validated + (d.warnings && d.warnings.length ? '. ' + d.warnings.join(' ') : ''));
+    renderTierModels(d.tier_models); refreshStatus();
+  } catch (e) { settingsMsg('Configuration failed: ' + e.message, true); }
+}
+async function testConnection() {
+  settingsMsg('Testing...');
+  try { const d = await api('/api/llm/test', {method: 'POST'}); settingsMsg('OK: ' + d.model + ' in ' + d.latency_ms + ' ms'); }
+  catch (e) { settingsMsg('Connection failed: ' + e.message, true); }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Stepper and activity log
+// ---------------------------------------------------------------------------------------------------------
+const STEPS = ['step-feasibility', 'step-ingest', 'step-compile', 'step-execute', 'step-report'];
+let stepMax = -1;
+function setStep(id, state) { const n = $(id); if (n) n.className = 'step' + (state ? ' ' + state : ''); }
+function activateStep(id) {
+  const idx = STEPS.indexOf(id); if (idx < 0 || idx < stepMax) return;
+  for (let i = 0; i < idx; i++) if (!$(STEPS[i]).classList.contains('failed')) setStep(STEPS[i], 'completed');
+  setStep(id, 'active'); stepMax = idx;
+}
+function resetStepper() { STEPS.forEach((s) => setStep(s, '')); stepMax = -1; $('lit-count').textContent = '0 sources'; }
+function failActiveStep() { const a = document.querySelector('.step.active'); if (a) { a.classList.remove('active'); a.classList.add('failed'); } }
+function stepForStage(stage) {
+  return {FEASIBILITY: 'step-feasibility', PLAN: 'step-compile', INGEST: 'step-ingest', STAGE_1_EXEC: 'step-execute',
+          EXECUTE: 'step-execute', REPORT: 'step-report', VAULT: 'step-report'}[String(stage || '').toUpperCase()];
+}
+function newRunLog(title) {
+  const card = el('<div class="msg"><h4></h4><div class="log" role="log"></div></div>');
+  card.querySelector('h4').textContent = title; feed.appendChild(card); runLog = card.querySelector('.log'); scrollFeed(true);
+}
+function logLine(text, level, tag) {
+  if (!runLog) newRunLog('Execution log');
+  const line = document.createElement('div'); line.className = 'line ' + (level || '');
+  if (tag) { const t = document.createElement('span'); t.className = 'tag'; t.textContent = '[' + tag + '] '; line.appendChild(t); }
+  line.appendChild(document.createTextNode(text));
+  runLog.appendChild(line); if (runLog.childElementCount > 400) runLog.firstChild.remove();
+  runLog.scrollTop = runLog.scrollHeight; scrollFeed(false);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Research flow: Direct and Plan modes
+// ---------------------------------------------------------------------------------------------------------
+function setMode(mode) {
+  executionMode = mode;
+  $('mode-direct').classList.toggle('active', mode === 'direct');
+  $('mode-plan').classList.toggle('active', mode === 'plan');
+  $('send').textContent = mode === 'plan' ? 'Plan' : 'Run';
+}
+function finishRun(verdict) {
+  if (source) { source.close(); source = null; }
+  setBusy(false); loadVault();
+}
+async function sendResearch() {
+  const text = $('input').value.trim();
+  if (!text || busy) return;
+  addMsg('user', text); $('input').value = '';
+  resetStepper(); runLog = null; setBusy(true); setStatus('planning');
+  try {
+    if (executionMode === 'plan') await planResearch(text); else await runResearch(text, null);
+  } catch (e) {
+    addMsg('error', 'Request failed: ' + e.message); failActiveStep(); finishRun('FAILED');
+  }
+}
+async function planResearch(text) {
+  activateStep('step-feasibility');
+  const data = await api('/api/v1/research/plan-prompt', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({question: text, attached_research_ids: attached})});
+  if (data.status === 'refused') { renderRefusal(data.feasibility); resetStepper(); setBusy(false); return; }
+  const card = el('<div class="msg"><h4>Expert research prompt (editable)</h4><div class="kv" id="plan-feas"></div>' +
+    '<textarea class="field-input" rows="12" style="margin-top:8px"></textarea>' +
+    '<div class="row"><button class="primary">Approve and run</button><button>Discard</button></div></div>');
+  const f = data.feasibility || {};
+  const kv = card.querySelector('#plan-feas');
+  [['Feasibility', f.verdict], ['Rationale', f.rationale]].forEach(([k, v]) => {
+    const a = document.createElement('div'); a.textContent = k; const b = document.createElement('div'); b.textContent = v || 'n/a'; kv.append(a, b);
+  });
+  const ta = card.querySelector('textarea'); ta.value = data.expert_prompt || text;
+  const [go, drop] = card.querySelectorAll('button');
+  go.onclick = async () => {
+    card.remove(); addMsg('system', 'Approved prompt submitted.'); setBusy(true); resetStepper();
+    try { await runResearch(ta.value, f); } catch (e) { addMsg('error', 'Request failed: ' + e.message); failActiveStep(); finishRun('FAILED'); }
+  };
+  drop.onclick = () => card.remove();
+  feed.appendChild(card); scrollFeed(true); setBusy(false);
+}
+async function runResearch(text, feasibility) {
+  const body = {question: text, attached_research_ids: attached, async_plan: true};
+  if (feasibility) body.prior_feasibility = feasibility;
+  const data = await api('/api/v1/research/run', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  activeRunUid = data.run_uid; newRunLog('Execution log');
+  openStream(activeRunUid);
+}
+async function abortRun() {
+  try { await api('/api/v1/research/action', {method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({action: 'abort', run_uid: activeRunUid})}); addMsg('system', 'Abort requested.'); }
+  catch (e) { addMsg('error', 'Abort failed: ' + e.message); }
+}
+function renderRefusal(f) {
+  f = f || {};
+  const card = el('<div class="msg"><h4></h4><div></div></div>');
+  card.querySelector('h4').innerHTML = badge(f.verdict || 'REFUSED') + ' Request not accepted';
+  card.lastElementChild.textContent = (f.rationale || '') + (f.violated_boundary ? ' Boundary: ' + f.violated_boundary : '');
+  feed.appendChild(card); scrollFeed(true);
+}
+function renderClarification(questions, f) {
+  const card = el('<div class="msg"><h4>Clarification needed</h4><ul></ul></div>');
+  const qs = (questions && questions.length) ? questions : (f && f.questions) || [];
+  qs.forEach((q) => { const li = document.createElement('li'); li.textContent = q; card.querySelector('ul').appendChild(li); });
+  if (f && f.rationale) { const p = document.createElement('p'); p.textContent = f.rationale; card.appendChild(p); }
+  feed.appendChild(card); scrollFeed(true);
+}
+function renderReport(msg) {
+  const verdict = String(msg.epistemic_verdict || msg.status || 'INCONCLUSIVE_UNVERIFIED').toUpperCase();
+  const card = el('<div class="msg"><h4></h4><div class="body"></div><div class="row"></div></div>');
+  card.querySelector('h4').innerHTML = badge(verdict) + ' Research report';
+  card.querySelector('.body').appendChild(renderMarkdown(msg.report || ''));
+  if (msg.run_id) {
+    const b = el('<button>Open in vault</button>'); b.onclick = () => openViewer(msg.run_id); card.querySelector('.row').appendChild(b);
+  }
+  feed.appendChild(card); scrollFeed(true);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// SSE v2.0 stream (Last-Event-ID resume handled by EventSource; seq de-duplicates replays)
+// ---------------------------------------------------------------------------------------------------------
+function openStream(runUid) {
+  if (source) source.close();
+  lastSeq = 0; let errors = 0;
+  source = new EventSource('/api/v1/research/stream?run_uid=' + encodeURIComponent(runUid));
+  source.onerror = () => {
+    if (++errors >= 4) { addMsg('error', 'Event stream disconnected. Check the vault for the run outcome.'); failActiveStep(); finishRun('DISCONNECTED'); }
+  };
+  source.onmessage = (ev) => {
+    errors = 0; let msg; try { msg = JSON.parse(ev.data); } catch (_) { return; }
+    if (typeof msg.seq === 'number') { if (msg.seq <= lastSeq) return; lastSeq = msg.seq; }
+    handleEvent(msg);
+  };
+}
+function handleEvent(msg) {
+  const ch = msg.channel || 'accelerator_log';
+  if (ch === 'activity_log' && msg.event === 'activity') {
+    const step = stepForStage(msg.stage); if (step) { msg.level === 'error' ? failActiveStep() : activateStep(step); }
+    const n = (msg.telemetry && msg.telemetry.literature_count) || msg.literature_count; if (n) $('lit-count').textContent = n + ' sources';
+    setStatus(String(msg.message || '').slice(0, 80));
+    logLine(msg.message || msg.step || '', msg.level, msg.stage);
+    return;
+  }
+  if (ch === 'search_log') { logLine((msg.query || msg.event || '') + (msg.results != null ? ' (' + msg.results + ')' : ''), '', 'search'); return; }
+  const terminal = ['research_completed', 'research_failed', 'terminal_verdict'].includes(msg.event);
+  if (!terminal) { if (msg.event === 'run_start') activateStep('step-feasibility'); else if (msg.event === 'result') logLine('contract ' + (msg.contract_id || '') + ' ' + (msg.status || ''), '', 'result'); return; }
+  const verdict = String(msg.epistemic_verdict || msg.status || 'INCONCLUSIVE_UNVERIFIED').toUpperCase();
+  if (msg.event === 'research_completed' && msg.report) {
+    activateStep('step-report');
+    setStep('step-report', verdict.startsWith('VERIFIED_') || verdict === 'COMPUTED_NO_CLAIM' ? 'completed' : (verdict === 'INCONCLUSIVE_UNVERIFIED' ? 'inc' : 'failed'));
+    renderReport(msg);
+  } else if (verdict === 'NEEDS_CLARIFICATION') { renderClarification(msg.questions, msg.feasibility); resetStepper(); }
+  else if (verdict.startsWith('REFUSED')) { renderRefusal(msg.feasibility); resetStepper(); }
+  else if (msg.event === 'research_failed') {
+    failActiveStep(); addMsg('error', 'Research halted: ' + String(msg.error || verdict).slice(0, 400));
+  } else if (msg.event === 'terminal_verdict' && !msg.report) {
+    setStep('step-report', verdict.startsWith('VERIFIED_') ? 'completed' : (verdict === 'FAILED' ? 'failed' : 'inc'));
+    if (msg.error) addMsg('error', 'Run ' + verdict.toLowerCase() + ': ' + String(msg.error).slice(0, 400));
+    else addMsg('system', 'Run finished: ' + verdictLabel(verdict));
+  }
+  finishRun(verdict);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Vault
+// ---------------------------------------------------------------------------------------------------------
+async function loadVault() {
+  try { const d = await api('/api/v1/research/vault'); vaultRuns = d.runs || []; renderVault(vaultRuns); }
+  catch (_) { /* vault is best-effort in the sidebar */ }
+}
+function onVaultSearch() {
+  clearTimeout(searchTimer);
+  searchTimer = setTimeout(async () => {
+    const q = $('vault-search').value.trim();
+    if (!q) return renderVault(vaultRuns);
+    try { const d = await api('/api/v1/research/vault/search?q=' + encodeURIComponent(q)); renderVault(d.results || []); } catch (_) {}
+  }, 250);
+}
+function renderVault(runs) {
+  const list = $('vault-list'); list.replaceChildren(); $('vault-count').textContent = String(runs.length);
+  if (!runs.length) { const e = document.createElement('div'); e.className = 'msg system'; e.textContent = 'No archived runs yet.'; list.appendChild(e); return; }
+  runs.forEach((run) => {
+    const id = run.run_id;
+    const card = el('<div class="vcard"><div class="title"></div><div class="meta"></div><div class="row"></div></div>');
+    if (attached.includes(id)) card.classList.add('attached');
+    card.querySelector('.title').textContent = run.title || id;
+    card.querySelector('.title').onclick = () => openViewer(id);
+    const verdict = outcomeOf(run);
+    const meta = card.querySelector('.meta'); meta.innerHTML = badge(verdict);
+    meta.appendChild(document.createTextNode(' ' + (run.created_at || '') + (run.manifest_valid === false ? '  manifest invalid' : '')));
+    const row = card.querySelector('.row');
+    const mk = (label, fn, cls) => { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls; b.onclick = fn; row.appendChild(b); };
+    mk(attached.includes(id) ? 'Detach' : 'Attach', () => { toggleAttach(id); renderVault(runs); });
+    mk('Zip', () => downloadUrl('/api/v1/research/vault/' + encodeURIComponent(id) + '/export-zip'));
+    mk('Delete', async () => {
+      if (!confirm('Permanently delete run ' + id + '?')) return;
+      try { await api('/api/v1/research/vault/' + encodeURIComponent(id), {method: 'DELETE'}); loadVault(); } catch (e) { addMsg('error', 'Delete failed: ' + e.message); }
+    }, 'danger');
+    list.appendChild(card);
+  });
+}
+function toggleAttach(id) {
+  attached = attached.includes(id) ? attached.filter((x) => x !== id) : attached.concat(id);
+  const strip = $('attach-strip'); strip.replaceChildren();
+  attached.forEach((a) => { const c = document.createElement('span'); c.className = 'chip'; c.textContent = '@' + a + ' x'; c.onclick = () => { toggleAttach(a); renderVault(vaultRuns); }; strip.appendChild(c); });
+}
+async function uploadFiles(input) {
+  const fd = new FormData(); Array.from(input.files).forEach((f) => fd.append('file', f, f.name));
+  try {
+    const r = await fetch('/api/v1/research/vault/upload', {method: 'POST', body: fd});
+    const d = await r.json(); if (!r.ok) throw new Error(typeof d.detail === 'string' ? d.detail : JSON.stringify(d.detail));
+    addMsg('system', 'Imported into the vault as run ' + d.run_id + '.'); loadVault();
+  } catch (e) { addMsg('error', 'Import failed: ' + e.message); }
+  input.value = '';
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// Run viewer
+// ---------------------------------------------------------------------------------------------------------
+async function openViewer(runId) {
+  try {
+    const d = await api('/api/v1/research/vault/' + encodeURIComponent(runId));
+    current = d; const m = d.metadata || {}; const bp = d.blueprint || {};
+    $('viewer-title').textContent = bp.title || m.title || runId;
+    $('viewer-badge').innerHTML = badge(outcomeOf(m)) + (d.manifest_valid ? ' <span class="pill ok">manifest verified</span>' : ' <span class="pill warn">no manifest</span>');
+    showTab('report'); $('viewer').showModal();
+  } catch (e) {
+    addMsg('error', 'Cannot open run ' + runId + ': ' + e.message + (e.detail && e.detail.code ? ' (' + e.detail.code + ')' : ''));
+  }
+}
+function showTab(tab) {
+  document.querySelectorAll('#viewer-tabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  const body = $('viewer-body'); body.replaceChildren(); if (!current) return;
+  const pre = (txt) => { const p = document.createElement('pre'); p.className = 'code'; p.textContent = txt; return p; };
+  if (tab === 'report') body.appendChild(renderMarkdown(current.report_md || '(no report archived)'));
+  else if (tab === 'cert') body.appendChild(pre(JSON.stringify(current.meaningfulness_certificate || {}, null, 2)));
+  else if (tab === 'bp') body.appendChild(pre(JSON.stringify(current.blueprint || {}, null, 2)));
+  else if (tab === 'code') body.appendChild(pre(current.unified_module_code || '(no kernel archived)'));
+  else body.appendChild(pre(JSON.stringify(current.metadata || {}, null, 2)));
+}
+document.querySelectorAll('#viewer-tabs button').forEach((b) => { b.onclick = () => showTab(b.dataset.tab); });
+function exportCurrent() {
+  if (current && current.metadata) downloadUrl('/api/v1/research/vault/' + encodeURIComponent(current.metadata.run_id) + '/export-zip');
+}
+
+$('input').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendResearch(); } });
+refreshStatus(); loadVault();
+</script>
+</body>
+</html>
