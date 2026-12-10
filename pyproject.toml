@@ -1,0 +1,59 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "hypo-verify"
+version = "0.1.0"
+description = "Physics and technology hypothesis falsifier / verifier: NL to SciIR compiler, 8-gate epistemic engine, sandboxed execution and a cryptographic vault"
+readme = "README.md"
+requires-python = ">=3.10"
+license = { text = "MIT" }
+dependencies = [
+    "pydantic>=2.9",
+    "z3-solver>=4.13",
+    "blake3>=1.0",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "httpx>=0.27",
+    "openai>=1.40",
+    "python-multipart>=0.0.9",
+    "pyyaml>=6.0",
+    "numpy>=1.26",
+    "scipy>=1.13",
+    "sympy>=1.13",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3", "pytest-asyncio>=0.24", "pytest-timeout>=2.3", "pytest-xdist>=3.6", "hypothesis>=6.100", "ruff"]
+
+[project.scripts]
+hypo-verify = "hypo_verify.cli:main"
+
+[tool.maturin]
+python-source = "."
+module-name = "hypo_verify._native"
+manifest-path = "hypo_verify/_native/Cargo.toml"
+features = ["extension-module"]
+include = [{ path = "hypo_verify/static/**/*", format = ["sdist", "wheel"] }]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+faulthandler_timeout = 240
+addopts = '-m "not live" --timeout=120 --timeout-method=thread'
+markers = [
+    "live: live LLM network tests",
+    "live_eval: opt-in multi-model NL compiler live evaluation suite (also marked live)",
+    "serial: load-sensitive timing or solver-budget tests executed in the serial lane (-n 0)",
+    "xdist_group(name): group tests onto the same pytest-xdist worker when using --dist loadgroup",
+]
+
+[tool.ruff.lint]
+# PLW1514 (unspecified-encoding) is a preview rule; enable preview only for explicitly selected rules
+# so the `unset PYTHONUTF8` CI lane is backed by a real static check.
+preview = true
+explicit-preview-rules = true
+extend-select = ["PLW1514"]
