@@ -5,7 +5,7 @@ Never imports `research`, `server`, or `runtime`.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import importlib.resources
 import inspect
 import unicodedata
@@ -112,6 +112,8 @@ class FrontendResult:
     # One entry per deterministic compile attempt: pass, diagnostics, fingerprint, repair outcome (see `_record_attempt`).
     attempt_log: tuple[dict[str, Any], ...] = ()
     halt_reason: str = ""
+    # Token / draw / repair accounting for the audit harness (empty on the legacy path).
+    telemetry: dict[str, Any] = field(default_factory=dict)
 
     def failure_summary(self) -> str:
         """Single-line, human-readable account of why the front end did not seal (empty when it did)."""
@@ -136,6 +138,7 @@ class FrontendResult:
             "recovery_steps": list(self.recovery_steps),
             "attempt_log": [dict(a) for a in self.attempt_log],
             "halt_reason": self.halt_reason,
+            "telemetry": dict(self.telemetry),
         }
 
 
@@ -211,6 +214,7 @@ async def run_frontend(
     derivation = ""
     tier_used = ""
     recovery_steps: list[str] = []
+    stage1_tokens = (0, 0)
 
     # ---- Stage 1: Free-form scientific / architecture derivation ----
     if not skip_stage1:
@@ -233,8 +237,17 @@ async def run_frontend(
                 refusal_reason=s1_res.refusal_reason or "Provider refused request",
                 tier_used=s1_res.tier_used,
             )
+        stage1_tokens = (int(getattr(s1_res, "input_tokens", 0) or 0), int(getattr(s1_res, "output_tokens", 0) or 0))
         if s1_res.ok:
             derivation = s1_res.raw_text
+
+    # ---- Stage 2, minimal-core mode: IntentCore draws -> assemble -> adaptive Best-of-N -> typed repair ----
+    from hypo_verify.nl.frontend_core import run_core_stage2, stage2_mode
+
+    if stage2_mode() == "core":
+        return await run_core_stage2(
+            prompt_nfc=prompt_nfc, derivation=derivation, llm_caller=llm_caller, locked_symbols=locked_symbols,
+            locked_equation_ids=locked_equation_ids, progress_cb=progress_cb, stage1_tokens=stage1_tokens)
 
     # ---- Stage 2: Constrained blueprint projection (+ at most 1 schema re-ask) ----
     wire_schema = to_portable_wire_schema(IntentBlueprint)

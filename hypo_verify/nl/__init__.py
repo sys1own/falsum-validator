@@ -20,6 +20,7 @@ from hypo_verify.nl.fidelity import FidelityResult, check_fidelity
 from hypo_verify.nl.lower_sciir import ResearchLoweringResult, lower_to_sciir
 from hypo_verify.nl.normalize import NormalizationResult, normalize_blueprint
 from hypo_verify.nl.structure import analyze_structure
+from hypo_verify.nl.unit_infer import infer_unknown_units
 
 
 @dataclass(frozen=True)
@@ -103,10 +104,14 @@ def compile_blueprint(
             promoted_advisories.extend(bp.clarification_needed)
             bp = bp.model_copy(update={"feasibility_verdict": "OPTIMAL_DIRECT"})
 
+        # Q^7 dimensional inference: only `unknown`-unit empirical coefficients that the equations determine uniquely.
+        inferred_units = infer_unknown_units(bp)
+        bp = inferred_units.blueprint
+
         # Line 1: Deterministic normalization
         norm = normalize_blueprint(bp, user_prompt=user_prompt)
         bp = norm.blueprint
-        advisories = list(promoted_advisories) + list(norm.advisories)
+        advisories = list(promoted_advisories) + list(inferred_units.advisories) + list(norm.advisories)
 
         # Passes 1, 3, 4, 5: Surface grammar, DAG, bipartite matching, regimes, archetype, pools
         struct = analyze_structure(bp, mode=mode, locked_symbols=locked_symbols)
@@ -141,7 +146,7 @@ def compile_blueprint(
             struct,
             user_prompt=user_prompt,
             temporal_bindings=norm.temporal_functional_bindings,
-            ledger_notes=norm.ledger_notes,
+            ledger_notes=tuple(inferred_units.ledger_notes) + tuple(norm.ledger_notes),
         )
         if not lowered.ok:
             return CompileResult(

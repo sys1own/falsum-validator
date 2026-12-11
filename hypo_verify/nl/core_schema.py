@@ -1,0 +1,148 @@
+"""`invar.intent_core.v2`: the minimal scientific-intent contract the Stage 2 model emits (layer 2).
+
+The model states *what the science is*: quantities with units, equations, functionals, the claim with its
+exact comparator and threshold. Everything mechanical (assumptions ledger, ids, provenance cross-links, reference
+closure, sign metadata) is derived by `hypo_verify.nl.assemble`, which lifts an `IntentCore` into the unchanged
+`invar.intent.v1` `IntentBlueprint`. Downstream passes, the Claim Lock and vault replay contracts therefore keep
+their existing wire format.
+
+Wire standard (same as `contracts.py`): closed objects, no unions, no optionals, no `$ref`: "" is an absent string
+and [] an absent list, so the portable schema compiles for every provider.
+"""
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import Field, field_validator, model_validator
+
+from hypo_verify.nl.contracts import (
+    IntentAnalysis,
+    IntentFamily,
+    IntentPool,
+    _check_symbol_name,
+    _Wire,
+)
+
+CORE_SCHEMA_VERSION = "invar.intent_core.v2"
+
+Origin = Literal["user_explicit", "literature_standard", "assumed_default", "derived"]
+
+# Roles: `parameter` is a FIXED given parameter; `sweep_param` is the quantity the question searches over.
+CoreRole = Literal["parameter", "state", "independent_var", "sweep_param", "random_var", "derived", "observable",
+                   "input_signal"]
+
+CoreFunctionalOp = Literal[
+    "max", "min", "final", "abs_max", "argmax", "integral", "crossing_time", "eval_at",
+    "global_max", "global_min", "prob_exceed", "period",
+]
+
+
+class CoreQuantity(_Wire):
+    name: str = Field(..., description="ASCII identifier used in equations, e.g. V_m, R_L, k_cat")
+    description: str
+    unit: str = Field(..., description="Unit exactly as the user wrote it ('mV', 'W/(m^2*K)'), '1' if dimensionless, "
+                                       "or 'unknown' for an empirical coefficient the prompt gives no unit for")
+    role: CoreRole
+    value_expr: str = Field(..., description="Fixed numeric value (or initial value of a state) in `unit`; '' if none")
+    domain_low: str = Field(..., description="Lower bound stated by the prompt, in `unit`, or ''")
+    domain_high: str = Field(..., description="Upper bound stated by the prompt, in `unit`, or ''")
+    sign: Literal["unspecified", "positive", "nonnegative"] = Field(
+        ..., description="Only when the PROMPT states a sign constraint ('R_L > 0' -> positive); never guess")
+    distribution: str = Field(..., description="For random_var only, e.g. 'Normal(mu, sigma)' or 'Uniform(a, b)'; else ''")
+    origin: Origin = Field(..., description="user_explicit when the prompt states it; literature_standard / "
+                                            "assumed_default when you supplied it; derived when an equation defines it")
+
+    _n = field_validator("name")(classmethod(lambda cls, v: _check_symbol_name(v)))
+
+
+class CoreEquation(_Wire):
+    name: str = Field(..., description="Short descriptive name, e.g. heat_balance")
+    form: Literal["ode", "algebraic_explicit", "implicit_residual", "fixed_point_map",
+                  "discrete_recurrence", "monte_carlo_estimand"]
+    lhs: str = Field(..., description="'d(A)/dt', 'y[n]', a symbol name, or '0' for an implicit residual")
+    rhs: str = Field(..., description="Canonical ASCII infix expression")
+    solve_for: str = Field(..., description="Unknown of an implicit residual or fixed-point map, else ''")
+    guard: str = Field(..., description="Boolean guard of this piecewise branch, or ''")
+    origin: Origin
+
+
+class CoreBound(_Wire):
+    symbol: str
+    low: str
+    high: str
+
+
+class CoreFunctional(_Wire):
+    name: str = Field(..., description="New output symbol, e.g. A_max")
+    op: CoreFunctionalOp
+    target: str = Field(..., description="State symbol (or expression for global_*/prob_exceed) the functional reduces")
+    window_low: str = Field(..., description="Time-window start for trajectory functionals, else ''")
+    window_high: str = Field(..., description="Time-window end for trajectory functionals, else ''")
+    box: list[CoreBound] = Field(..., description="Parameter box for global_max/global_min, else []")
+    level: str = Field(..., description="Level for crossing_time / prob_exceed, else ''")
+
+    _n = field_validator("name")(classmethod(lambda cls, v: _check_symbol_name(v)))
+
+
+class CoreClaim(_Wire):
+    name: str = Field(..., description="Short id, e.g. claim_1, cfg_steps")
+    role: Literal["HYPOTHESIS_CLAIM", "OPERATING_DOMAIN", "SIMULATION_CONFIG", "DEFINITIONAL_IDENTITY",
+                  "REQUESTED_QUANTITY"]
+    lhs: str = Field(..., description="Left operand, numbers exactly as the user wrote them")
+    op: Literal["", ">=", ">", "<=", "<", "==", "!="] = Field(
+        ..., description="Comparator; '' when lhs already holds the whole boolean predicate or a requested quantity")
+    rhs: str
+    quantifier: Literal["forall_domain", "exists_domain", "boundary_threshold", "at_steady_state",
+                        "at_final_time", "point_eval", "none"]
+    time_scope: Literal["none", "always", "eventually", "at_end", "window"]
+    claim_unit: str = Field(..., description="Unit of the threshold literal as written, or ''")
+    config_key: Literal["none", "min_steps", "max_step_size", "rel_tol", "abs_tol", "mc_samples", "seed",
+                        "grid_points", "confidence_alpha", "max_iterations"]
+    source_quote: str = Field(..., description="Verbatim substring of the user prompt, including every threshold number")
+
+
+class IntentCore(_Wire):
+    schema_version: Literal["invar.intent_core.v2"]
+    feasibility_verdict: Literal["OPTIMAL_DIRECT", "REFORMULATED_SURROGATE", "REFUSED_IMPOSSIBLE",
+                                 "REFUSED_UNSUITABLE", "NEEDS_CLARIFICATION"]
+    question_kind: Literal["POLAR", "EXISTENTIAL", "UNIVERSAL", "COMPUTE", "DESIGN", "MIXED"]
+    scientific_domain: Literal["PHYSICS_THERMO", "BIOCHEM_SYSTEMS", "CLIMATE_EARTH", "ECOLOGY_EPIDEM",
+                               "FLUID_CONTINUUM", "QUANTUM_STATMECH", "ENGINEERING_CTRL", "ECON_COMPLEX",
+                               "MATHEMATICS"]
+    problem_summary: str
+    independent_var: str
+    horizon_low: str
+    horizon_high: str
+    archetype_hint: Literal["", "ODE_PDE", "MONTE_CARLO", "FIXED_POINT", "PARAM_SWEEP", "ALGEBRAIC_CLOSURE"]
+    quantities: list[CoreQuantity]
+    equations: list[CoreEquation]
+    functionals: list[CoreFunctional]
+    claims: list[CoreClaim]
+    families: list[IntentFamily]
+    conservation_pools: list[IntentPool]
+    analyses: list[IntentAnalysis]
+    clarification_needed: list[str]
+
+    @model_validator(mode="after")
+    def _unique_names(self) -> "IntentCore":
+        for label, names in (
+            ("quantities.name", [q.name for q in self.quantities]),
+            ("equations.name", [e.name for e in self.equations]),
+            ("functionals.name", [f.name for f in self.functionals]),
+            ("claims.name", [c.name for c in self.claims]),
+        ):
+            if len(names) != len(set(names)):
+                raise ValueError(f"duplicate name in {label}")
+        clash = {f.name for f in self.functionals} & {q.name for q in self.quantities}
+        if clash:
+            raise ValueError(f"functional name collides with a declared quantity: {sorted(clash)}")
+        return self
+
+
+def is_intent_core_payload(payload: Any) -> bool:
+    """True when a parsed Stage 2 payload declares the minimal-core wire format."""
+    return isinstance(payload, dict) and payload.get("schema_version") == CORE_SCHEMA_VERSION
+
+
+def intent_core_from_wire(payload: dict[str, Any]) -> IntentCore:
+    return IntentCore.model_validate(payload)

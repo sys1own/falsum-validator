@@ -266,6 +266,40 @@ fn dim_eq(a: &[(i32, i32); 7], b: &[(i32, i32); 7]) -> bool {
     true
 }
 
+/// Fold a constant expression subtree to f64 (Const, negation, + - * /), else None.
+fn const_fold(node: &ExprNode) -> Option<f64> {
+    match node {
+        ExprNode::Const { value, .. } => Some(*value),
+        ExprNode::Unary { op: UnaryOp::Neg, arg } => const_fold(arg).map(|v| -v),
+        ExprNode::Binary { op, lhs, rhs } => {
+            let (a, b) = (const_fold(lhs)?, const_fold(rhs)?);
+            match op {
+                BinaryOp::Add => Some(a + b),
+                BinaryOp::Sub => Some(a - b),
+                BinaryOp::Mul => Some(a * b),
+                BinaryOp::Div if b != 0.0 => Some(a / b),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A constant exponent as an exact rational with denominator <= 24 (|value| <= 64), else None.
+fn const_rational(node: &ExprNode) -> Option<Rat> {
+    let v = const_fold(node)?;
+    if !v.is_finite() || v.abs() > 64.0 {
+        return None;
+    }
+    for d in 1..=24 {
+        let n = (v * d as f64).round();
+        if (v - n / d as f64).abs() <= 1e-12 {
+            return Some(Rat::new(n as i32, d));
+        }
+    }
+    None
+}
+
 fn dim_is_zero(a: &[(i32, i32); 7]) -> bool {
     a.iter().all(|(n, _)| *n == 0)
 }
@@ -775,16 +809,25 @@ fn lower_and_check_expr(
                             }
                         }
                     }
-                    if let ExprNode::Const { value, .. } = r_node {
-                        if value.fract() == 0.0 && value.abs() <= 16.0 {
-                            l_dim.map(|ld| dim_scale(&ld, Rat::new(value as i32, 1)))
-                        } else if (value * 2.0).fract() == 0.0 && value.abs() <= 16.0 {
-                            l_dim.map(|ld| dim_scale(&ld, Rat::new((value * 2.0) as i32, 2)))
-                        } else {
-                            Some([(0, 1); 7])
-                        }
-                    } else {
-                        Some([(0, 1); 7])
+                    // Exact rational exponents (Q^7 root normalization). A dimensionless base stays dimensionless for
+                    // any exponent; a dimensional base needs a constant exponent with a small rational denominator,
+                    // otherwise the dimension is unknowable and the check fails closed (never silently dimensionless).
+                    match l_dim {
+                        Some(ld) if !dim_is_zero(&ld) => match const_rational(&r_node) {
+                            Some(q) => Some(dim_scale(&ld, q)),
+                            None => {
+                                if check_dimensions {
+                                    diags.push(ScopeDiagnostic {
+                                        code: "DIMENSIONAL_INCONSISTENCY".into(),
+                                        field: field.into(),
+                                        symbol: None,
+                                        message: "Exponent of a dimensional base must be a constant rational number".into(),
+                                    });
+                                }
+                                None
+                            }
+                        },
+                        _ => Some([(0, 1); 7]),
                     }
                 }
             };
@@ -1208,6 +1251,22 @@ pub fn check_scope_and_lower(req: &ScopeCheckRequest) -> ScopeCheckResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rational_exponents_fold_exactly_and_irrational_fail_closed() {
+        let c = |v: f64| ExprNode::Const { value: v, exact: None };
+        let div = |a: f64, b: f64| ExprNode::Binary { op: BinaryOp::Div, lhs: Box::new(c(a)), rhs: Box::new(c(b)) };
+        assert_eq!(const_rational(&div(1.0, 3.0)), Some(Rat::new(1, 3)));
+        assert_eq!(const_rational(&div(7.0, 2.0)), Some(Rat::new(7, 2)));
+        assert_eq!(const_rational(&c(-0.25)), Some(Rat::new(-1, 4)));
+        assert_eq!(const_rational(&c(std::f64::consts::PI)), None);
+        let sym = ExprNode::Sym { name: "x".into(), role: SlotRole::Constant, slot_index: 0 };
+        assert_eq!(const_rational(&sym), None);
+        let mut m = [(0, 1); 7];
+        m[1] = (3, 1); // length^3
+        let cube_root = dim_scale(&m, const_rational(&div(1.0, 3.0)).unwrap());
+        assert_eq!(cube_root[1], (1, 1));
+    }
 
     #[test]
     fn twenty_case_injective_alias_collision_suite() {

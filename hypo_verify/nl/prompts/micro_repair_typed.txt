@@ -1,0 +1,22 @@
+You repair a failing Falsum model with a short list of TYPED EDIT OPERATIONS. Output exactly one json object of schema
+invar.edit_script.v1. Output the json object only. Every key is required; use "" for a field an operation does not use.
+
+OPERATIONS (field `operation`; `target_id` names the thing acted on)
+- DefineSymbol: target_id = a NEW symbol name (or an existing one with empty fields to fill); unit, role, and optionally
+  value_expr / domain_low / domain_high. Use it when an equation uses a name that is genuinely not declared and no
+  declared symbol is the same quantity.
+- SetDomain: target_id = symbol; fill the missing side(s) of its domain. A bound the prompt already states is never changed.
+- RewriteEquation: target_id = equation id; new_lhs / new_rhs / new_guard replace those parts ("" keeps the current one).
+  Fix undefined names, dimensional errors, unsupported syntax, regime overlaps. Keep every number the prompt states.
+- AssignCoefficientUnit: target_id = a symbol whose unit is "unknown"; unit = the unit that makes the equation dimensionally
+  consistent. Declared units are never changed.
+- BindFunctional: target_id = functional id; functional_op (max, min, final, peak_abs), functional_target (a state symbol),
+  window_low / window_high copied from the prompt's time window.
+- SelectArchetype: target_id = equation id; form = the equation form that routes the problem correctly.
+
+RULES
+1. You may not edit, add or remove any claim, threshold, comparator or quote. Edits that change a claim are rolled back.
+2. Never invent numbers the prompt does not give. If a missing number is needed and the prompt lacks it, send no edits and
+   put one short question in residual_clarification.
+3. Use only the diagnostics and the compact model shown. One focused script; at most 4 edits. `rationale` is one sentence.
+4. schema_version is "invar.edit_script.v1".

@@ -1,0 +1,284 @@
+"""Deterministic model assembly: `IntentCore` (`invar.intent_core.v2`) -> `IntentBlueprint` (`invar.intent.v1`).
+
+Zero LLM calls. The assembler only ADDS mechanical structure the model used to hand-write (ids, assumptions ledger,
+provenance, sign metadata, reference closure on equations) and never rewrites a claim: a claim's predicate is the
+literal join of the model's `lhs`, `op`, `rhs`, and its quote, unit, quantifier and time scope are copied verbatim,
+so the Claim Lock (`fidelity.compute_claim_lock`) of the assembled blueprint depends only on what the model wrote
+about the claim. Soundness rules enforced here:
+
+* no domain is ever invented: a bound the prompt did not give stays empty and surfaces as `E_DOMAIN_UNBOUND`;
+* no symbol is invented for an undeclared name (only a UNIQUE case/underscore alias of a declared symbol is rewritten,
+  and only inside equations and functionals, never inside a claim);
+* no hidden constants are created to satisfy literal-fidelity checks.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+
+from pydantic import ValidationError
+
+from hypo_verify.ir.constants import NL_AUTOBIND_CONSTANTS
+from hypo_verify.ir.unit_algebra import UnitAlgebraError, parse_unit_checked
+from hypo_verify.nl.contracts import (
+    RESERVED_NAMES,
+    IntentAssumption,
+    IntentBlueprint,
+    IntentClaim,
+    IntentEquation,
+    IntentFunctional,
+    IntentSymbol,
+)
+from hypo_verify.nl.core_schema import CoreQuantity, IntentCore
+
+_ROLE_MAP = {
+    "parameter": "constant",
+    "sweep_param": "parameter",
+    "state": "state",
+    "independent_var": "independent",
+    "derived": "auxiliary",
+    "observable": "output_metric",
+    "random_var": "auxiliary",
+    "input_signal": "input_signal",
+}
+# Functional ops the `invar.intent.v1` wire can carry today; `abs_max` is the wire's `peak_abs`.
+_FUNCTIONAL_OP_MAP = {"max": "max", "min": "min", "final": "final", "abs_max": "peak_abs", "period": "period"}
+_DIFFERENCE_WORDS = re.compile(r"\b(difference|delta|rise|drop|gradient|change|increment|excess|swing)\b", re.I)
+_IDENT_TOKEN = re.compile(r"(?<![A-Za-z0-9_.\\])[A-Za-z][A-Za-z0-9_]*")
+_FN_CALL = re.compile(r"(?<![A-Za-z0-9_.\\])([A-Za-z][A-Za-z0-9_]*)\s*\(")
+_UNKNOWN_UNITS = frozenset({"unknown", "?", "tbd"})
+
+
+class AssemblyError(ValueError):
+    """The core cannot be lifted into a valid blueprint (reported as a schema-class failure, never swallowed)."""
+
+
+@dataclass(frozen=True)
+class AssemblyResult:
+    blueprint: IntentBlueprint
+    notes: tuple[str, ...] = ()
+    alias_rewrites: tuple[tuple[str, str, str], ...] = ()  # (item, before, after)
+    unresolved_symbols: tuple[tuple[str, str], ...] = ()  # (item, name): left for the compiler / typed repair
+
+
+def _ident(raw: str, fallback: str) -> str:
+    out = re.sub(r"[^A-Za-z0-9_]", "_", raw.strip())
+    out = re.sub(r"_+", "_", out).strip("_")
+    if not out or not out[0].isalpha():
+        out = f"{fallback}_{out}" if out else fallback
+    return out[:64]
+
+
+def _unique(base: str, used: set[str]) -> str:
+    cand, n = base, 2
+    while cand in used:
+        suffix = f"_{n}"
+        cand, n = base[: 64 - len(suffix)] + suffix, n + 1
+    used.add(cand)
+    return cand
+
+
+def _key(name: str) -> str:
+    return re.sub(r"[_\s]", "", name).lower()
+
+
+def referenced_names(text: str) -> set[str]:
+    """Plain identifiers an expression refers to (function-call names, reserved words and constants excluded)."""
+    calls = {m.group(1) for m in _FN_CALL.finditer(text or "")}
+    return {
+        t for t in _IDENT_TOKEN.findall(text or "")
+        if t not in calls and t not in RESERVED_NAMES and t not in NL_AUTOBIND_CONSTANTS
+    }
+
+
+def _sign_metadata(q: CoreQuantity) -> str:
+    """'nonnegative' only where the SI dimension makes it a physical fact; never 'positive', never for differences."""
+    if q.unit.strip().lower() in _UNKNOWN_UNITS:
+        return "unspecified"
+    try:
+        parsed = parse_unit_checked(q.unit)
+    except (UnitAlgebraError, ValueError, KeyError):
+        return "unspecified"
+    if getattr(parsed, "kind", "linear") != "linear" or getattr(parsed, "offset", 0) != 0:
+        return "unspecified"
+    dim = tuple(parsed.dim)
+    mass = tuple(1 if i == 0 else 0 for i in range(7))
+    kelvin = tuple(1 if i == 4 else 0 for i in range(7))
+    if dim == mass:
+        return "nonnegative"
+    if dim == kelvin and not _DIFFERENCE_WORDS.search(q.description) and not q.name.lower().startswith(("d", "delta")):
+        return "nonnegative"
+    return "unspecified"
+
+
+_DIST = re.compile(r"^\s*(Normal|Uniform|LogNormal|Exponential)\s*\(\s*(.*?)\s*\)\s*$")
+
+
+def _split_args(arg_text: str) -> list[str]:
+    depth, cur, out = 0, "", []
+    for ch in arg_text:
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+        if ch == "," and depth == 0:
+            out.append(cur.strip())
+            cur = ""
+        else:
+            cur += ch
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
+def distribution_to_sampler(distribution: str) -> str | None:
+    """`Normal(mu, sigma)` -> `(mu) + (sigma) * rand_normal01()`; None when the family or arity is unsupported."""
+    m = _DIST.match(distribution or "")
+    if not m:
+        return None
+    args = _split_args(m.group(2))
+    kind = m.group(1)
+    if kind == "Normal" and len(args) == 2:
+        return f"({args[0]}) + ({args[1]}) * rand_normal01()"
+    if kind == "LogNormal" and len(args) == 2:
+        return f"exp(({args[0]}) + ({args[1]}) * rand_normal01())"
+    if kind == "Uniform" and len(args) == 2:
+        return f"({args[0]}) + (({args[1]}) - ({args[0]})) * rand_uniform01()"
+    if kind == "Exponential" and len(args) == 1:
+        return f"rand_exponential1() / ({args[0]})"
+    return None
+
+
+def _rewrite_word(text: str, before: str, after: str) -> str:
+    return re.sub(rf"(?<![A-Za-z0-9_.\\]){re.escape(before)}(?![A-Za-z0-9_])", after, text)
+
+
+def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyResult:
+    """Lift `core` into a validated `IntentBlueprint`. Deterministic; raises `AssemblyError` only on structural impossibility."""
+    notes: list[str] = []
+    alias_rewrites: list[tuple[str, str, str]] = []
+    unresolved: list[tuple[str, str]] = []
+
+    # ---- symbols ----
+    symbols: list[IntentSymbol] = []
+    ledger: list[IntentAssumption] = []
+    used_asm: set[str] = set()
+
+    def add_ledger(ref: str, text: str, why: str) -> None:
+        asm_id = _unique(_ident(f"asm_{ref}", "asm"), used_asm)
+        ledger.append(IntentAssumption(id=asm_id, symbol_or_eq_ref=ref, assumption_text=text, justification=why))
+
+    declared: dict[str, CoreQuantity] = {}
+    sampler_equations: list[IntentEquation] = []
+    used_eq_ids: set[str] = set()
+    for q in core.quantities:
+        declared[q.name] = q
+        unit = q.unit.strip() or "1"
+        positivity = q.sign if q.sign != "unspecified" else _sign_metadata(q)
+        symbols.append(IntentSymbol(
+            name=q.name, role=_ROLE_MAP[q.role], unit=unit, value_expr=q.value_expr.strip(),
+            domain_low=q.domain_low.strip(), domain_high=q.domain_high.strip(), positivity=positivity,
+            discrete_values=[], provenance=q.origin, description=q.description))
+        if q.origin in ("literature_standard", "assumed_default"):
+            add_ledger(q.name, f"{q.name} = {q.value_expr or 'unspecified'} [{unit}] is a {q.origin.replace('_', ' ')} quantity "
+                               "supplied by the model, not stated in the prompt.",
+                       f"origin={q.origin}")
+        if positivity != "unspecified" and q.sign == "unspecified":
+            add_ledger(q.name, f"{q.name} is recorded as nonnegative because its SI dimension is physically nonnegative.",
+                       "sign metadata derived from the unit; no domain bound was invented")
+        if unit.lower() in _UNKNOWN_UNITS:
+            notes.append(f"unknown_unit:{q.name}: empirical coefficient without a stated unit (dimensional inference applies)")
+        if q.role == "random_var":
+            sampler = distribution_to_sampler(q.distribution)
+            if sampler is None:
+                raise AssemblyError(f"random_var {q.name!r} needs a supported distribution "
+                                    f"(Normal, LogNormal, Uniform, Exponential), got {q.distribution!r}")
+            sampler_equations.append(IntentEquation(
+                id=_unique(_ident(f"eq_{q.name}_sample", "eq"), used_eq_ids), form="monte_carlo_estimand", lhs=q.name,
+                rhs=sampler, solve_for="", regime_condition="", provenance="derived"))
+            notes.append(f"random_var:{q.name}~{q.distribution.strip()}")
+
+    declared_names = set(declared) | {f.name for f in core.functionals}
+    if core.independent_var.strip():
+        declared_names.add(core.independent_var.strip())
+    by_key: dict[str, list[str]] = {}
+    for n in declared_names:
+        by_key.setdefault(_key(n), []).append(n)
+
+    def resolve_alias(item: str, text: str, *, allow_rewrite: bool) -> str:
+        """Rewrite a name that is a UNIQUE case/underscore alias of a declared symbol; report everything else."""
+        out = text
+        for name in sorted(referenced_names(text)):
+            if name in declared_names:
+                continue
+            candidates = by_key.get(_key(name), [])
+            if allow_rewrite and len(candidates) == 1:
+                out = _rewrite_word(out, name, candidates[0])
+                alias_rewrites.append((item, name, candidates[0]))
+            else:
+                unresolved.append((item, name))
+        return out
+
+    # ---- equations ----
+    equations: list[IntentEquation] = []
+    for e in core.equations:
+        eq_id = _unique(_ident(e.name if e.name.startswith("eq_") else f"eq_{e.name}", "eq"), used_eq_ids)
+        lhs = e.lhs
+        if e.form in ("algebraic_explicit", "fixed_point_map") and lhs.strip() not in declared_names:
+            # an equation target that is not declared is a typed-repair matter, never silently declared here
+            unresolved.append((eq_id, lhs.strip()))
+        rhs = resolve_alias(eq_id, e.rhs, allow_rewrite=True)
+        guard = resolve_alias(eq_id, e.guard, allow_rewrite=True) if e.guard.strip() else ""
+        equations.append(IntentEquation(
+            id=eq_id, form=e.form, lhs=lhs.strip(), rhs=rhs.strip(), solve_for=e.solve_for.strip(),
+            regime_condition=guard.strip(), provenance=e.origin))
+        if e.origin in ("literature_standard", "assumed_default"):
+            add_ledger(eq_id, f"Equation {eq_id} ({e.name}) is a {e.origin.replace('_', ' ')} relation supplied by the model.",
+                       f"origin={e.origin}")
+    equations.extend(sampler_equations)
+
+    # ---- functionals ----
+    functionals: list[IntentFunctional] = []
+    for f in core.functionals:
+        op = _FUNCTIONAL_OP_MAP.get(f.op)
+        if op is None:
+            raise AssemblyError(f"functional {f.name!r} op {f.op!r} is not carried by invar.intent.v1 yet")
+        target = resolve_alias(f"functionals:{f.name}", f.target, allow_rewrite=True)
+        functionals.append(IntentFunctional(
+            id=f.name, op=op, target=target.strip(), window_low=f.window_low.strip(), window_high=f.window_high.strip()))
+
+    # ---- claims (verbatim: the Claim Lock depends only on these fields) ----
+    claims: list[IntentClaim] = []
+    used_claim_ids: set[str] = set()
+    for c in core.claims:
+        predicate = f"{c.lhs.strip()} {c.op} {c.rhs.strip()}".strip() if c.op else c.lhs.strip()
+        for name in sorted(referenced_names(predicate)):
+            if name not in declared_names:
+                unresolved.append((f"claim:{c.name}", name))
+        claims.append(IntentClaim(
+            id=_unique(_ident(c.name, "claim"), used_claim_ids), role=c.role, predicate_expr=predicate,
+            quantifier=c.quantifier, time_scope=c.time_scope, unit=c.claim_unit, config_key=c.config_key,
+            provenance="user_explicit" if c.source_quote.strip() else "derived_from_user", source_quote=c.source_quote))
+
+    try:
+        blueprint = IntentBlueprint(
+            schema_version="invar.intent.v1", feasibility_verdict=core.feasibility_verdict,
+            question_kind=core.question_kind, scientific_domain=core.scientific_domain,
+            problem_summary=core.problem_summary, independent_var=core.independent_var,
+            horizon_low=core.horizon_low, horizon_high=core.horizon_high, symbols=symbols, equations=equations,
+            families=list(core.families), conservation_pools=list(core.conservation_pools), functionals=functionals,
+            intent_items=claims, analyses=list(core.analyses), assumptions_ledger=ledger,
+            clarification_needed=list(core.clarification_needed))
+    except (ValidationError, ValueError) as exc:
+        raise AssemblyError(f"assembled blueprint failed invar.intent.v1 validation: {exc}") from exc
+
+    if core.archetype_hint:
+        notes.append(f"archetype_hint:{core.archetype_hint}")
+    return AssemblyResult(blueprint=blueprint, notes=tuple(notes), alias_rewrites=tuple(alias_rewrites),
+                          unresolved_symbols=tuple(unresolved))
+
+
+def assembled_claim_records(blueprint: IntentBlueprint) -> list[tuple[str, str, str, str, str, str]]:
+    """The claim fields the Claim Lock covers, for monotonicity tests: (id, predicate, quantifier, scope, unit, quote)."""
+    return [(c.id, c.predicate_expr, c.quantifier, c.time_scope, c.unit, c.source_quote)
+            for c in blueprint.intent_items if c.role == "HYPOTHESIS_CLAIM"]

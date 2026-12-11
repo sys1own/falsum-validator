@@ -24,6 +24,16 @@ _DEFAULTS: dict[str, tuple[Tier, int, float, bool]] = {
     "nl_stage1": (Tier.REASONING, 8192, 0.2, True),
     "nl_stage2": (Tier.REASONING, 8192, 0.0, True),
     "nl_stage2_reask": (Tier.REASONING, 8192, 0.0, True),
+    # Minimal-core Stage 2 (`invar.intent_core.v2`): primary draw is deterministic, extra Best-of-N draws sample at T=0.5.
+    # The tier is resolved like every other stage (config / `nl_routing.<stage>` overrides); no model is named here.
+    "nl_stage2_core": (Tier.REASONING, 8192, 0.0, True),
+    "nl_stage2_core_sample": (Tier.REASONING, 8192, 0.5, True),
+    "nl_stage2_core_reask": (Tier.REASONING, 8192, 0.0, True),
+    # Opt-in two-call protocol (`HYPO_NL_TWO_CALL_THINKING=1`): derivation thinks (generous cap), projection does not.
+    "nl_stage2_core_derive": (Tier.REASONING, 12288, 0.0, False),
+    "nl_stage2_core_project": (Tier.REASONING, 8192, 0.0, True),
+    "nl_stage2_core_sample_derive": (Tier.REASONING, 12288, 0.5, False),
+    "nl_stage2_core_sample_project": (Tier.REASONING, 8192, 0.0, True),
     "nl_repair_1": (Tier.REASONING, 1536, 0.0, True),
     "nl_repair_2": (Tier.REASONING, 2048, 0.0, True),
 }

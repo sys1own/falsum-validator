@@ -152,7 +152,14 @@ def build_diagnostic_slice(
         ):
             allowed.add(f"{col}:{oid}")
         elif col == "root":
-            allowed.add(f"root:{oid}")
+            if d.error_code == "E_NUMERIC_LITERAL_LOST":
+                # `root:<number>` is not a field: allow exactly the structured locations the diagnostic names
+                for opt in d.valid_options:
+                    m_opt = re.match(r"set ([a-z_]+:[A-Za-z0-9_]+\.[a-z_]+)\b", opt)
+                    if m_opt:
+                        allowed.add(m_opt.group(1))
+            else:
+                allowed.add(f"root:{oid}")
 
     context_obj: dict[str, Any] = {
         "symbols": [sym_by_name[n].model_dump(mode="json") for n in sorted(ctx_syms) if n in sym_by_name],

@@ -1,6 +1,6 @@
 """Smoke tests for the Rust `_native` extension: symbol manifest plus one behavioural check per subsystem.
 
-The manifest pins exactly the 32 functions and 2 classes the Python layers call (spec section 2.8); a missing or
+The manifest pins exactly the 33 functions and 2 classes the Python layers call (spec section 2.8); a missing or
 extra symbol means the crate and the Python call sites have drifted apart.
 """
 from __future__ import annotations
@@ -14,7 +14,7 @@ native = pytest.importorskip("hypo_verify._native")
 
 EXPECTED_CLASSES = {"PyAdjointHin", "PyHolographicHin"}
 EXPECTED_FUNCTIONS = {
-    "evaluate_interval_f64", "py_branch_and_bound_refute", "py_canonicalize_csel_expr", "py_certify_interval_stability",
+    "evaluate_interval_f64", "py_branch_and_bound_refute", "py_canonicalize_csel_expr", "py_certified_global_max", "py_certify_interval_stability",
     "py_certify_krawczyk_fixed_point", "py_certify_lyapunov_stability", "py_check_algebraic_equivalence",
     "py_clopper_pearson_ci", "py_compute_alpha_canonical_system", "py_compute_cds_digests",
     "py_compute_certificate_receipt", "py_compute_diagonal_scales", "py_compute_ift_equilibrium_sensitivity",
@@ -36,7 +36,7 @@ def test_symbol_manifest_is_exact():
     functions = names - classes
     assert classes == EXPECTED_CLASSES
     assert functions == EXPECTED_FUNCTIONS
-    assert len(functions) == 32 and len(classes) == 2
+    assert len(functions) == 33 and len(classes) == 2
     assert all(callable(getattr(native, n)) for n in names)
 
 

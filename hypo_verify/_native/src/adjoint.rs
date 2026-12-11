@@ -90,7 +90,7 @@ pub fn eval_interval(expr: &CselExpr, env: &HashMap<String, IntervalF64>) -> Res
     eval_interval_with_deadline(expr, env, None)
 }
 
-fn eval_interval_with_deadline(expr: &CselExpr, env: &HashMap<String, IntervalF64>, deadline: Option<std::time::Instant>) -> Result<IntervalF64, String> {
+pub(crate) fn eval_interval_with_deadline(expr: &CselExpr, env: &HashMap<String, IntervalF64>, deadline: Option<std::time::Instant>) -> Result<IntervalF64, String> {
     if deadline.map_or(false, |d| std::time::Instant::now() >= d) {
         return Err("interval evaluation time budget exhausted".into());
     }
@@ -333,7 +333,7 @@ fn parse_certificate_system(exprs: &[String], n: usize) -> Result<(Vec<CselExpr>
     Ok((exprs,symbols,derivatives))
 }
 
-fn parse_certificate_expressions(exprs: &[String], n: usize) -> Result<(Vec<CselExpr>,Vec<String>),String> {
+pub(crate) fn parse_certificate_expressions(exprs: &[String], n: usize) -> Result<(Vec<CselExpr>,Vec<String>),String> {
     let exprs: Vec<CselExpr> = exprs.iter().map(|e| serde_json::from_str(e).map_err(|e| e.to_string())).collect::<Result<_,_>>()?;
     let mut symbols = std::collections::BTreeSet::new();
     for expr in &exprs {
@@ -349,7 +349,7 @@ fn parse_certificate_expressions(exprs: &[String], n: usize) -> Result<(Vec<Csel
     Ok((exprs,symbols))
 }
 
-fn certificate_jacobian_with_deadline(exprs: &[CselExpr], symbols: &[String], deadline: Option<std::time::Instant>) -> Result<Vec<Vec<CselExpr>>,String> {
+pub(crate) fn certificate_jacobian_with_deadline(exprs: &[CselExpr], symbols: &[String], deadline: Option<std::time::Instant>) -> Result<Vec<Vec<CselExpr>>,String> {
     if deadline.map_or(false,|d| std::time::Instant::now()>=d) { return Err("certificate derivative time budget exhausted".into()); }
     let derivatives=exprs.iter().map(|e| symbols.iter().map(|s| certificate_derivative_with_deadline(e,s,deadline)).collect()).collect::<Result<_,_>>()?;
     if deadline.map_or(false,|d| std::time::Instant::now()>=d) { return Err("certificate derivative time budget exhausted".into()); }
@@ -373,7 +373,7 @@ mod deadline_tests {
     }
 }
 
-fn interval_env(symbols: &[String], box_iv: &[IntervalF64]) -> HashMap<String, IntervalF64> {
+pub(crate) fn interval_env(symbols: &[String], box_iv: &[IntervalF64]) -> HashMap<String, IntervalF64> {
     symbols.iter().cloned().zip(box_iv.iter().copied()).collect()
 }
 

@@ -16,6 +16,7 @@ mod csel_egraph;
 mod expr_ast;
 mod expr_parser;
 mod functions;
+mod global_opt;
 mod his;
 mod holographic_hin;
 mod kernel_compiler;
@@ -255,6 +256,12 @@ fn py_branch_and_bound_refute(py: Python<'_>, margin_expr: &str, box_lo: Vec<f64
     py.allow_threads(|| adjoint::branch_and_bound_refute(margin_expr,&box_lo,&box_hi,eps_total,max_boxes).and_then(epistemic_json)).map_err(PyValueError::new_err)
 }
 
+#[pyfunction]
+#[pyo3(signature = (expr_json, box_lo, box_hi, abs_tol, max_boxes=65536, budget_ms=5000))]
+fn py_certified_global_max(py: Python<'_>, expr_json: &str, box_lo: Vec<f64>, box_hi: Vec<f64>, abs_tol: f64, max_boxes: usize, budget_ms: u64) -> PyResult<String> {
+    py.allow_threads(|| global_opt::certified_global_max(expr_json,&box_lo,&box_hi,abs_tol,max_boxes,budget_ms).and_then(epistemic_json)).map_err(PyValueError::new_err)
+}
+
 #[pymodule]
 fn _native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_compute_ihcg_digest, m)?)?;
@@ -288,6 +295,7 @@ fn _native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_certify_krawczyk_fixed_point, m)?)?;
     m.add_function(wrap_pyfunction!(py_certify_interval_stability, m)?)?;
     m.add_function(wrap_pyfunction!(py_branch_and_bound_refute, m)?)?;
+    m.add_function(wrap_pyfunction!(py_certified_global_max, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_interval_f64, m)?)?;
     m.add_class::<PyHolographicHin>()?;
     m.add_class::<PyAdjointHin>()?;

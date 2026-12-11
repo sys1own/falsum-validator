@@ -17,6 +17,7 @@ from hypo_verify.ir.provenance import (
     scan_quantitative_clauses,
 )
 from hypo_verify.nl.contracts import DiagnosticItem, IntentBlueprint, IntentClaim
+from hypo_verify.nl.literal_locus import option_strings
 
 DOMAIN_CLAIM_LOCK = 0x07
 
@@ -383,13 +384,15 @@ def check_fidelity(
             # Also ignore standalone index `0` in `A(0)` or `2-pool`
             if raw_num in ("0", "1", "2") and "(" in prompt[max(0, m.start() - 3):m.end() + 2]:
                 continue
+            ctx = " ".join(prompt[max(0, m.start() - 40):m.end() + 20].split())
             diags.append(
                 DiagnosticItem(
                     error_code="E_NUMERIC_LITERAL_LOST",
                     offending_collection="root",
                     offending_id=raw_num,
-                    math_explanation=f"Numeric literal {raw_num!r} from the user prompt does not appear in the blueprint.",
-                    valid_options=[],
+                    math_explanation=(f"Numeric literal {raw_num!r} from the user prompt does not appear in the blueprint "
+                                      f"(prompt context: ...{ctx}...)."),
+                    valid_options=option_strings(blueprint, prompt, m.start(m.lastindex or 0), m.end(m.lastindex or 0)),
                 )
             )
 

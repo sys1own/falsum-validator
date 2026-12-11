@@ -233,12 +233,15 @@ def _nl_llm_callable(state: ServerState):
 
     from .config import load_nl_routing_overrides, load_provider_capabilities_overrides
     from .llm.structured import call_structured_llm
+    from .llm.two_call import call_two_call_structured, eligible_stage, two_call_enabled
     from .nl import sap_recover_for_structured
 
     async def _call(stage: str, messages: List[Dict[str, str]], schema: Optional[Dict[str, Any]]):
-        schema_name = "invar_patch_v1" if "repair" in stage else "invar_intent_v1"
+        schema_name = ("invar_patch_v1" if "repair" in stage else
+                       "invar_intent_core_v2" if "core" in stage else "invar_intent_v1")
+        fn = call_two_call_structured if (two_call_enabled() and eligible_stage(stage)) else call_structured_llm
         return await asyncio.to_thread(
-            call_structured_llm, stage=stage, messages=messages, schema=schema, schema_name=schema_name,
+            fn, stage=stage, messages=messages, schema=schema, schema_name=schema_name,
             provider=state.provider, api_key=state.api_key or "",
             tier_overrides=state.effective_tier_overrides(),
             capability_overrides=load_provider_capabilities_overrides(),
