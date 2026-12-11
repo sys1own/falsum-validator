@@ -38,12 +38,19 @@ RULES
    The swept quantity p is the one symbol with role parameter and its domain; the boundary value p is the answer the
    compiler certifies, so it gets no equation and no claim of its own. Quantities to report at the boundary are
    REQUESTED_QUANTITY items.
+11b. A search parameter always gets BOTH domain_low and domain_high, finite numbers. When the prompt bounds it on one
+   side only ("R_L > 0"), keep that side (0 stays 0, positivity positive) and choose a finite far side several orders of
+   magnitude beyond the scale of the stated values (for example R_L from 0 to 1000 when the other resistances are 1);
+   never write Infinity, inf or an empty far side.
 12. Equilibrium families and stability boundaries ("find the control value where a stable equilibrium stops
    existing", fold, saddle-node, thermal runaway, onset). Do not make the compiler solve F(x, p) = 0 for x at every p.
    Parametrize the family by its state instead: x is the ONE symbol with role parameter (its stated domain, no
    defining equation); solve the balance F(x, p) = 0 algebraically for the control, for example I_eq_sq = P_out / (R_0
-   * exp(gamma * (T - T_a))), and declare it as an auxiliary or output_metric with its own algebraic equation (take
-   sqrt(...) of it in a second equation when the control itself is wanted, unit unchanged). The control value the
+   * exp(gamma * (T - T_a))), and declare it as an output_metric with its own algebraic equation, in the squared unit
+   (A^2 for a current); never take sqrt of it. The control symbol itself (I) is NOT declared and appears in no equation:
+   the heating term's I^2 factor is replaced by that relation, and on the equilibrium branch P_in equals P_out, so a
+   margin d(P_out - P_in)/dT is written with P_in replaced by P_out wherever the control would have appeared (for example
+   dP_in/dT = gamma * P_out). The control value the
    question asks for is that derived quantity, reported as a REQUESTED_QUANTITY; it is never an equation target of its
    own and never a claim symbol (no "I_crit" equation, no second implicit_residual for the boundary). Do not declare the
    control as a second parameter. Never use implicit_residual for a quantity that has an explicit formula.

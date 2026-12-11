@@ -130,7 +130,8 @@ async def finalize_sealed_blueprint(
             "ok": False,
             "error_type": "ClaimUncoveredError",
             "code": "CLAIM_UNCOVERED",
-            "error": "CLAIM_UNCOVERED: prompt claim thresholds are missing from HYPOTHESIS_TARGET obligations",
+            "error": "CLAIM_UNCOVERED: prompt claim thresholds are missing from HYPOTHESIS_TARGET obligations: "
+                     + "; ".join(str(d.message)[:220] for d in fidelity_diags if getattr(d, "code", "") == "CLAIM_UNCOVERED")[:900],
             "diagnostics": [{"code": d.code, "message": d.message, "detail": d.detail} for d in fidelity_diags],
         }])
     if any(getattr(d, "code", "") == "NONTRIVIALITY_UNDECIDED" for d in fidelity_diags) or _classify_undecided is not None:

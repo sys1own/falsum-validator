@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fractions import Fraction
 import math
+import re
 from typing import Any, Literal, Mapping
 
 from hypo_verify.ir.expr_ast import BoolN, Cmp, Expr, Pred
@@ -398,8 +399,15 @@ def analyze_structure(
                     error_code="E_DOMAIN_UNBOUND",
                     offending_collection="symbols",
                     offending_id=s.name,
-                    math_explanation=f"Symbol {s.name!r} must specify both domain_low and domain_high, or neither.",
-                    valid_options=[],
+                    math_explanation=(
+                        f"Symbol {s.name!r} must specify both domain_low and domain_high, or neither. A search parameter needs a "
+                        "finite interval: when the prompt gives only one side (for example R_L > 0), keep that bound and set the "
+                        "other to a finite value several orders of magnitude beyond the stated scale. Never write Infinity."
+                    ),
+                    valid_options=[
+                        f"set symbols:{s.name}.domain_high" if s.domain_low.strip() else f"set symbols:{s.name}.domain_low",
+                        f"clear both bounds of symbols:{s.name}",
+                    ],
                 )
             )
 
@@ -742,6 +750,52 @@ def analyze_structure(
                     offending_id=gid,
                     math_explanation=f"Equation {gid!r} over-determines symbol {tgt!r}.",
                     valid_options=[],
+                )
+            )
+
+    # A boundary question locates ONE swept parameter. When the claim's dependency closure reaches two ranged parameters
+    # (the state AND the control, e.g. T and I), the sealed sweep is ambiguous and verification ends "select one boundary
+    # parameter". Reject it here, where the repair loop can still fix it by eliminating the control with the balance relation.
+    boundary_claims = [i for i in blueprint.intent_items if i.role == "HYPOTHESIS_CLAIM" and i.quantifier == "boundary_threshold"]
+    if boundary_claims:
+        ident = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
+        defs: dict[str, set[str]] = {}
+        for e in blueprint.equations:
+            if e.form == "algebraic_explicit":
+                tgt = e.lhs.strip()
+                defs.setdefault(tgt, set()).update(ident.findall(e.rhs))
+        reached: set[str] = set()
+        frontier = [n for c in boundary_claims for n in ident.findall(c.predicate_expr)]
+        while frontier:
+            n = frontier.pop()
+            if n in reached:
+                continue
+            reached.add(n)
+            frontier.extend(defs.get(n, ()))
+        ranged = [
+            s_.name for s_ in blueprint.symbols
+            if s_.role == "parameter" and s_.name in reached and s_.domain_low.strip() and s_.domain_high.strip()
+        ]
+        if len(ranged) > 1:
+            requested_roots = {
+                re.sub(r"[^A-Za-z].*$", "", n)
+                for i in blueprint.intent_items if i.role == "REQUESTED_QUANTITY" for n in ident.findall(i.predicate_expr)
+            }
+            control = next((n for n in reversed(ranged) if re.sub(r"[^A-Za-z].*$", "", n) in requested_roots), ranged[-1])
+            diags.append(
+                DiagnosticItem(
+                    error_code="E_UNDERDETERMINED_SYSTEM",
+                    offending_collection="symbols",
+                    offending_id=control,
+                    math_explanation=(
+                        f"The boundary claim depends on {len(ranged)} swept parameters ({', '.join(ranged)}); exactly one may be swept. "
+                        f"Eliminate {control!r}: solve the equilibrium balance for {control}^2 (a derived output_metric), write the "
+                        f"stability margin with that relation substituted so it no longer contains {control}, and remove symbols:{control}."
+                    ),
+                    valid_options=[
+                        f"replace {control} in every equation feeding the claim by the balance relation",
+                        f"remove symbols:{control}",
+                    ],
                 )
             )
 

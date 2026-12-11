@@ -275,10 +275,19 @@ def apply_blueprint_patch(
                 "assumption_text", "justification", "symbol_or_eq_ref",
             }
             if isinstance(obj, dict):
-                return {
+                out = {
                     k: (str(v) if k in _STR_FIELDS and isinstance(v, (int, float)) and not isinstance(v, bool) else v)
                     for k, v in obj.items()
                 }
+                if col == "assumptions_ledger":
+                    # A ledger entry the repair model forgot to name gets the id of what it assumes about.
+                    ref = str(out.get("symbol_or_eq_ref") or tid or "")
+                    if not out.get("id") and ref:
+                        out["id"] = f"asm_{ref}"
+                    out.setdefault("symbol_or_eq_ref", ref)
+                    out.setdefault("assumption_text", f"{ref} is an assumed default")
+                    out.setdefault("justification", "recorded during repair")
+                return out
             return obj
 
         if op.op == "add":

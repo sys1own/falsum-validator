@@ -148,8 +148,10 @@ def clause_implied_by_domain(clause: "ClaimClause", box: Mapping[str, Sequence[f
         return False
     lo, hi = float(box[name][0]), float(box[name][1])
     t, op = clause.threshold, clause.comparator
+    # `R_L > 0` over a domain [0, H]: the restated sign condition is the open-domain statement whose closure the box is.
+    positive_closure = op == ">" and t == 0.0 and lo >= 0.0
     return (
-        (op == ">" and lo > t) or (op == ">=" and lo >= t)
+        positive_closure or (op == ">" and lo > t) or (op == ">=" and lo >= t)
         or (op == "<" and hi < t) or (op == "<=" and hi <= t)
     )
 

@@ -193,3 +193,20 @@ async def test_implicit_equilibrium_residual_lowers_with_its_own_unit_and_a_fixe
     result = await run_frontend("Find the equilibrium temperature T of the die for I in [8, 22] A.", mode="research",
                                 llm_caller=_caller(blueprint))
     assert result.ok and result.compile_repair_count == 0, result.failure_summary()
+
+
+@pytest.mark.asyncio
+async def test_two_swept_parameters_in_a_boundary_claim_are_diagnosed_before_sealing():
+    """Live model output kept both T and the control I as ranged parameters; that used to seal and then end inconclusive
+    ("select one boundary parameter"). It is now a repairable structural diagnostic that names the control to eliminate."""
+    result = await run_frontend(PROMPT2, mode="research", llm_caller=_caller(_fixture("prompt2_two_parameters_stage2.json")))
+    summary = result.failure_summary()
+    assert not result.ok and "E_UNDERDETERMINED_SYSTEM@symbols:I" in summary, summary
+
+
+def test_restated_positivity_over_a_zero_based_domain_is_an_operating_domain_not_a_claim():
+    from hypo_verify.research.claim_ledger import ClaimClause, clause_implied_by_domain
+
+    clause = ClaimClause(raw_text="R_L > 0", comparator=">", threshold=0.0, symbol_hint="R_L", span=(0, 7))
+    assert clause_implied_by_domain(clause, {"R_L": (0.0, 1000.0)})
+    assert not clause_implied_by_domain(clause, {"R_L": (-1.0, 1000.0)})
