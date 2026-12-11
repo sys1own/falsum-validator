@@ -687,27 +687,111 @@ def strip_math_markup(text: str) -> str:
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
-def sanitize_literature_query(text: str, *, max_words: int = 12, max_chars: int = 120) -> str:
-    """A short keyword query from a (possibly LaTeX-heavy) hypothesis.
+# Narrative verbs and rhetorical filler of a problem statement ("a die carries current ... admits a stable regime ...
+# locate the boundary separating ..."). They describe how the question is phrased, never what it is about, and a strict
+# academic API (arXiv / OpenAlex AND-matching) turns every one of them into a reason to return nothing.
+_NARRATIVE_WORDS = frozenset((
+    "carry carries carried carrying operate operates operated operating admit admits admitted admitting separate "
+    "separates separated separating reject rejects rejected rejecting locate locates located locating identify "
+    "identifies identified identifying characterize characterizes characterise characterises compute computes "
+    "computed computing calculate calculates calculated calculating evaluate evaluates evaluated evaluating "
+    "obtain obtains obtained obtaining derive derives derived deriving establish establishes established "
+    "demonstrate demonstrates demonstrated confirm confirms confirmed decide decides decided deciding "
+    "verify verifies verified verifying falsify falsifies falsified falsifying hold holds held holding "
+    "remain remains remained remaining become becomes became yield yields yielded yielding give gives given "
+    "giving take takes taken taking have has had having make makes made making get gets got let lets "
+    "exist exists existing behave behaves behaving occur occurs occurred occurring appear appears appeared "
+    "lie lies lying belong belongs belonging contain contains contained containing include includes included "
+    "ensure ensures ensured ensuring require requires required requiring allow allows allowed allowing "
+    "produce produces produced producing generate generates generated generating provide provides provided "
+    "exactly precisely rigorously analytically certified numerically "
+    "question problem prompt hypothesis claim statement following below above whose however therefore thus hence "
+    "regime regimes locally globally strictly roughly approximately about around between across within "
+    "boundary boundaries threshold critical value values range interval intervals "
+    "will would shall must does did doing done being been".split()))
+# Generic descriptors that are legitimate words but weak literature keywords on their own.
+_GENERIC_DESCRIPTORS = frozenset((
+    "constant stable unstable local global small large high low new old first second third final initial "
+    "given fixed free certain particular general specific simple basic standard typical effective total "
+    "maximum minimum maximal minimal upper lower exact true false real positive negative zero unit units "
+    "die area sink current".split()))
+# A trailing "-dependent" / "-based" style suffix only qualifies its head noun ("temperature-dependent" -> temperature).
+_COMPOUND_SUFFIX_NOISE = frozenset((
+    "dependent independent based driven induced related like free type limited controlled assisted "
+    "enhanced mediated coupled".split()))
+# Generic physics / engineering vocabulary used only as a mild prior when ranking terms; it never injects words.
+_QUERY_DOMAIN_TERMS = frozenset((
+    "thermal runaway heating cooling radiative radiation conduction convection semiconductor spacecraft satellite "
+    "bifurcation equilibrium stability instability oscillator oscillation resonance resonant wireless "
+    "coupling dissipation diffusion reaction kinetics catalysis turbulence plasma orbit orbital magnetic electric "
+    "inductive capacitive resistive voltage impedance transistor laser optical photonic quantum "
+    "relativistic gravitational fluid viscous elastic plastic fracture crystal lattice phonon superconducting "
+    "population epidemic neural chaotic nonlinear stochastic entropy enthalpy combustion ignition explosion "
+    "ablation reentry aerodynamic hypersonic propulsion battery electrochemical corrosion polymer protein "
+    "enzyme genome climate ocean atmosphere atmospheric ecosystem feedback hysteresis".split()))
 
-    Math spans, LaTeX commands and numeric assignments are removed; the remaining alphabetic domain terms are kept
-    in order, de-duplicated, stripped of function words, and cut on a word boundary, never mid-token.
+
+def _split_compound(raw: str) -> str:
+    """``temperature-dependent`` -> ``temperature``; other hyphenated terms (``Michaelis-Menten``) stay whole."""
+    if "-" not in raw:
+        return raw
+    parts = raw.split("-")
+    kept = [p for p in parts if p.lower() not in _COMPOUND_SUFFIX_NOISE]
+    return "-".join(kept) if kept else raw
+
+
+def sanitize_literature_query(text: str, *, max_words: int = 7, max_chars: int = 80) -> str:
+    """A short, high-signal keyword query (<= ``max_words`` terms) from a (possibly LaTeX-heavy) hypothesis.
+
+    Math spans, LaTeX commands and numeric assignments are removed. Function words and narrative verbs (``carries``,
+    ``operates``, ``admits``, ``separating`` ...) are dropped, plural/hyphenated variants of one term are merged, and the
+    ``max_words`` best terms are kept in their original order: terms that recur, that name a physical mechanism or
+    system, or that open the statement outrank incidental ones. Cut on word boundaries, never mid-token.
     """
     prose = strip_math_markup(text)
     prose = _NUMERIC_ASSIGN_RE.sub(" ", prose)
-    words: List[str] = []
-    seen: set = set()
-    for raw in re.findall(r"[A-Za-z][A-Za-z\-]*[A-Za-z]|[A-Za-z]{2,}", prose):
-        low = raw.lower()
-        if low in _QUERY_STOPWORDS or len(low) < 3 or low in seen:
+    raw_words = re.findall(r"[A-Za-z][A-Za-z\-]*[A-Za-z]|[A-Za-z]{2,}", prose)
+    # term stem -> [surface, first_index, count, proper_noun_mid_sentence]
+    terms: Dict[str, List[Any]] = {}
+    order: List[str] = []
+    head_open = True      # still inside the first contiguous noun phrase ("resonant inductive wireless power transfer link")
+    for idx, raw in enumerate(raw_words):
+        word = _split_compound(raw)
+        low = word.lower()
+        if (raw.lower() in _QUERY_STOPWORDS or raw.lower() in _NARRATIVE_WORDS or len(low) < 3
+                or low in _QUERY_STOPWORDS or low in _NARRATIVE_WORDS):
+            if order:
+                head_open = False
             continue
-        seen.add(low)
-        words.append(raw)
-        if len(words) >= max_words:
-            break
+        stem = _stem_token(low)
+        entry = terms.get(stem)
+        if entry is None:
+            terms[stem] = [word, len(order), 1, word[:1].isupper() and idx > 0, head_open]
+            order.append(stem)
+        else:
+            entry[2] += 1
+    if not terms:
+        return ""
+    n = len(order)
+
+    def _score(stem: str) -> float:
+        surface, first, count, proper, head = terms[stem]
+        low = surface.lower()
+        score = 1.0 + 1.5 * min(count - 1, 3)                       # recurrence
+        score += 2.0 if (low in _QUERY_DOMAIN_TERMS or stem in _QUERY_DOMAIN_TERMS) else 0.0
+        score += 2.0 if head else 0.0                               # the system named by the opening noun phrase
+        score += 2.0 if proper else 0.0                             # Joule, Boltzmann, Michaelis-Menten
+        score += 1.0 if "-" in surface else 0.0
+        score -= 2.5 if (low in _GENERIC_DESCRIPTORS or stem in _GENERIC_DESCRIPTORS) else 0.0
+        score += 2.0 * (1.0 - first / max(n, 1))                    # the subject of a statement comes first
+        score += 1.5 if first >= n - 3 else 0.0                     # ... and the closing clause names the phenomenon
+        return score
+
+    ranked = sorted(order, key=lambda st: (-_score(st), terms[st][1]))
+    chosen = sorted(ranked[: max(1, max_words)], key=lambda st: terms[st][1])
     query = ""
-    for word in words:
-        candidate = f"{query} {word}".strip()
+    for stem in chosen:
+        candidate = f"{query} {terms[stem][0]}".strip()
         if len(candidate) > max_chars:
             break
         query = candidate
@@ -745,11 +829,14 @@ class LiteratureSearchClient:
         self._fetch = fetch or _default_fetch
         # Diagnostic telemetry of the most recent search() call (Pass 1/2/3).
         self.last_query_meta: Dict[str, Any] = {}
+        self._deadline_at: Optional[float] = None  # monotonic end of the search() call in flight (backoff honours it)
 
     # -- public API -------------------------------------------------------
     def search(self, query: str, max_results: Optional[int] = None,
                sources: Optional[tuple] = None,
-               prompt_or_query: Optional[str] = None) -> List[LiteratureResult]:
+               prompt_or_query: Optional[str] = None, *,
+               deadline_s: Optional[float] = None,
+               partial_sink: Optional[List[LiteratureResult]] = None) -> List[LiteratureResult]:
         """Multi-channel quantitative literature search.
 
         Active connectors (routed by :func:`classify_research_domain`) run
@@ -764,9 +851,26 @@ class LiteratureSearchClient:
         retries the entity APIs (Wikidata/OEIS/PubChem) with a compact 1-2
         word canonical concept only. Diagnostics land in
         ``self.last_query_meta`` for ``search_log`` telemetry.
+
+        ``deadline_s`` bounds the WHOLE call (all passes). The budget is sliced so one slow or empty primary pass can
+        never starve the shorter relaxed passes, a connector that is still running when its slice ends is abandoned
+        (recorded in ``channel_errors``), and every hit already gathered is returned instead of being discarded.
+        ``partial_sink`` receives each hit the moment its connector finishes, so a caller that has to give up on the
+        call from outside still keeps what arrived.
         """
         raw_query = strip_internal_diagnostic_tokens(strip_math_markup((query or "").strip()))
         started = time.perf_counter()
+        t_end = (time.monotonic() + max(0.05, float(deadline_s))) if deadline_s else None
+        self._deadline_at = t_end
+
+        def _slice_end(fraction: float) -> Optional[float]:
+            """End of the next pass: a ``fraction`` of what is left of the overall budget."""
+            if t_end is None:
+                return None
+            return time.monotonic() + max(0.0, (t_end - time.monotonic()) * fraction)
+
+        def _budget_left() -> bool:
+            return t_end is None or time.monotonic() < t_end
         # Pass 1: cleaned, de-pluralized, hyphen-normalized FULL query.
         # Short planner queries (<=5 terms) keep every technical token;
         # sentence-like input still goes through the <=3-entity sanitizer.
@@ -786,36 +890,56 @@ class LiteratureSearchClient:
         relaxed_trail: List[str] = []
         error_note = ""
 
-        def _run(pass_sources: tuple, pass_query: str, *, use_arxiv_cats: bool = True) -> List[LiteratureResult]:
+        def _run(pass_sources: tuple, pass_query: str, *, use_arxiv_cats: bool = True,
+                 pass_end: Optional[float] = None) -> List[LiteratureResult]:
             nonlocal error_note
             pass_results: List[LiteratureResult] = []
             cats_arg = arxiv_cats if use_arxiv_cats else ()
+
+            def _keep(src: str, got: List[LiteratureResult]) -> None:
+                channel_counts[src] = channel_counts.get(src, 0) + len(got)
+                pass_results.extend(got)
+                if partial_sink is not None:
+                    partial_sink.extend(got)
+
             if self.offline or len(pass_sources) <= 1:
                 for source in pass_sources:
+                    if pass_end is not None and time.monotonic() >= pass_end:
+                        channel_errors.setdefault(source, "DeadlineExceeded: pass budget spent before this connector ran")
+                        continue
                     try:
                         got = self._search_source(source, pass_query, limit, arxiv_categories=cats_arg)
-                        channel_counts[source] = channel_counts.get(source, 0) + len(got)
                         raw_counts[source] = raw_counts.get(source, 0) + \
                             getattr(self, "_last_raw_count", 0)
-                        pass_results.extend(got)
+                        _keep(source, got)
                     except Exception as exc:  # noqa: BLE001
                         channel_errors[source] = f"{type(exc).__name__}: {str(exc)[:120]}"
                         error_note = f"{source}: {str(exc)[:120]}"
             else:
                 from concurrent.futures import ThreadPoolExecutor, as_completed
-                with ThreadPoolExecutor(max_workers=min(4, len(pass_sources))) as pool:
-                    futures = {pool.submit(self._search_source_safe, source,
-                                           pass_query, limit, cats_arg): source
-                               for source in pass_sources}
-                    for fut in as_completed(futures):
-                        src = futures[fut]
-                        try:
-                            got = fut.result()
-                            channel_counts[src] = channel_counts.get(src, 0) + len(got)
-                            pass_results.extend(got)
-                        except Exception as exc:  # noqa: BLE001
-                            channel_errors[src] = f"{type(exc).__name__}: {str(exc)[:120]}"
-                            error_note = f"{src}: {str(exc)[:120]}"
+                from concurrent.futures import TimeoutError as FuturesTimeout
+                pool = ThreadPoolExecutor(max_workers=min(4, len(pass_sources)))
+                futures = {pool.submit(self._search_source_safe, source,
+                                       pass_query, limit, cats_arg): source
+                           for source in pass_sources}
+                try:
+                    wait_s = None if pass_end is None else max(0.0, pass_end - time.monotonic())
+                    try:
+                        for fut in as_completed(futures, timeout=wait_s):
+                            src = futures[fut]
+                            try:
+                                _keep(src, fut.result())
+                            except Exception as exc:  # noqa: BLE001
+                                channel_errors[src] = f"{type(exc).__name__}: {str(exc)[:120]}"
+                                error_note = f"{src}: {str(exc)[:120]}"
+                    except FuturesTimeout:
+                        for fut, src in futures.items():
+                            if not fut.done():
+                                channel_errors[src] = "DeadlineExceeded: connector still running when its pass budget ended"
+                                error_note = f"{src}: deadline"
+                finally:
+                    # Never block on a slow connector: abandon it (its thread ends at the next fetch boundary).
+                    pool.shutdown(wait=False, cancel_futures=True)
             return pass_results
 
         # Merge per-channel raw counts / errors recorded by _search_source.
@@ -828,7 +952,8 @@ class LiteratureSearchClient:
         # Pass 1: primary academic APIs with the normalized full query.
         self._channel_raw = {}
         self._channel_errors = {}
-        results = _run(sources, query, use_arxiv_cats=True)
+        # The primary pass gets at most ~60% of the budget so the shorter relaxed passes below still get to run.
+        results = _run(sources, query, use_arxiv_cats=True, pass_end=_slice_end(0.6))
         _merge_diag()
 
         # Pass 2: 2-word bigram decomposition — runs whenever Pass 1 accepted
@@ -839,8 +964,10 @@ class LiteratureSearchClient:
             pass2_sources = tuple(s for s in ("arxiv", "openalex") if s in sources) \
                 or ("arxiv", "openalex")
             for relaxed in bigram_relaxations(raw_query):
+                if not _budget_left():
+                    break
                 relaxed_trail.append(relaxed)
-                relaxed_results = _run(pass2_sources, relaxed, use_arxiv_cats=True)
+                relaxed_results = _run(pass2_sources, relaxed, use_arxiv_cats=True, pass_end=_slice_end(0.5))
                 _merge_diag()
                 if relaxed_results:
                     results = relaxed_results
@@ -851,8 +978,10 @@ class LiteratureSearchClient:
             pass2_sources = tuple(s for s in ("arxiv", "openalex") if s in sources) \
                 or ("arxiv", "openalex")
             for anchor_q in anchor_or_queries(raw_query):
+                if not _budget_left():
+                    break
                 relaxed_trail.append(anchor_q)
-                relaxed_results = _run(pass2_sources, anchor_q, use_arxiv_cats=True)
+                relaxed_results = _run(pass2_sources, anchor_q, use_arxiv_cats=True, pass_end=_slice_end(0.5))
                 _merge_diag()
                 if relaxed_results:
                     results = relaxed_results
@@ -864,9 +993,9 @@ class LiteratureSearchClient:
             concept = entity_concept(" ".join(_kept_tokens(raw_query)) or raw_query)
             pass3_sources = tuple(s for s in sources
                                   if s in ("wikidata", "oeis", "pubchem"))
-            if concept and pass3_sources:
+            if concept and pass3_sources and _budget_left():
                 relaxed_trail.append(concept)
-                results = _run(pass3_sources, concept, use_arxiv_cats=False)
+                results = _run(pass3_sources, concept, use_arxiv_cats=False, pass_end=_slice_end(1.0))
                 _merge_diag()
 
         relaxed_query = " | ".join(relaxed_trail) if relaxed_trail else ""
@@ -891,7 +1020,11 @@ class LiteratureSearchClient:
             "error": error_note,
             "offline": self.offline,
             "elapsed_ms": round((time.perf_counter() - started) * 1000.0, 2),
+            "deadline_s": deadline_s,
+            "deadline_hit": bool(t_end is not None and (
+                time.monotonic() >= t_end or any(str(m).startswith("DeadlineExceeded") for m in channel_errors.values()))),
         }
+        self._deadline_at = None
         if not results:
             # Never let the kernel receive empty parameters: fall back to
             # curated domain constants when every API returned 0 hits.
@@ -1002,10 +1135,14 @@ class LiteratureSearchClient:
     def _fetch_with_backoff(self, url: str) -> str:
         last_exc: Optional[Exception] = None
         for attempt, delay in enumerate((0.0, 1.5, 4.0)):
+            end = getattr(self, "_deadline_at", None)
             if delay:
+                if end is not None and time.monotonic() + delay >= end:
+                    break  # a retry that cannot finish inside the search budget only holds a worker thread
                 time.sleep(delay)
+            timeout = self.timeout if end is None else max(0.2, min(self.timeout, end - time.monotonic()))
             try:
-                return self._fetch(url, self.timeout)
+                return self._fetch(url, timeout)
             except Exception as exc:  # noqa: BLE001
                 last_exc = exc
         raise last_exc if last_exc else RuntimeError("fetch failed")
@@ -1560,24 +1697,42 @@ async def retrieve_before_sealing(
     await _emit_search("query", {"query": clean_query, "stage": "pre_seal"})
     # Clone per-call client for thread safety (search() mutates _channel_raw/_channel_errors)
     eff_timeout = min(float(getattr(client, "timeout", deadline_s) or deadline_s), float(deadline_s))
-    per_call = LiteratureSearchClient(
-        offline=False,
-        timeout=eff_timeout,
-        cache_dir=getattr(client, "cache_dir", None),
-    )
-    if type(client) is not LiteratureSearchClient:
-        # Preserve custom/mocked test client while honoring its search() method
-        per_call = client
+    if isinstance(client, LiteratureSearchClient) and type(client).search is LiteratureSearchClient.search:
+        # A per-call clone keeps ``search()``'s per-call diagnostics thread-safe; it inherits the injected fetch
+        # function, so hermetic tests and custom transports are honoured instead of silently replaced by the network.
+        per_call: Any = LiteratureSearchClient(
+            offline=False,
+            timeout=eff_timeout,
+            cache_dir=getattr(client, "cache_dir", None),
+            max_results=getattr(client, "max_results", 5),
+            fetch=getattr(client, "_fetch", None),
+        )
+        native = True
+    else:
+        per_call = client  # custom / mocked client: only its own ``search()`` contract is assumed
+        native = False
 
+    partial_sink: List[Any] = []
+    search_kwargs: Dict[str, Any] = {}
+    if native:
+        # The search finishes (with whatever it gathered) a little before the outer backstop fires.
+        search_kwargs = {"deadline_s": max(0.05, float(deadline_s) - min(0.4, 0.15 * float(deadline_s))),
+                         "partial_sink": partial_sink}
+    partial = False
     try:
         raw_hits = await asyncio.wait_for(
-            asyncio.to_thread(per_call.search, clean_query, 5, None, strip_math_markup(question)),
+            asyncio.to_thread(lambda: per_call.search(clean_query, 5, None, strip_math_markup(question), **search_kwargs)),
             timeout=float(deadline_s),
         )
+        partial = bool(native and (getattr(per_call, "last_query_meta", None) or {}).get("deadline_hit"))
     except asyncio.TimeoutError:
-        digest = compute_literature_digest([])
-        await _emit_search("query_done", {"query": clean_query, "count": 0, "status": "DEADLINE", "literature_digest": digest})
-        return [], digest, "DEADLINE"
+        # The backstop fired: keep every hit a faster connector already delivered rather than dropping them all.
+        raw_hits = [h for h in partial_sink if not _is_off_domain_hit(h, question)]
+        partial = True
+        if not raw_hits:
+            digest = compute_literature_digest([])
+            await _emit_search("query_done", {"query": clean_query, "count": 0, "status": "DEADLINE", "literature_digest": digest})
+            return [], digest, "DEADLINE"
     except Exception as exc:  # noqa: BLE001
         digest = compute_literature_digest([])
         await _emit_search("query_done", {"query": clean_query, "count": 0, "status": "ERROR", "error": str(exc)[:200], "literature_digest": digest})
@@ -1600,7 +1755,10 @@ async def retrieve_before_sealing(
             await _emit_search("paper", {"query": clean_query, "source": d.get("source"), "badge": d.get("badge") or d.get("source"),
                                          "title": str(d.get("title") or "")[:200], "year": d.get("year"), "url": d.get("url")})
     digest = compute_literature_digest(items)
-    status = "OK" if items else "EMPTY"
-    await _emit_search("query_done", {"query": clean_query, "count": len(items), "results": len(items), "status": status,
-                                      "literature_digest": digest})
+    status = "OK" if items else ("DEADLINE" if partial else "EMPTY")
+    done_payload: Dict[str, Any] = {"query": clean_query, "count": len(items), "results": len(items), "status": status,
+                                    "literature_digest": digest}
+    if partial and items:
+        done_payload["partial"] = True  # some connectors were still running at the deadline; their hits are not included
+    await _emit_search("query_done", done_payload)
     return items, digest, status

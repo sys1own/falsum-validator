@@ -1031,7 +1031,10 @@ pub fn check_scope_and_lower(req: &ScopeCheckRequest) -> ScopeCheckResponse {
                             target_decl.dimension.exponents
                         };
                         let is_literal_zero = matches!(node, ExprNode::Const { value, .. } if value == 0.0);
-                        if !is_literal_zero {
+                        // An implicit residual F(x) = 0 carries the unit of F (a power balance in W, say), not the unit of its
+                        // unknown x (K); only its own additive homogeneity, enforced while lowering the expression, is checked.
+                        let is_residual = matches!(eq.semantics, Some(EquationSemantics::Residual));
+                        if !is_literal_zero && !is_residual {
                             if let Some(rd) = rhs_dim {
                                 if !dim_eq(&rd, &expected_dim) {
                                     diags.push(ScopeDiagnostic {

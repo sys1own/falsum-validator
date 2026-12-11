@@ -40,6 +40,8 @@ class CompileResult:
     # Refusal / clarification passthrough
     early_verdict: str | None = None
     clarification_questions: tuple[str, ...] = ()
+    # Which deterministic compile pass rejected the blueprint: schema | structure | fidelity | lowering | internal.
+    failed_pass: str = ""
 
 
 def compile_blueprint(
@@ -62,6 +64,7 @@ def compile_blueprint(
         return CompileResult(
             ok=False,
             mode=mode,
+            failed_pass="schema",
             diagnostics=(
                 DiagnosticItem(
                     error_code="E_SCHEMA",
@@ -114,6 +117,7 @@ def compile_blueprint(
                 blueprint=bp,
                 diagnostics=struct.diagnostics,
                 advisories=tuple(advisories),
+                failed_pass="structure",
             )
 
         # Line 2: Prompt-to-model fidelity + Claim Lock
@@ -128,6 +132,7 @@ def compile_blueprint(
                 diagnostics=fid.diagnostics,
                 advisories=tuple(advisories),
                 claim_lock=fid.claim_lock,
+                failed_pass="fidelity",
             )
 
         # Pass 2 + Pass 6-7: Lower & seal
@@ -148,6 +153,7 @@ def compile_blueprint(
                 claim_lock=fid.claim_lock,
                 blueprint_jcs=lowered.blueprint_jcs,
                 blueprint_digest=lowered.blueprint_digest,
+                failed_pass="lowering",
             )
         return CompileResult(
             ok=True,
@@ -167,6 +173,7 @@ def compile_blueprint(
             ok=False,
             mode=mode,
             blueprint=bp,
+            failed_pass="internal",
             diagnostics=(
                 DiagnosticItem(
                     error_code="E_CONTRACT_VIOLATION",

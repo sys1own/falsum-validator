@@ -98,6 +98,10 @@ def build_diagnostic_slice(
             for e in blueprint.equations:
                 if oid in _IDENT_RE.findall(f"{e.lhs} {e.rhs} {e.regime_condition}"):
                     ctx_eqs.add(e.id)
+                    if d.error_code == "E_UNDERDETERMINED_SYSTEM" and e.id not in locked_equation_ids:
+                        # an undefined symbol is repaired where it is used: substitute it, or define it
+                        allowed.add(f"equations:{e.id}.rhs")
+                        allowed.add(f"equations:{e.id}.lhs")
         elif col == "equations":
             ctx_eqs.add(oid)
             if oid not in locked_equation_ids:

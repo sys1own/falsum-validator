@@ -189,13 +189,17 @@ async def plan_with_nl_frontend(
         }
 
     if not fe.ok or fe.compile_result is None or fe.compile_result.sealed_sciir is None or fe.compile_result.blueprint is None:
+        summary = fe.failure_summary()
         raise FormalizationError([{
             "attempt": fe.compile_repair_count + 1,
             "ok": False,
             "error_type": "NLFrontendUnresolvedError",
             "code": fe.reason_code.value,
-            "error": f"{fe.reason_code.value}: NL compiler could not lower request cleanly",
+            # The concrete ErrorCode(s), compile pass and offending id of every attempt are part of the message itself.
+            "error": f"{fe.reason_code.value}: {summary or 'NL compiler produced no sealed SciIR and recorded no diagnostics'}",
             "diagnostics": [d.model_dump(mode="json") for d in fe.diagnostics],
+            "compile_attempts": [dict(a) for a in fe.attempt_log],
+            "halt_reason": fe.halt_reason,
             "nl_report": nl_report,
         }])
 
@@ -232,7 +236,9 @@ async def plan_with_nl_frontend(
     # Optional equilibrium/Jacobian/sensitivity analytics
     analyses_res = await asyncio.to_thread(_compute_analyses_if_requested, bp, cres.analyses)
 
+    preflight_notes: list[dict[str, Any]] = []
     finalized = await finalize_sealed_blueprint(
+        diagnostics_sink=preflight_notes,
         sealed=sealed,
         sciir_bp_dict=sciir_bp_dict,
         question=question,
@@ -254,8 +260,10 @@ async def plan_with_nl_frontend(
             "ok": False,
             "error_type": "NLPreflightFailedError",
             "code": "NL_FRONTEND_UNRESOLVED",
-            "error": "NL_FRONTEND_UNRESOLVED: compiled SciIR failed blueprint preflight",
-            "diagnostics": [d.model_dump(mode="json") for d in fe.diagnostics],
+            "error": "NL_FRONTEND_UNRESOLVED: compiled SciIR failed blueprint preflight"
+                     + ("; " + "; ".join(f"{n.get('code')}: {n.get('message')}" for n in preflight_notes[:4])
+                        if preflight_notes else ""),
+            "diagnostics": [d.model_dump(mode="json") for d in fe.diagnostics] + preflight_notes,
             "nl_report": nl_report,
         }])
 

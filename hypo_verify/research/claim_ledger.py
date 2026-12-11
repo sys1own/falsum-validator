@@ -91,7 +91,19 @@ class ClaimLedger:
     duration_raw: Optional[str] = None
 
 
-_NUM_RE = r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
+# A number literal, including scientific notation written as a product (LaTeX `5.67 \times 10^{-8}`, `5.67 \cdot 10^{-8}`,
+# `5.67 × 10^-8`, `5.67 x 10^-8`): dropping the `\times 10^{-8}` tail silently pinned a constant 10^8 times too large.
+_SCI_TAIL = r"(?:\s*(?:\\times|\\cdot|×|⋅|\*|x)\s*10\s*\^\s*\{?\s*[-+−]?\d+\s*\}?)"
+_NUM_RE = r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?" + _SCI_TAIL + "?"
+_SCI_TAIL_PARSE_RE = re.compile(r"\s*(?:\\times|\\cdot|×|⋅|\*|x)\s*10\s*\^\s*\{?\s*([-+−]?\d+)\s*\}?\s*$")
+
+
+def _to_float(text: str) -> float:
+    """``float()`` for a ``_NUM_RE`` match, folding a trailing ``\\times 10^{k}`` into the literal exactly (``5.67e-8``)."""
+    tail = _SCI_TAIL_PARSE_RE.search(text)
+    if tail is None:
+        return float(text)
+    return float(f"{text[:tail.start()].strip()}e{tail.group(1).replace('−', '-')}")
 
 _INTERVAL_RE = re.compile(  # "x in [a, b]", "x ∈ [a, b]" and the LaTeX form "$X_M \\in [a, b]$"
     rf"\b([A-Za-z][A-Za-z0-9_]{{0,24}}(?:_\{{[A-Za-z0-9_,]+\}})?)\s*(?:in|∈|\\in)\s*\[\s*({_NUM_RE})\s*,\s*({_NUM_RE})\s*\]"
@@ -181,14 +193,14 @@ def extract_claim_ledger(prompt: str) -> ClaimLedger:
     for m_iv in _INTERVAL_RE.finditer(text):
         sym = m_iv.group(1)
         try:
-            lo, hi = float(m_iv.group(2)), float(m_iv.group(3))
+            lo, hi = _to_float(m_iv.group(2)), _to_float(m_iv.group(3))
             if lo < hi:
                 ledger.intervals[sym] = (lo, hi)
         except ValueError:
             pass
     for match in _PROSE_INTERVAL_RE.finditer(text):
         name, lower, upper, from_value, to_value = match.groups()
-        lo, hi = float(lower or from_value), float(upper or to_value)
+        lo, hi = _to_float(lower or from_value), _to_float(upper or to_value)
         if math.isfinite(lo) and math.isfinite(hi) and lo < hi:
             ledger.intervals.setdefault(name, (lo, hi))
 
@@ -207,7 +219,7 @@ def extract_claim_ledger(prompt: str) -> ClaimLedger:
         if pre.count("(") > pre.count(")") and ")" in post[:40]:
             continue
         try:
-            raw_val = float(m_as.group(2))
+            raw_val = _to_float(m_as.group(2))
         except ValueError:
             continue
         si_val, unit_str = _convert_rate_or_unit(raw_val, m_as.group(3), m_as.group(4))
@@ -232,7 +244,7 @@ def extract_claim_ledger(prompt: str) -> ClaimLedger:
         }:
             continue
         try:
-            val = float(num_s)
+            val = _to_float(num_s)
         except ValueError:
             continue
         if unit == "%":
@@ -249,7 +261,7 @@ def extract_claim_ledger(prompt: str) -> ClaimLedger:
 
     for m_pct in _PCT_CLAIM_RE.finditer(text):
         try:
-            val = float(m_pct.group(1)) / 100.0
+            val = _to_float(m_pct.group(1)) / 100.0
         except ValueError:
             continue
         if not any(abs(c.threshold - val) < 1e-9 for c in ledger.claim_clauses):
@@ -274,7 +286,7 @@ def extract_claim_ledger(prompt: str) -> ClaimLedger:
         if m_dur.start() > 0 and text[m_dur.start() - 1] == "/":
             continue
         try:
-            num = float(m_dur.group(1))
+            num = _to_float(m_dur.group(1))
         except ValueError:
             continue
         if num <= 0:
@@ -492,7 +504,7 @@ def verify_claim_fidelity(
 
     # Check threshold coverage for explicit prompt claim clauses
     all_hyp_text = " ".join(str(ob.get("expression") or "") for ob in hyp_obs)
-    hyp_nums = [float(x) for x in re.findall(_NUM_RE, all_hyp_text)]
+    hyp_nums = [_to_float(m.group(0)) for m in re.finditer(_NUM_RE, all_hyp_text)]
     for clause in ledger.claim_clauses:
         if clause_implied_by_domain(clause, box):
             continue

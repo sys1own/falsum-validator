@@ -11,7 +11,14 @@ RULES
    E_NUMERIC_LITERAL_LOST or E_DROPPED_REGIME_BRANCH against the quoted user prompt.
 4. Prefer 1 to 3 operations. value_json is a json-encoded value ("\"mM/s\"") or object; "" for remove.
 5. Use the valid_options of a diagnostic when they are given.
-6. If a required quantity is missing from the user prompt and has no standard value, return
+6. A symbol you add must use exactly one of these roles: state, parameter, constant, independent, auxiliary,
+   input_signal, output_metric ("unknown", "variable" or any other word is rejected). When a diagnostic says an
+   equation defines a quantity that is the ANSWER of a boundary, design or existence question (for example the
+   critical value being located), the repair is {"op":"remove","collection":"equations","target_id":"<id>",
+   "field":"","value_json":""}: the compiler certifies that value, no equation may define it.
+7. An undefined symbol that merely names "the swept parameter's value at the boundary" (T_crit, x_star) is not a new
+   unknown: replace it by the swept parameter in the equations that use it (replace their rhs), then remove the symbol.
+8. If a required quantity is missing from the user prompt and has no standard value, return
    operations [] and ask one precise question in residual_clarification.
 
 EXAMPLE

@@ -572,8 +572,16 @@ def analyze_structure(
                     error_code="E_UNDEFINED_SYMBOL",
                     offending_collection="equations",
                     offending_id=eq.id,
-                    math_explanation=f"Equation {eq.id!r} target symbol {target_sym!r} is not declared.",
-                    valid_options=[],
+                    math_explanation=(
+                        f"Equation {eq.id!r} target symbol {target_sym!r} is not declared. Either declare it (role one of "
+                        "state, parameter, constant, independent, auxiliary, input_signal, output_metric; with a unit), or "
+                        f"remove equation {eq.id!r}: the answer of a boundary or design question is certified by the compiler "
+                        "and is never defined by an equation of its own."
+                    ),
+                    valid_options=[
+                        f"add symbols:{target_sym} with role auxiliary|output_metric|parameter and a unit",
+                        f"remove equations:{eq.id}",
+                    ],
                 )
             )
             continue
@@ -713,8 +721,16 @@ def analyze_structure(
                     error_code="E_UNDERDETERMINED_SYSTEM",
                     offending_collection="symbols",
                     offending_id=u,
-                    math_explanation=f"Unknown symbol {u!r} has no defining equation.",
-                    valid_options=[],
+                    math_explanation=(
+                        f"Unknown symbol {u!r} has no defining equation. Define it with one equation, give it a value_expr, or "
+                        "remove it and substitute the quantity it stands for (for the value of the swept parameter at a "
+                        "boundary, the swept parameter itself) in the equations that use it."
+                    ),
+                    valid_options=[
+                        f"add an equation whose target is {u}",
+                        f"set symbols:{u}.value_expr",
+                        f"remove symbols:{u} after replacing it in the equations that use it",
+                    ],
                 )
             )
     for gid, tgt, _ in eq_group_list:

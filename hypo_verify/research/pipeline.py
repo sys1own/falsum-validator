@@ -535,10 +535,34 @@ class HypothesisPipeline:
 
         async def _progress(event: str, payload: Dict[str, Any]) -> None:
             await self._emit("activity_log", event, payload)
+            if event == "nl_diagnostics":
+                # Every failed compile attempt is a visible ``[COMPILE]`` line: pass, ErrorCode(s) and offending ids.
+                diags = payload.get("diagnostics") or []
+                shown = ", ".join(f"{d.get('code')}@{d.get('collection')}:{d.get('id')}" for d in diags[:4]) or "no diagnostics"
+                await self.emit_activity(
+                    "COMPILE", "compile_attempt_failed",
+                    f"attempt {payload.get('attempt_number')} [{payload.get('pass')}]: {shown}"
+                    + (f" - {diags[0].get('message')}" if diags and diags[0].get("message") else ""),
+                    level="warning", telemetry={"attempt": payload.get("attempt_number"), "pass": payload.get("pass"),
+                                                "diagnostics": diags[:6]})
 
-        planned = await plan_with_nl_frontend(
-            question, nl_caller=self.nl_caller, literature=literature,
-            progress_cb=_progress, assume_feasible=assume_feasible)
+        from .formalization import FormalizationError
+        try:
+            planned = await plan_with_nl_frontend(
+                question, nl_caller=self.nl_caller, literature=literature,
+                progress_cb=_progress, assume_feasible=assume_feasible)
+        except FormalizationError as exc:
+            # Per-attempt progress events are scheduled as tasks by the synchronous planner bridge; let them land
+            # (in order) before the terminal line so the stream reads attempt 1, 2, 3, then the failure.
+            for _ in range(8):
+                await asyncio.sleep(0)
+            for item in exc.validation_attempts:
+                await self.emit_activity(
+                    "COMPILE", "compile_failed", f"Compilation failed: {item.get('error')}", level="error",
+                    telemetry={"code": item.get("code"), "attempt": item.get("attempt"),
+                               "halt_reason": item.get("halt_reason") or "",
+                               "compile_attempts": list(item.get("compile_attempts") or [])[:4]})
+            raise
         self.planner_result = planned
         await self._emit_compile_summary(planned)
         return CompileStageResult(

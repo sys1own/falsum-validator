@@ -157,6 +157,35 @@ def _sign_constraint_spans(prompt: str, bp: IntentBlueprint) -> list[tuple[int, 
     return spans
 
 
+_RANGE_OF_SYMBOL_RE = re.compile(
+    r"(?P<sym>[A-Za-z](?:_\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}|_[A-Za-z0-9]+)?)\s*(?:\\in|∈)\s*(?P<rng>\[[^\[\]]*\])"
+)
+
+
+def _symbol_root(token: str) -> str:
+    """``I_{\\text{crit}}`` -> ``I``; ``T_a`` -> ``T``: the base letter a quantity is known by."""
+    return re.sub(r"[^A-Za-z].*$", "", token.strip())
+
+
+def _derived_range_spans(prompt: str, bp: IntentBlueprint) -> list[tuple[int, int]]:
+    """Spans of ``Q \\in [lo, hi]`` where ``Q`` is a derived quantity that is reported, not an input.
+
+    For a derived ``output_metric`` (the control located along an equilibrium family, e.g. ``I_crit in [8, 22] A``) the
+    normalizer deliberately clears any domain: an invented output range would make claims tautological. The stated
+    search interval therefore cannot live in the blueprint, and its bounds are not silently dropped input literals.
+    """
+    derived = {_symbol_root(s.name) for s in bp.symbols if s.role == "output_metric"}
+    for it in bp.intent_items:
+        if it.role == "REQUESTED_QUANTITY":
+            derived.update(_symbol_root(t) for t in re.findall(r"[A-Za-z][A-Za-z0-9_]*", it.predicate_expr))
+    derived.discard("")
+    spans: list[tuple[int, int]] = []
+    for m in _RANGE_OF_SYMBOL_RE.finditer(prompt):
+        if _symbol_root(m.group("sym")) in derived:
+            spans.append((m.start("rng"), m.end("rng")))
+    return spans
+
+
 def _covered_spans(prompt: str, bp: IntentBlueprint) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     # Spans of non-hypothesis item quotes
@@ -335,7 +364,7 @@ def check_fidelity(
             (m.start(), m.end())
             for m in re.finditer(r"~\s*[+\-]?(?:\d+(?:\.\d+)?(?:[eE][+\-]?\d+|\^\d+)?)", prompt)
         ]
-        sign_spans = _sign_constraint_spans(prompt, blueprint)
+        sign_spans = _sign_constraint_spans(prompt, blueprint) + _derived_range_spans(prompt, blueprint)
         for m in _ATTACHED_NUM_RE.finditer(prompt):
             if _span_overlaps_any(m.start(), m.end(), approx_spans + sign_spans):
                 continue

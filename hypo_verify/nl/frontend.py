@@ -109,6 +109,13 @@ class FrontendResult:
     stage1_markdown: str = ""
     tier_used: str = ""
     recovery_steps: tuple[str, ...] = ()
+    # One entry per deterministic compile attempt: pass, diagnostics, fingerprint, repair outcome (see `_record_attempt`).
+    attempt_log: tuple[dict[str, Any], ...] = ()
+    halt_reason: str = ""
+
+    def failure_summary(self) -> str:
+        """Single-line, human-readable account of why the front end did not seal (empty when it did)."""
+        return _summarize_attempt_log(self.attempt_log, halt_reason=self.halt_reason, diagnostics=self.diagnostics)
 
     def to_report_dict(self) -> dict[str, Any]:
         cr = self.compile_result
@@ -127,7 +134,53 @@ class FrontendResult:
             "blueprint_digest": cr.blueprint_digest if cr else "",
             "tier_used": self.tier_used,
             "recovery_steps": list(self.recovery_steps),
+            "attempt_log": [dict(a) for a in self.attempt_log],
+            "halt_reason": self.halt_reason,
         }
+
+
+_MESSAGE_LIMIT = 240
+
+
+def _brief_diagnostic(d: DiagnosticItem) -> dict[str, Any]:
+    msg = " ".join(str(d.math_explanation or "").split())
+    if len(msg) > _MESSAGE_LIMIT:
+        msg = msg[: _MESSAGE_LIMIT - 1] + "\u2026"
+    return {"code": d.error_code, "collection": d.offending_collection, "id": d.offending_id, "message": msg}
+
+
+def _summarize_attempt_log(
+    attempt_log: tuple[dict[str, Any], ...] | list[dict[str, Any]],
+    *,
+    halt_reason: str = "",
+    diagnostics: tuple[DiagnosticItem, ...] = (),
+    per_attempt: int = 3,
+) -> str:
+    """``attempt 1 [structure]: E_UNIT_INCOHERENT@equations:eq2 -> attempt 2 [...]: ...`` plus the halt reason.
+
+    The concrete error code, compile pass and offending ``collection:id`` of every attempt are always present, so a
+    failed run can be diagnosed from its terminal message alone.
+    """
+    parts: list[str] = []
+    for entry in attempt_log or ():
+        diags = entry.get("diagnostics") or []
+        shown = ", ".join(f"{d.get('code')}@{d.get('collection')}:{d.get('id')}" for d in diags[:per_attempt])
+        if len(diags) > per_attempt:
+            shown += f", +{len(diags) - per_attempt} more"
+        outcome = str(entry.get("outcome") or "")
+        parts.append(f"attempt {entry.get('attempt')} [{entry.get('pass') or '?'}]: {shown or 'no diagnostics'}"
+                     + (f" ({outcome})" if outcome else ""))
+    if not parts and diagnostics:
+        shown = ", ".join(f"{d.error_code}@{d.offending_collection}:{d.offending_id}" for d in diagnostics[:per_attempt])
+        parts.append(f"attempt 1: {shown}")
+    text = " -> ".join(parts)
+    if attempt_log:
+        last = (attempt_log[-1].get("diagnostics") or [{}])[0]
+        if last.get("message"):
+            text += f" | first diagnostic: {last['message']}"
+    if halt_reason:
+        text += f" | halted: {halt_reason}"
+    return text
 
 
 def _classify_unresolved_reason(diagnostics: tuple[DiagnosticItem, ...]) -> InconclusiveReasonCode:
@@ -245,6 +298,13 @@ async def run_frontend(
             stage1_markdown=derivation,
             tier_used=tier_used,
             recovery_steps=tuple(recovery_steps),
+            attempt_log=({
+                "attempt": 0, "pass": "stage2_schema", "fingerprint": "", "allowed_targets": [],
+                "diagnostics": [{"code": "E_SCHEMA", "collection": "root", "id": "root",
+                                 "message": " ".join(last_schema_err.split())[:_MESSAGE_LIMIT]}],
+                "outcome": "halted: Stage 2 output never validated against invar.intent.v1",
+            },),
+            halt_reason="stage 2 schema validation failed after re-ask",
         )
 
     # ---- Deterministic compile + Line 3 bounded surgical repair (<= 2) ----
@@ -254,6 +314,7 @@ async def run_frontend(
     drift_log: list[dict[str, str]] = []
     compile_repair_count = 0
     last_patch_error = ""
+    attempt_log: list[dict[str, Any]] = []
 
     while True:
         cres = compile_blueprint(
@@ -277,6 +338,7 @@ async def run_frontend(
                     stage1_markdown=derivation,
                     tier_used=tier_used,
                     recovery_steps=tuple(recovery_steps),
+                    attempt_log=tuple(attempt_log),
                 )
             _emit(progress_cb, "nl_sealed", {"blueprint_digest": cres.blueprint_digest, "repairs": compile_repair_count})
             return FrontendResult(
@@ -289,13 +351,9 @@ async def run_frontend(
                 stage1_markdown=derivation,
                 tier_used=tier_used,
                 recovery_steps=tuple(recovery_steps),
+                attempt_log=tuple(attempt_log),
             )
 
-        _emit(
-            progress_cb,
-            "nl_diagnostics",
-            {"codes": [d.error_code for d in cres.diagnostics], "attempt": compile_repair_count},
-        )
         active_bp = cres.blueprint or bp
         slc = build_diagnostic_slice(
             active_bp,
@@ -303,11 +361,32 @@ async def run_frontend(
             attempt_number=compile_repair_count + 1,
             locked_equation_ids=locked_equation_ids,
         )
+        entry: dict[str, Any] = {
+            "attempt": compile_repair_count + 1,
+            "pass": cres.failed_pass or "compile",
+            "fingerprint": slc.diagnostic_fingerprint,
+            "allowed_targets": list(slc.allowed_patch_targets),
+            "diagnostics": [_brief_diagnostic(d) for d in cres.diagnostics],
+            "outcome": "",
+        }
+        attempt_log.append(entry)
+        _emit(
+            progress_cb,
+            "nl_diagnostics",
+            {"codes": [d.error_code for d in cres.diagnostics], "attempt": compile_repair_count,
+             "attempt_number": entry["attempt"], "pass": entry["pass"], "diagnostics": entry["diagnostics"],
+             "allowed_targets": entry["allowed_targets"]},
+        )
         if last_patch_error and compile_repair_count < MAX_REPAIRS:
-            stop = False
+            stop, _stop_reason = False, ""
         else:
             stop, _stop_reason = breaker.should_stop(slc.diagnostic_fingerprint)
         if stop or not slc.allowed_patch_targets:
+            halt_reason = (
+                f"repair loop stopped ({_stop_reason or 'budget exhausted'})" if stop
+                else "no diagnostic is repairable inside the patch allow-list (Claim Lock / read-only targets)"
+            )
+            entry["outcome"] = f"halted: {halt_reason}"
             if active_bp.clarification_needed:
                 return FrontendResult(
                     ok=True,
@@ -322,9 +401,13 @@ async def run_frontend(
                     stage1_markdown=derivation,
                     tier_used=tier_used,
                     recovery_steps=tuple(recovery_steps),
+                    attempt_log=tuple(attempt_log),
+                    halt_reason=halt_reason,
                 )
             reason = _classify_unresolved_reason(cres.diagnostics)
-            _emit(progress_cb, "nl_unresolved", {"reason": reason.value, "repairs": compile_repair_count})
+            _emit(progress_cb, "nl_unresolved", {
+                "reason": reason.value, "repairs": compile_repair_count, "halt_reason": halt_reason,
+                "summary": _summarize_attempt_log(attempt_log, halt_reason=halt_reason)})
             return FrontendResult(
                 ok=False,
                 mode=mode,
@@ -337,6 +420,8 @@ async def run_frontend(
                 stage1_markdown=derivation,
                 tier_used=tier_used,
                 recovery_steps=tuple(recovery_steps),
+                attempt_log=tuple(attempt_log),
+                halt_reason=halt_reason,
             )
 
         breaker.record_attempt()
@@ -367,6 +452,7 @@ async def run_frontend(
         recovery_steps.extend(rep_res.recovery_steps)
         if not rep_res.ok or rep_res.parsed is None:
             last_patch_error = rep_res.error or "No valid JSON patch returned"
+            entry["outcome"] = f"repair produced no usable patch: {' '.join(last_patch_error.split())[:120]}"
             _emit(progress_cb, "nl_repair_rejected", {"attempt": compile_repair_count, "error": last_patch_error})
             continue
 
@@ -374,6 +460,7 @@ async def run_frontend(
             patch = BlueprintPatch.model_validate(rep_res.parsed)
         except ValidationError as exc:
             last_patch_error = f"BlueprintPatch schema error: {exc}"
+            entry["outcome"] = "repair patch failed schema validation"
             _emit(progress_cb, "nl_repair_rejected", {"attempt": compile_repair_count, "error": last_patch_error})
             continue
 
@@ -391,6 +478,7 @@ async def run_frontend(
                 stage1_markdown=derivation,
                 tier_used=tier_used,
                 recovery_steps=tuple(recovery_steps),
+                attempt_log=tuple(attempt_log),
             )
 
         drift_claims = frozenset(
@@ -413,6 +501,8 @@ async def run_frontend(
             bp = applied.blueprint
             drift_log.extend(applied.claim_drift_log)
             last_patch_error = ""
+            entry["outcome"] = "repair patch applied"
         else:
             last_patch_error = applied.error
+            entry["outcome"] = f"repair patch rejected: {' '.join(str(applied.error).split())[:160]}"
             _emit(progress_cb, "nl_repair_rejected", {"attempt": compile_repair_count, "error": applied.error})

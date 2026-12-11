@@ -13,6 +13,7 @@ from hypo_verify.ir.provenance import (
     bind_obligation_provenance,
 )
 from hypo_verify.nl.autodeclare import autodeclare_equation_targets
+from hypo_verify.nl.quote_anchor import reanchor_quote
 from hypo_verify.nl.contracts import (
     IntentAssumption,
     IntentBlueprint,
@@ -22,6 +23,10 @@ from hypo_verify.nl.contracts import (
     IntentSymbol,
 )
 
+_PLAIN_SQRT_RE = re.compile(
+    r"^\s*(?:(?:safe_)?sqrt\(\s*(?P<y>[A-Za-z_][A-Za-z0-9_]*)\s*\)|(?P<y2>[A-Za-z_][A-Za-z0-9_]*)\s*\^\s*(?:\(\s*1\s*/\s*2\s*\)|0\.5))\s*$"
+)
+_LONE_EQ_RE = re.compile(r"(?<![<>=!])=(?!=)")
 _IDENT_SCAN_RE = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*)\b")
 _CONFIG_SYMS = frozenset({
     "n_steps", "steps", "min_steps", "max_step_size", "dt", "rtol", "rel_tol",
@@ -73,6 +78,39 @@ def _expand_collective_ref(ref: str, equation_ids: list[str], symbol_names: list
 
 def _strip_stray_dollars(s: str) -> str:
     return unicodedata.normalize("NFC", s).replace("$", "").strip()
+
+
+_CONJ_CMP_RE = re.compile(
+    r"^\s*\(?\s*([A-Za-z][A-Za-z0-9_]*)\s*(<=|>=|<|>)\s*([+\-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+\-]?\d+)?)\s*\)?\s*$"
+)
+
+
+def _strip_domain_conjuncts(predicate: str, symbols: list[IntentSymbol]) -> str | None:
+    """``predicate`` without top-level ``and`` conjuncts implied by a symbol's declared [domain_low, domain_high]; None if unchanged."""
+    parts = re.split(r"\s+and\s+", predicate.strip())
+    if len(parts) < 2 or " or " in predicate or "not " in predicate:
+        return None
+    box: dict[str, tuple[float, float]] = {}
+    for sym_ in symbols:
+        try:
+            lo, hi = float(sym_.domain_low), float(sym_.domain_high)
+        except ValueError:
+            continue
+        if sym_.role in ("parameter", "state", "constant", "independent", "input_signal"):
+            box[sym_.name] = (lo, hi)
+    kept: list[str] = []
+    for part in parts:
+        m = _CONJ_CMP_RE.match(part)
+        if m and m.group(1) in box:
+            lo, hi = box[m.group(1)]
+            op, t = m.group(2), float(m.group(3))
+            if (op == ">" and lo > t) or (op == ">=" and lo >= t) or (op == "<" and hi < t) or (op == "<=" and hi <= t):
+                continue
+        kept.append(part)
+    if not kept or len(kept) == len(parts):
+        return None
+    return " and ".join(kept)
+
 
 
 def normalize_blueprint(
@@ -244,8 +282,26 @@ def normalize_blueprint(
     # 3 & 4. Role guard & syntactic re-routing
     new_items: list[IntentClaim] = []
     for item in blueprint.intent_items:
+        # A quote rendered out of the prompt's LaTeX ("T ∈ [300, 550] K", "d(P_out - P_in)/dT > 0") is re-anchored onto the exact
+        # prompt text it denotes; a quote that is not in the prompt (modulo notation) is left alone and fails fidelity as before.
+        if item.source_quote and item.source_quote not in prompt_nfc:
+            anchored = reanchor_quote(prompt_nfc, item.source_quote)
+            if anchored:
+                item = item.model_copy(update={"source_quote": anchored})
+                ledger_notes.append(f"reanchored_quote:{item.id}")
         pred_ids = set(_IDENT_SCAN_RE.findall(item.predicate_expr))
         has_cmp = any(op in item.predicate_expr for op in ("<=", ">=", "<", ">", "=="))
+
+        # Rule 2b: a claim conjunct that only restates a declared symbol domain ("T >= 300 and T <= 550" for T in [300, 550]) is
+        # entailed by the model's own box. It carries no threshold of the user's claim and its numbers belong to the domain
+        # sentence, so it is stripped while at least one real conjunct remains (the claim's meaning is unchanged).
+        if item.role == "HYPOTHESIS_CLAIM":
+            stripped = _strip_domain_conjuncts(item.predicate_expr, symbols)
+            if stripped is not None:
+                ledger_notes.append(f"stripped_domain_conjunct:{item.id}")
+                item = item.model_copy(update={"predicate_expr": stripped})
+                pred_ids = set(_IDENT_SCAN_RE.findall(item.predicate_expr))
+                has_cmp = any(op in item.predicate_expr for op in ("<=", ">=", "<", ">", "=="))
 
         # Rule 3: Output symbol comparison cannot be OPERATING_DOMAIN or SIMULATION_CONFIG
         if item.role in ("OPERATING_DOMAIN", "SIMULATION_CONFIG") and has_cmp:
@@ -570,6 +626,90 @@ def normalize_blueprint(
             else:
                 alg_syms.append(s)
         symbols = alg_syms
+
+    # A bare `=` inside a regime guard is the model's slip for `==` (guards are boolean expressions).
+    equations = [
+        e.model_copy(update={"regime_condition": _LONE_EQ_RE.sub("==", e.regime_condition)})
+        if e.regime_condition and _LONE_EQ_RE.search(e.regime_condition) else e
+        for e in equations
+    ]
+
+    # The formal verifier refuses radicals of dimensional quantities (no symbolic unit-root normalization), so a boundary
+    # question whose reported control is `p = sqrt(p_sq)` would end inconclusive after sealing. When the root feeds nothing but
+    # the requested quantity, the radicand is reported instead: the root is a pure display step and the quote still binds the
+    # request. Everything else (roots of dimensionless quantities, roots that other equations use) is left untouched.
+    has_boundary_claim = any(i.role == "HYPOTHESIS_CLAIM" and i.quantifier == "boundary_threshold" for i in new_items)
+    if has_boundary_claim:
+        by_name = {s_.name: s_ for s_ in symbols}
+        requested = {i.predicate_expr.strip() for i in new_items if i.role == "REQUESTED_QUANTITY"}
+        for e in list(equations):
+            m = _PLAIN_SQRT_RE.match(e.rhs or "")
+            target = (e.lhs or "").strip()
+            if not m or target not in requested or target not in by_name or by_name[target].role != "output_metric":
+                continue
+            radicand = m.group("y") or m.group("y2")
+            ry = by_name.get(radicand)
+            if ry is None or ry.unit.strip() in ("", "1", "dimensionless"):
+                continue
+            elsewhere = [o for o in equations if o is not e and re.search(rf"\b{re.escape(target)}\b", f"{o.lhs} {o.rhs} {o.solve_for} {o.regime_condition}")]
+            used = [
+                i for i in new_items
+                if i.role != "REQUESTED_QUANTITY" and re.search(rf"\b{re.escape(target)}\b", i.predicate_expr)
+            ] + [f for f in functionals if re.search(rf"\b{re.escape(target)}\b", f"{f.id} {f.target}")]
+            if elsewhere or used:
+                continue
+            equations = [o for o in equations if o is not e]
+            symbols = [
+                s_.model_copy(update={"role": "output_metric"}) if s_.name == radicand else s_
+                for s_ in symbols if s_.name != target
+            ]
+            new_items = [
+                i.model_copy(update={"predicate_expr": radicand, "unit": ry.unit})
+                if i.role == "REQUESTED_QUANTITY" and i.predicate_expr.strip() == target else i
+                for i in new_items
+            ]
+            assumptions = [a for a in assumptions if a.symbol_or_eq_ref not in (target, e.id)]
+            by_name = {s_.name: s_ for s_ in symbols}
+            ledger_notes.append(f"root_reported_as_radicand:{target}->{radicand}")
+            advisories.append(
+                f"Reporting {radicand!r} ({ry.unit}) instead of {target!r} = sqrt({radicand}): the verifier does not take roots "
+                f"of dimensional quantities; {target} is the square root of the reported value."
+            )
+
+    # A reporting symbol nobody defines, uses or asserts anything about (a derived "T_crit" declared next to a requested
+    # quantity, with no equation) can never be computed. It is dropped with an advisory instead of failing the whole run
+    # with E_UNDERDETERMINED_SYSTEM. A symbol that any equation, functional, pool, family or non-request claim touches is kept.
+    touched: set[str] = set()
+    for e in equations:
+        touched.update(_IDENT_SCAN_RE.findall(f"{e.lhs} {e.rhs} {e.solve_for} {e.regime_condition}"))
+    for fam in blueprint.families:
+        touched.update(_IDENT_SCAN_RE.findall(f"{fam.state_name} {fam.rhs_expr}"))
+    for fn in functionals:
+        touched.update(_IDENT_SCAN_RE.findall(f"{fn.id} {fn.target}"))
+    for pool in blueprint.conservation_pools:
+        touched.update(pool.members)
+        touched.update(_IDENT_SCAN_RE.findall(pool.total_expr))
+    for an in blueprint.analyses:
+        touched.update(_IDENT_SCAN_RE.findall(str(an.model_dump(mode="json"))))
+    for item in new_items:
+        if item.role != "REQUESTED_QUANTITY":
+            touched.update(_IDENT_SCAN_RE.findall(item.predicate_expr))
+    # Only when the question asks for a boundary (a boundary_threshold claim): the compiler's boundary certificate reports
+    # where the claim stops holding, so a separate "boundary value" symbol is redundant. Any other requested quantity that
+    # nothing defines must still fail as E_UNDERDETERMINED_SYSTEM instead of vanishing from the answer.
+    orphans = {
+        s_.name for s_ in symbols
+        if has_boundary_claim and s_.role in ("auxiliary", "output_metric") and not s_.value_expr.strip()
+        and s_.name not in touched
+    } if has_boundary_claim else set()
+    if orphans:
+        symbols = [s_ for s_ in symbols if s_.name not in orphans]
+        new_items = [i for i in new_items if not (i.role == "REQUESTED_QUANTITY"
+                                                  and set(_IDENT_SCAN_RE.findall(i.predicate_expr)) & orphans)]
+        assumptions = [a for a in assumptions if a.symbol_or_eq_ref not in orphans]
+        for name in sorted(orphans):
+            ledger_notes.append(f"dropped_undefined_reporting_symbol:{name}")
+            advisories.append(f"Dropped {name!r}: it has no defining equation and no value, so it cannot be computed or reported.")
 
     updated = blueprint.model_copy(
         update={

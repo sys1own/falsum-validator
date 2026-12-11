@@ -34,6 +34,7 @@ async def finalize_sealed_blueprint(
     source: str,
     parse_blueprint_fn: Optional[Callable[..., Any]] = None,
     extra_result: Optional[dict[str, Any]] = None,
+    diagnostics_sink: Optional[list[dict[str, Any]]] = None,
 ) -> dict[str, Any] | None:
     """Run obligation classification, claim fidelity, preflight, and blueprint parsing.
 
@@ -184,6 +185,19 @@ async def finalize_sealed_blueprint(
             out.update(extra_result)
         return out
 
+    if diagnostics_sink is not None:
+        # The caller raises the typed error; give it the reason instead of an opaque None.
+        if not preflight.ok:
+            notes = [
+                {"code": str(getattr(d, "code", "PREFLIGHT")), "message": " ".join(str(getattr(d, "message", d)).split())[:240]}
+                for d in (preflight.diagnostics or [])
+            ]
+            diagnostics_sink.extend(notes or [{"code": "PREFLIGHT_FAILED", "message": "preflight rejected the compiled blueprint"}])
+        else:
+            diagnostics_sink.append({
+                "code": "BOUNDARY_QUESTION_NOT_BOUNDARY_MODE",
+                "message": "the prompt asks for a boundary, but the sealed model's quantifier mode is "
+                           f"{ihcg_ev.get('quantifier_mode')!r} (claimless={bool(ihcg_ev.get('claimless'))})"})
     return None
 
 

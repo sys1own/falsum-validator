@@ -38,6 +38,40 @@ RULES
    The swept quantity p is the one symbol with role parameter and its domain; the boundary value p is the answer the
    compiler certifies, so it gets no equation and no claim of its own. Quantities to report at the boundary are
    REQUESTED_QUANTITY items.
+12. Equilibrium families and stability boundaries ("find the control value where a stable equilibrium stops
+   existing", fold, saddle-node, thermal runaway, onset). Do not make the compiler solve F(x, p) = 0 for x at every p.
+   Parametrize the family by its state instead: x is the ONE symbol with role parameter (its stated domain, no
+   defining equation); solve the balance F(x, p) = 0 algebraically for the control, for example I_eq_sq = P_out / (R_0
+   * exp(gamma * (T - T_a))), and declare it as an auxiliary or output_metric with its own algebraic equation (take
+   sqrt(...) of it in a second equation when the control itself is wanted, unit unchanged). The control value the
+   question asks for is that derived quantity, reported as a REQUESTED_QUANTITY; it is never an equation target of its
+   own and never a claim symbol (no "I_crit" equation, no second implicit_residual for the boundary). Do not declare the
+   control as a second parameter. Never use implicit_residual for a quantity that has an explicit formula.
+13. Stability conditions are written as explicit algebra, never as d(...)/dT notation (the compiler has no symbolic
+   derivative). Differentiate by hand: for a net-loss balance F(x) = P_out(x) - P_in(x) the margin is the auxiliary
+   S = dP_out_dx - dP_in_dx with each derivative written out (d/dT of c*T^4 is 4*c*T^3; d/dT of exp(g*(T - T_a)) is
+   g*exp(g*(T - T_a))). Where the derivative of the heating term equals g * P_in, and P_in equals P_out on the equilibrium
+   branch, S may be written as S = dP_out_dx - g * P_out. The margin's requirement ("S > 0", source_quote copied from the
+   sentence that states the stability condition) is the HYPOTHESIS_CLAIM with quantifier boundary_threshold.
+   A claim is one comparison of declared symbols; a domain interval such as T in [300, 550] is a symbol domain, never a
+   conjunct of the claim.
+14. "Locate / find / determine the critical, threshold or boundary value ... separating the regime that admits X from
+   the regime that does not" always asserts a requirement, so question_kind is DESIGN (never COMPUTE) and the requirement
+   (for example the stability margin "> 0") is ONE HYPOTHESIS_CLAIM with quantifier boundary_threshold, never exists_domain,
+   even when the sentence says "admits" or "exists". Its source_quote is copied from the prompt's own words for that
+   condition, LaTeX characters included (for example the text "d(P_{\text{out}} - P_{\text{in}})/dT > 0" exactly as typeset);
+   the margin symbol you define for it (S, G, slope) need not appear in the quote.
+
+   Shape of a fold question (names are placeholders; a balance a(x) = p^2 * b(x) with parameter x and control p):
+   symbols x (parameter, domain), p_sq (output_metric, unit = unit of p squared), S (auxiliary), constants;
+   equations p_sq = a(x) / b(x); S = a'(x) / b(x) - a(x) * b'(x) / b(x)^2 written out (the exact
+   derivative of the squared control with respect to x, so S > 0 means the control still rises with x); items: one
+   HYPOTHESIS_CLAIM "S > 0" (boundary_threshold) and one REQUESTED_QUANTITY p_sq (its source_quote is the prompt's own
+   phrase asking for the control, e.g. "p_crit in [lo, hi]", and the description says the control is sqrt(p_sq)). The
+   value of x at the boundary is reported by the compiler's certificate: declare no "x_crit" symbol.
+   Never write sqrt(...) or a fractional power of a quantity that has a unit: the formal verifier refuses radicals of
+   dimensional quantities and the run ends inconclusive. Keep the radicand (p_sq, unit A^2 for a current) as the reported
+   quantity. A bracket "p in [lo, hi]" quoted for a derived control is carried by that quote, not by a symbol domain.
 
 EXAMPLE (shape only; never copy its content)
 {"schema_version":"invar.intent.v1","feasibility_verdict":"OPTIMAL_DIRECT","question_kind":"UNIVERSAL","scientific_domain":"PHYSICS_THERMO","problem_summary":"Decay of one state with a bound on its minimum.","independent_var":"t","horizon_low":"0","horizon_high":"5","symbols":[{"name":"t","role":"independent","unit":"s","value_expr":"0","domain_low":"","domain_high":"","positivity":"unspecified","discrete_values":[],"provenance":"user_explicit","description":"time"},{"name":"q","role":"state","unit":"mM","value_expr":"3.0","domain_low":"","domain_high":"","positivity":"nonnegative","discrete_values":[],"provenance":"user_explicit","description":"concentration"},{"name":"k","role":"constant","unit":"1/s","value_expr":"0.1","domain_low":"","domain_high":"","positivity":"positive","discrete_values":[],"provenance":"user_explicit","description":"rate"}],"equations":[{"id":"eq_q","form":"ode","lhs":"d(q)/dt","rhs":"-k * q","solve_for":"","regime_condition":"","provenance":"user_explicit"}],"families":[],"conservation_pools":[],"functionals":[{"id":"q_min","op":"min","target":"q","window_low":"","window_high":""}],"intent_items":[{"id":"claim_1","role":"HYPOTHESIS_CLAIM","predicate_expr":"q_min >= 1.0","quantifier":"forall_domain","time_scope":"always","unit":"mM","config_key":"none","provenance":"user_explicit","source_quote":"q stays at least 1.0 mM"}],"analyses":[],"assumptions_ledger":[],"clarification_needed":[]}

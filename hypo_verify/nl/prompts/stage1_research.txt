@@ -29,6 +29,14 @@ Natural log is ln(x). Base-10 log is log10(x). Never write a bare log. Write eve
 For piecewise inputs, write one line per regime with its guard, for example: u = 2.4 for 10 <= t and t < 30.
 Cover the whole horizon with no gap and no overlap.
 
+Equilibrium families, folds and stability boundaries: if the question asks where a stable equilibrium stops
+existing as a control p varies (fold, saddle-node, onset, thermal runaway), parametrize the equilibrium branch by its
+state x. Solve the balance F(x, p) = 0 for p (or p^2) algebraically, write the stability margin S(x) = dF/dx as
+explicit algebra with every derivative differentiated by hand (never "d(...)/dT"), and let the boundary be the x where
+"S > 0" stops holding; the control value there is a derived quantity to report (report its square, e.g. in A^2, when it
+would need a square root of a dimensional quantity). Do not define the boundary value by an
+equation of its own, and do not ask the compiler to solve F(x, p) = 0 at every p.
+
 ## 4. Partition of User Statements
 Put every quantitative or behavioural statement from the user in exactly one bucket:
 - HYPOTHESIS_CLAIM: a testable assertion the user made, with its numbers. Quote the user's words

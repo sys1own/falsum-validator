@@ -96,6 +96,8 @@ class FormalizationError(ValueError):
                     "elapsed_s": item.get("elapsed_s"),
                     "diagnostics": item.get("diagnostics") or [],
                     "encoding_diagnostics": item.get("encoding_diagnostics") or [],
+                    "compile_attempts": item.get("compile_attempts") or [],
+                    "halt_reason": item.get("halt_reason") or "",
                 }
                 for item in self.validation_attempts
             ],

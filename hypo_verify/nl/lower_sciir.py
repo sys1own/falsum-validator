@@ -724,9 +724,14 @@ def lower_to_sciir(
             if claim_unit_parse is not None and not expr_free_symbols(cmp_node.rhs):
                 from hypo_verify.ir.expr_ast import Sym as _Sym
 
+                from hypo_verify.ir.expr_ast import Const as _Const
+
+                # A literal zero threshold (`S > 0`, a stability margin or sign test) has no unit of its own:
+                # the claim unit cannot contradict the symbol's dimension there.
+                _zero_threshold = isinstance(cmp_node.rhs, _Const) and cmp_node.rhs.as_fraction() == 0
                 if isinstance(cmp_node.lhs, _Sym) and cmp_node.lhs.name in sym_units:
                     su = sym_units[cmp_node.lhs.name]
-                    if su.dim != claim_unit_parse.dim:
+                    if su.dim != claim_unit_parse.dim and not _zero_threshold:
                         diags.append(
                             DiagnosticItem(
                                 error_code="E_CLAIM_UNIT_MISMATCH",
@@ -737,7 +742,7 @@ def lower_to_sciir(
                             )
                         )
                         continue
-                    if su.scale != claim_unit_parse.scale:
+                    if su.scale != claim_unit_parse.scale and su.dim == claim_unit_parse.dim:
                         # Add derived observable `<name>_claim_unit = factor * <name>`
                         from hypo_verify.ir.unit_algebra import _scale_ratio
 
@@ -828,7 +833,7 @@ def lower_to_sciir(
     elif arch_enum == Archetype.FIXED_POINT:
         config = FixedPointConfig(
             max_newton_iters=int(cfg_vals.get("max_iterations", 64)),
-            tol=cfg_vals.get("abs_tol", 1e-10),
+            residual_tol=float(cfg_vals.get("abs_tol", 1e-10)),
         )
     elif arch_enum == Archetype.PARAM_SWEEP:
         config = ParamSweepConfig(points_per_axis=int(cfg_vals.get("grid_points", 25)))
