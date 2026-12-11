@@ -1,4 +1,4 @@
-# Falsum: Automated Hypothesis Validator and Computational Research Tool
+# Falsum Validator: Literature-Grounded Falsification of Scientific Hypotheses
 
 A physics and technology hypothesis falsifier and verifier. You state a hypothesis in natural language; the
 pipeline decides whether it is a well-posed computational question, retrieves literature, compiles the claim into a
