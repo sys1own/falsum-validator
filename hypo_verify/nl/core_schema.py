@@ -75,7 +75,7 @@ class CoreBound(_Wire):
 class CoreFunctional(_Wire):
     name: str = Field(..., description="New output symbol, e.g. A_max")
     op: CoreFunctionalOp
-    target: str = Field(..., description="State symbol (or expression for global_*/prob_exceed) the functional reduces")
+    target: str = Field(..., description="State symbol (or expression for global_*/prob_exceed) the functional reduces; prob_exceed is P(target > level) over replicates")
     window_low: str = Field(..., description="Time-window start for trajectory functionals, else ''")
     window_high: str = Field(..., description="Time-window end for trajectory functionals, else ''")
     box: list[CoreBound] = Field(..., description="Parameter box for global_max/global_min, else []")

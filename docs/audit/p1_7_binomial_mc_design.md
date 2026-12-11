@@ -30,12 +30,27 @@ four open items below are closed and a matrix fixture reaches a certified verdic
 
 ## 4. Open work, in dependency order
 
-1. **Claim form.** Add a core-schema claim for a two-estimand probability contrast: two indicator observables, a threshold
-   `delta`, and a direction. Without it a prompt such as "does raising the noise raise `P(C2 > C1)` by at least 0.50" has no
-   sealed representation. Lowering must produce the two `step(...)` indicators and keep the quoted claim text for the Claim Lock.
+1. **Claim form (done: parse and validate; assembly fails closed).** `nl/contrast.py` defines the form with no new wire field:
+   a probability estimand is the existing core functional `prob_exceed`, read as `P(target > level)` (`level` an exact rational
+   literal, no window or box); a contrast claim is a linear comparison over one or two estimands with unit coefficients
+   (`P_a - P_b >= d`, `P_a >= P_b + d`, `0.5 <= P_a - P_b`, `P_a > d`, ...), normalised exactly (`Fraction`) to
+   `P_pos [- P_neg] OP delta` with a difference canonicalised to `>=`. Anything else fails closed with a stable code
+   (`E_CONTRAST_FORM`, `E_CONTRAST_MIXED`, `E_CONTRAST_LITERAL`, `E_CONTRAST_TARGET`, `E_CONTRAST_NO_CLAIM`,
+   `E_CONTRAST_THRESHOLD_OUT_OF_RANGE`). The estimand lowers only to a per-replicate indicator `1 - step(level - target)`
+   (exactly 1 iff `target > level`), and `research/mc_contrast.py` accepts it as a structural indicator.
+   **A probability symbol is never lowered as a per-draw quantity:** a claim `P_hi - P_lo >= 0.5` read on one replicate would be
+   judged on a single draw. `assemble_blueprint` therefore raises `E_CONTRAST_EVIDENCE_NOT_WIRED` (after validating the form)
+   until item 2 exists; lifting that raise is the only change item 2 needs in `nl/assemble.py`. Tests: `tests/nl/test_contrast.py`.
 2. **Evidence routing.** `research/stochastic_equilibrium.py::_mc` certifies exactly one uniform-driven aggregate with a Hoeffding
    bound. Route the contrast through `derive_evidence` so `mc_contrast.certify_native_contrast` is an input to the 8-gate engine
    (Claim Lock, purity, active, epistemic, novel, nontrivial). The contrast must never produce a verdict outside the gates.
+   **Design finding for this item:** the repository has two disjoint Monte Carlo machineries. The IHCG `MC_SAMPLE` /
+   `UNIFORM` route (`research/stochastic_equilibrium.py::_mc`, `mc_mean_constraints`, `MC_CLOPPER_PEARSON` in the significance
+   gate) is only ever built by hand in tests (`tests/test_stochastic_equilibrium_default.py`, `tests/test_meaningfulness_controls.py`);
+   the NL path seals a `MONTE_CARLO` SciIR that the native solver (`py_solve_sciir_mc`) and the gates treat per draw. Item 2 must
+   therefore either (a) lower the contrast into the IHCG `MC_SAMPLE` + `bernoulli_indicators` form that the significance gate already
+   understands, or (b) add a native-SciIR evidence derivation that feeds `mc_contrast.certify_native_contrast` to the gates. Choose
+   (b) first: it reuses the exact interval already tested and needs no symbolic population-moment binding.
 3. **Nontriviality over a sampled quantity.** The gate cannot decide a claim over a random quantity and refuses it
    (`NONTRIVIALITY_UNDECIDED`). It needs a statistical form: the claim must be refutable and satisfiable on the certified interval,
    not on a single draw.

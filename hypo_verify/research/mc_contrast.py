@@ -114,7 +114,7 @@ def certify_indicator_contrast(
 
 
 def _is_indicator_expr(node: object) -> bool:
-    """True only for expressions that are 0/1 by construction: ``step(...)`` or ``if(cond, 1, 0)``.
+    """True only for expressions that are 0/1 by construction: ``step(...)``, ``if(cond, 1, 0)`` or ``1 - <indicator>``.
 
     The native summary exposes only a mean, so a success count may be recovered from it only when the observable cannot take any
     other value; a mean of ``k/n`` from, say, a constant 0.5 must never be read as ``k`` successes.
@@ -123,6 +123,10 @@ def _is_indicator_expr(node: object) -> bool:
         return False
     if node.get("kind") == "unary" and node.get("op") == "step":
         return True
+    if node.get("kind") == "binary" and node.get("op") == "sub":  # the complement of an indicator is an indicator
+        left = node.get("lhs")
+        return (isinstance(left, dict) and left.get("kind") == "const" and left.get("value") == 1
+                and _is_indicator_expr(node.get("rhs")))
     if node.get("kind") == "if_then_else":
         def const(branch: object) -> float | None:
             return float(branch["value"]) if isinstance(branch, dict) and branch.get("kind") == "const" and "value" in branch else None

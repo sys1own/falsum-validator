@@ -31,6 +31,7 @@ from hypo_verify.nl.contracts import (
     IntentSymbol,
 )
 from hypo_verify.nl.core_schema import CoreQuantity, IntentCore
+from hypo_verify.nl.contrast import ContrastError, plan_contrast
 from hypo_verify.nl.extrema import GLOBAL_OPS, ExtremumError, bind_global_functional
 
 _ROLE_MAP = {
@@ -286,6 +287,23 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
             add_ledger(eq_id, f"Equation {eq_id} ({e.name}) is a {e.origin.replace('_', ' ')} relation supplied by the model.",
                        f"origin={e.origin}")
     equations.extend(sampler_equations)
+
+    # ---- probability estimands (`prob_exceed`): parsed and validated exactly, then refused until the evidence route exists ----
+    if any(f.op == "prob_exceed" for f in core.functionals):
+        try:
+            plan = plan_contrast(core)
+        except ContrastError as exc:
+            raise AssemblyError(str(exc)) from exc
+        assert plan is not None
+        unknown = sorted({n for e in plan.estimands for n in referenced_names(e.target)} - {q.name for q in core.quantities})
+        if unknown:
+            raise AssemblyError(f"E_CONTRAST_TARGET: probability estimand target references undeclared quantities {unknown}")
+        raise AssemblyError(
+            "E_CONTRAST_EVIDENCE_NOT_WIRED: probability estimand(s) " + ", ".join(e.name for e in plan.estimands)
+            + " and the contrast claim(s) " + ", ".join(c.claim_name for c in plan.contrasts)
+            + " are well-formed, but a probability claim may only be certified by an exact interval over many replicates "
+              "(research/mc_contrast.py) and that route is not yet wired into the 8-gate engine "
+              "(docs/audit/p1_7_binomial_mc_design.md, item 2); it is refused rather than judged on a single draw")
 
     # ---- functionals ----
     functionals: list[IntentFunctional] = []
