@@ -157,6 +157,8 @@ Baseline front-end clean-seal rates from the 2026-12-11 audit, for comparison: A
 | P2-6 | P2 | Monte Carlo estimand observables fail preflight with `MISSING_DOMAIN` in Mode 1; closed-form Gaussian tails with fixed constants end `TAUTOLOGICAL_TARGET` | Pre-existing: the claim has no free control, so the gate treats it as a constant | Decide whether a pure closed-form claim should be a verified computation rather than a falsification target |
 | P2-7 | P2 | Mode 1 SMT feasibility (`MODEL_FEASIBILITY`) is undecided for nonlinear rational models such as the P1 link | Z3 `UNKNOWN` within the 1500 ms cap | Existence claims now go to Mode 2B (own certificate); a certified SMT or interval feasibility witness would let Mode 1 decide them too |
 | P2-8 | P2 | Original audit JSONL is not in the repo, seeds were re-authored | `docs/audit/frontend_audit_2026-12-11.jsonl` was never committed | Restore the raw JSONL and diff the seeds |
+| P1-1c | P1 | Nontriviality of a claim on a nonlinear derived-observable functional (energy ratio of a 2-DOF system) is `NONTRIVIALITY_UNDECIDED` | Z3 QF_NRA cannot decide the inlined quartic quotient over unbounded states in 800 ms | See `nl_architecture_assessment.md` section 3: opaque functional with a certified enclosure |
+| P1-1d | P1 | Functional spec / repair-loop architecture: point vs interval reductions, `E_INVALID_FUNCTIONAL_*` vs `E_UNSUPPORTED_FUNCTIONAL`, schema-grounded repair, no recompile after a rejected patch | **closed** (`nl/functional_spec.py`, `nl/frontend.py`, `nl/repair.py`, `nl/repair2.py`) | Assessment, triggers for the `core` cutover and `eval_at`: `docs/audit/nl_architecture_assessment.md` |
 
 ## 5. Invariants
 

@@ -13,6 +13,7 @@ from hypo_verify.ir.provenance import (
     bind_obligation_provenance,
 )
 from hypo_verify.nl.autodeclare import autodeclare_equation_targets
+from hypo_verify.nl.functional_spec import canonicalize_functional, plan_point_horizon
 from hypo_verify.nl.quote_anchor import reanchor_quote
 from hypo_verify.nl.contracts import (
     IntentAssumption,
@@ -436,7 +437,23 @@ def normalize_blueprint(
             norm_functionals.append(fn.model_copy(update={"window_low": "", "window_high": ""}))
         else:
             norm_functionals.append(fn)
-    functionals = norm_functionals
+    # Orthogonal point/interval semantics: a point query at t0 before the horizon end integrates exactly to t0, and a
+    # window that only restates the horizon end is not an interval.
+    horizon_high_out = blueprint.horizon_high
+    planned = plan_point_horizon(norm_functionals, h_lo_s, h_hi_s)
+    if planned is not None:
+        h_hi_s, pnote = planned[0], planned[1]
+        horizon_high_out = h_hi_s
+        ledger_notes.append(pnote)
+        advisories.append(f"Point query: {pnote.split(':', 1)[1]}")
+    canon_functionals: list[IntentFunctional] = []
+    for fn in norm_functionals:
+        fn2, fnote = canonicalize_functional(fn, (h_lo_s, h_hi_s))
+        if fnote:
+            ledger_notes.append(fnote)
+            advisories.append(f"Functional window normalized: {fnote.split(':', 1)[1]}")
+        canon_functionals.append(fn2)
+    functionals = canon_functionals
 
     # Expand multi-target assumptions_ledger refs ("T_env, k", "eq_a; eq_b", "R_1 and R_2") losslessly
     expanded_assumptions: list[IntentAssumption] = []
@@ -722,6 +739,7 @@ def normalize_blueprint(
     updated = blueprint.model_copy(
         update={
             "independent_var": indep_var_out,
+            "horizon_high": horizon_high_out,
             "symbols": symbols,
             "equations": equations,
             "functionals": functionals,

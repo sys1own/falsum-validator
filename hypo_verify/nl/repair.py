@@ -16,6 +16,7 @@ from hypo_verify.nl.contracts import (
     IntentBlueprint,
 )
 from hypo_verify.nl.fidelity import compute_claim_lock
+from hypo_verify.nl.functional_spec import CAPABILITY_CODES, REPAIRABLE_FIELDS
 
 MAX_REPAIRS = 2
 _MAX_CONTEXT_CHARS = 1600  # ~400 tokens
@@ -83,6 +84,7 @@ def build_diagnostic_slice(
     ctx_syms: set[str] = set()
     ctx_eqs: set[str] = set()
     ctx_claims: set[str] = set()
+    ctx_fns: set[str] = set()
     allowed: set[str] = set()
 
     for d in diagnostics:
@@ -143,10 +145,15 @@ def build_diagnostic_slice(
                     allowed.add(f"intent_items:{oid}.source_quote")
             elif oid != "root":
                 allowed.add(f"intent_items:{oid}")
+        elif col == "functionals":
+            ctx_fns.add(oid)
+            if d.error_code in CAPABILITY_CODES:
+                continue  # a capability boundary: no field edit repairs it, so no patch is invited (fail fast)
+            allowed.add(f"functionals:{oid}")
+            allowed.update(f"functionals:{oid}.{fname}" for fname in REPAIRABLE_FIELDS)
         elif col in (
             "assumptions_ledger",
             "conservation_pools",
-            "functionals",
             "families",
             "analyses",
         ):
@@ -165,6 +172,8 @@ def build_diagnostic_slice(
         "symbols": [sym_by_name[n].model_dump(mode="json") for n in sorted(ctx_syms) if n in sym_by_name],
         "equations": [eq_by_id[i].model_dump(mode="json") for i in sorted(ctx_eqs) if i in eq_by_id],
         "intent_items": [claim_by_id[i].model_dump(mode="json") for i in sorted(ctx_claims) if i in claim_by_id],
+        "functionals": [f.model_dump(mode="json") for f in blueprint.functionals if f.id in ctx_fns],
+        "horizon": [blueprint.horizon_low, blueprint.horizon_high],
     }
     ctx_json = json.dumps(context_obj, separators=(",", ":"), ensure_ascii=True)
     if len(ctx_json) > _MAX_CONTEXT_CHARS:
@@ -316,7 +325,11 @@ def apply_blueprint_patch(
             item = matched[0]
             if fld:
                 if fld not in item:
-                    return PatchApplyResult(ok=False, blueprint=blueprint, error=f"Unknown field {fld!r} on {col}:{tid}")
+                    return PatchApplyResult(
+                        ok=False,
+                        blueprint=blueprint,
+                        error=f"Unknown field {fld!r} on {col}:{tid}; the wire fields are {sorted(item)}",
+                    )
                 before_val = item[fld]
                 if isinstance(before_val, str) and isinstance(parsed_val, (int, float)) and not isinstance(parsed_val, bool):
                     parsed_val = str(parsed_val)

@@ -139,6 +139,13 @@ def test_every_error_code_reachable_through_compile_blueprint() -> None:
     uf_bp = copy.deepcopy(TRACE2)
     uf_bp["functionals"].append(dict(id="A_per", op="period", target="A", window_low="", window_high=""))
     trigger(uf_bp, prompt=TRACE2_PROMPT)
+    # E_INVALID_FUNCTIONAL_WINDOW (malformed, repairable) and E_INVALID_FUNCTIONAL_SPEC (window without a time symbol)
+    iw_bp = copy.deepcopy(TRACE2)
+    iw_bp["functionals"].append(dict(id="A_bad", op="max", target="A", window_low="9", window_high="4"))
+    trigger(iw_bp, prompt=TRACE2_PROMPT)
+    trigger(doc("COMPUTE", "PHYSICS_THERMO", "s", [sym("x", "parameter", "1", "1"), sym("y", "output_metric", "1", prov="derived")],
+                [eq("e1", "algebraic_explicit", "y", "x")],
+                functionals=[dict(id="y_max", op="max", target="y", window_low="1", window_high="4")]))
     # E_STATE_FAMILY_BUDGET
     fb_bp = doc("COMPUTE", "PHYSICS_THERMO", "s", [sym("t", "independent", "s", "0"), sym("L", "constant", "m", "1"), sym("u", "state", "1", "0")], [], indep="t", lo="0", hi="1")
     fb_bp["families"] = [dict(id="f1", state_name="u", rhs_expr="lap(u)", axes=[dict(length_symbol="L", coordinate_symbol="x", grid_points=40, bc_low_kind="dirichlet", bc_low_value="0", bc_high_kind="dirichlet", bc_high_value="0")])]

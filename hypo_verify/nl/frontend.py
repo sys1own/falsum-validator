@@ -142,7 +142,7 @@ class FrontendResult:
         }
 
 
-_MESSAGE_LIMIT = 240
+_MESSAGE_LIMIT = 600
 
 
 def _brief_diagnostic(d: DiagnosticItem) -> dict[str, Any]:
@@ -329,13 +329,46 @@ async def run_frontend(
     last_patch_error = ""
     attempt_log: list[dict[str, Any]] = []
 
-    while True:
-        cres = compile_blueprint(
-            bp,
+    # A rejected patch leaves the blueprint unchanged, so recompiling it would reproduce the same diagnostics: the failed
+    # attempt's compile result, diagnostic slice and log entry are carried over and only the repair call is retried.
+    carried: tuple[Any, Any, dict[str, Any]] | None = None
+
+    def _unresolved(cres_: Any, active_bp_: IntentBlueprint, halt_reason_: str) -> FrontendResult:
+        reason_ = _classify_unresolved_reason(cres_.diagnostics)
+        _emit(progress_cb, "nl_unresolved", {
+            "reason": reason_.value, "repairs": compile_repair_count, "halt_reason": halt_reason_,
+            "summary": _summarize_attempt_log(attempt_log, halt_reason=halt_reason_)})
+        return FrontendResult(
+            ok=False,
             mode=mode,
-            user_prompt=prompt_nfc,
-            locked_symbols=locked_symbols,
+            compile_result=cres_,
+            compile_repair_count=compile_repair_count,
+            reason_code=reason_,
+            diagnostics=cres_.diagnostics,
+            advisories=cres_.advisories,
+            claim_drift_log=tuple(drift_log),
+            stage1_markdown=derivation,
+            tier_used=tier_used,
+            recovery_steps=tuple(recovery_steps),
+            attempt_log=tuple(attempt_log),
+            halt_reason=halt_reason_,
         )
+
+    while True:
+        was_carried = carried is not None
+        if carried is not None:
+            cres, slc, entry = carried
+            carried = None
+            active_bp = cres.blueprint or bp
+            stop = False
+            _stop_reason = ""
+        else:
+            cres = compile_blueprint(
+                bp,
+                mode=mode,
+                user_prompt=prompt_nfc,
+                locked_symbols=locked_symbols,
+            )
         if cres.ok:
             if cres.early_verdict is not None:
                 return FrontendResult(
@@ -367,32 +400,30 @@ async def run_frontend(
                 attempt_log=tuple(attempt_log),
             )
 
-        active_bp = cres.blueprint or bp
-        slc = build_diagnostic_slice(
-            active_bp,
-            cres.diagnostics,
-            attempt_number=compile_repair_count + 1,
-            locked_equation_ids=locked_equation_ids,
-        )
-        entry: dict[str, Any] = {
-            "attempt": compile_repair_count + 1,
-            "pass": cres.failed_pass or "compile",
-            "fingerprint": slc.diagnostic_fingerprint,
-            "allowed_targets": list(slc.allowed_patch_targets),
-            "diagnostics": [_brief_diagnostic(d) for d in cres.diagnostics],
-            "outcome": "",
-        }
-        attempt_log.append(entry)
-        _emit(
-            progress_cb,
-            "nl_diagnostics",
-            {"codes": [d.error_code for d in cres.diagnostics], "attempt": compile_repair_count,
-             "attempt_number": entry["attempt"], "pass": entry["pass"], "diagnostics": entry["diagnostics"],
-             "allowed_targets": entry["allowed_targets"]},
-        )
-        if last_patch_error and compile_repair_count < MAX_REPAIRS:
-            stop, _stop_reason = False, ""
-        else:
+        if not was_carried:
+            active_bp = cres.blueprint or bp
+            slc = build_diagnostic_slice(
+                active_bp,
+                cres.diagnostics,
+                attempt_number=compile_repair_count + 1,
+                locked_equation_ids=locked_equation_ids,
+            )
+            entry = {
+                "attempt": compile_repair_count + 1,
+                "pass": cres.failed_pass or "compile",
+                "fingerprint": slc.diagnostic_fingerprint,
+                "allowed_targets": list(slc.allowed_patch_targets),
+                "diagnostics": [_brief_diagnostic(d) for d in cres.diagnostics],
+                "outcome": "",
+            }
+            attempt_log.append(entry)
+            _emit(
+                progress_cb,
+                "nl_diagnostics",
+                {"codes": [d.error_code for d in cres.diagnostics], "attempt": compile_repair_count,
+                 "attempt_number": entry["attempt"], "pass": entry["pass"], "diagnostics": entry["diagnostics"],
+                 "allowed_targets": entry["allowed_targets"]},
+            )
             stop, _stop_reason = breaker.should_stop(slc.diagnostic_fingerprint)
         if stop or not slc.allowed_patch_targets:
             halt_reason = (
@@ -417,25 +448,7 @@ async def run_frontend(
                     attempt_log=tuple(attempt_log),
                     halt_reason=halt_reason,
                 )
-            reason = _classify_unresolved_reason(cres.diagnostics)
-            _emit(progress_cb, "nl_unresolved", {
-                "reason": reason.value, "repairs": compile_repair_count, "halt_reason": halt_reason,
-                "summary": _summarize_attempt_log(attempt_log, halt_reason=halt_reason)})
-            return FrontendResult(
-                ok=False,
-                mode=mode,
-                compile_result=cres,
-                compile_repair_count=compile_repair_count,
-                reason_code=reason,
-                diagnostics=cres.diagnostics,
-                advisories=cres.advisories,
-                claim_drift_log=tuple(drift_log),
-                stage1_markdown=derivation,
-                tier_used=tier_used,
-                recovery_steps=tuple(recovery_steps),
-                attempt_log=tuple(attempt_log),
-                halt_reason=halt_reason,
-            )
+            return _unresolved(cres, active_bp, halt_reason)
 
         breaker.record_attempt()
         compile_repair_count += 1
@@ -467,6 +480,9 @@ async def run_frontend(
             last_patch_error = rep_res.error or "No valid JSON patch returned"
             entry["outcome"] = f"repair produced no usable patch: {' '.join(last_patch_error.split())[:120]}"
             _emit(progress_cb, "nl_repair_rejected", {"attempt": compile_repair_count, "error": last_patch_error})
+            if compile_repair_count >= MAX_REPAIRS:
+                return _unresolved(cres, active_bp, f"REPAIR_PATCH_REJECTED: {' '.join(last_patch_error.split())[:300]}")
+            carried = (cres, slc, entry)
             continue
 
         try:
@@ -475,6 +491,9 @@ async def run_frontend(
             last_patch_error = f"BlueprintPatch schema error: {exc}"
             entry["outcome"] = "repair patch failed schema validation"
             _emit(progress_cb, "nl_repair_rejected", {"attempt": compile_repair_count, "error": last_patch_error})
+            if compile_repair_count >= MAX_REPAIRS:
+                return _unresolved(cres, active_bp, f"REPAIR_PATCH_REJECTED: {' '.join(last_patch_error.split())[:300]}")
+            carried = (cres, slc, entry)
             continue
 
         if not patch.operations and patch.residual_clarification:
@@ -517,5 +536,8 @@ async def run_frontend(
             entry["outcome"] = "repair patch applied"
         else:
             last_patch_error = applied.error
-            entry["outcome"] = f"repair patch rejected: {' '.join(str(applied.error).split())[:160]}"
+            entry["outcome"] = f"repair patch rejected: {' '.join(str(applied.error).split())[:300]}"
             _emit(progress_cb, "nl_repair_rejected", {"attempt": compile_repair_count, "error": applied.error})
+            if compile_repair_count >= MAX_REPAIRS:
+                return _unresolved(cres, active_bp, f"REPAIR_PATCH_REJECTED: {' '.join(str(applied.error).split())[:300]}")
+            carried = (cres, slc, entry)

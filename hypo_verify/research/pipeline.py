@@ -75,6 +75,18 @@ LLMFn = Callable[[str], Awaitable[Optional[str]]]
 
 # --------------------------------------------------------------------------- helpers shared with
 # the archetype adapters (default_verification.py, stochastic_equilibrium.py, epistemic.py)
+def _clip_error(exc: BaseException, limit: int = 2000) -> str:
+    """The terminal error text, cut (if ever) at a word boundary with an ellipsis, never mid-word.
+
+    The limit is generous because the NL compiler's terminal message carries every attempt's error code, offending id and
+    first diagnostic; clipping it at a few hundred characters hid the concrete failure.
+    """
+    text = " ".join(str(exc).split())
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0] + " …"
+
+
 def v9_transpiler_violations(code: str) -> List[str]:
     """AST allow-list check applied to every sealed kernel before it can run."""
     return validate_kernel_ast_allowlist(code, require_simulation_step=True)
@@ -1287,7 +1299,7 @@ class HypothesisPipeline:
             return state
         trace = traceback.format_exc()
         logger.error("Research pipeline error in stage %s: %s", state.stage, trace)
-        await self.emit_activity("ERROR", "exception_caught", f"Execution halted: {str(exc)[:300]}", level="error",
+        await self.emit_activity("ERROR", "exception_caught", f"Execution halted: {_clip_error(exc)}", level="error",
                                  telemetry={"traceback": trace[-600:]})
         lifted_state, reason = classify_exception_to_reason(exc)
         state.status = "FAILED"
@@ -1295,7 +1307,7 @@ class HypothesisPipeline:
         state.epistemic_verdict = "INCONCLUSIVE_UNVERIFIED"
         state._report_emitted = False
         state.meaningfulness_certificate = incomplete_certificate(
-            bp.blueprint_id, bp.falsifiable_hypothesis, f"{reason.value}: {type(exc).__name__}: {str(exc)[:300]}")
+            bp.blueprint_id, bp.falsifiable_hypothesis, f"{reason.value}: {type(exc).__name__}: {_clip_error(exc)}")
         try:
             await self._emit_report(state, terminal_event="research_failed", extra={
                 "blueprint_id": bp.blueprint_id, "error": str(exc), "traceback": trace, "partial_results_available": False})

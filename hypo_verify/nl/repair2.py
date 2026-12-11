@@ -26,12 +26,14 @@ from hypo_verify.nl import CompileResult, compile_blueprint
 from hypo_verify.nl.contracts import (
     DiagnosticItem,
     IntentBlueprint,
+    IntentFunctional,
     _check_symbol_name,
     _Wire,
     blueprint_from_wire,
     to_portable_wire_schema,
 )
 from hypo_verify.nl.fidelity import compute_claim_lock
+from hypo_verify.nl.functional_spec import POINT_OPS, check_functional, parse_horizon
 from hypo_verify.nl.literal_locus import candidate_bindings
 from hypo_verify.nl.repair import compute_diagnostic_fingerprint
 
@@ -45,6 +47,7 @@ _CLASS_WEIGHT: dict[str, int] = {
                       "E_UNDERDETERMINED_SYSTEM", "E_OVERDETERMINED_SYSTEM", "E_ALGEBRAIC_LOOP", "E_CONSERVATION_MISMATCH",
                       "E_REGIME_GAP", "E_REGIME_OVERLAP")},
     **{c: 2 for c in ("E_PARSE_SYNTAX", "E_UNSUPPORTED_SYNTAX", "E_UNSUPPORTED_FUNCTIONAL", "E_UNSUPPORTED_ARCHETYPE",
+                      "E_INVALID_FUNCTIONAL_WINDOW", "E_INVALID_FUNCTIONAL_SPEC",
                       "E_SCHEMA", "E_STATE_FAMILY_BUDGET", "E_RESERVED_IDENTIFIER", "E_AMBIGUOUS_LOG_BASE")},
     **{c: 1 for c in ("E_DANGLING_REFERENCE", "E_CONTRACT_VIOLATION", "E_UNDEFINED_SYMBOL", "E_DOMAIN_UNBOUND",
                       "E_ALIAS_COLLISION")},
@@ -113,7 +116,7 @@ class AssignCoefficientUnit(_Edit):
 class BindFunctional(_Edit):
     operation: Literal["BindFunctional"] = "BindFunctional"
     functional_id: str
-    op: Literal["max", "min", "final", "peak_abs", "period"] = "max"
+    op: Literal["max", "min", "final", "peak_abs", "period"] | None = None  # None: keep the functional's op (new: "max")
     target: str = ""
     window_low: str = ""
     window_high: str = ""
@@ -147,10 +150,10 @@ class EditWire(_Wire):
     new_lhs: str = Field(..., description="RewriteEquation: replacement left-hand side, '' to keep")
     new_rhs: str = Field(..., description="RewriteEquation: replacement right-hand side, '' to keep")
     new_guard: str = Field(..., description="RewriteEquation: replacement regime guard, '' to keep")
-    functional_op: str = Field(..., description="BindFunctional: max, min, final, peak_abs or period, else ''")
-    functional_target: str = Field(..., description="BindFunctional: the state symbol it reduces, else ''")
-    window_low: str = Field(..., description="BindFunctional: window start, else ''")
-    window_high: str = Field(..., description="BindFunctional: window end, else ''")
+    functional_op: str = Field(..., description="BindFunctional: max, min, final, peak_abs or period; '' keeps the current op")
+    functional_target: str = Field(..., description="BindFunctional: the symbol it reduces, else ''")
+    window_low: str = Field(..., description="BindFunctional: window_low ('' keeps it, 'none' clears the window)")
+    window_high: str = Field(..., description="BindFunctional: window_high ('' keeps it, 'none' clears the window)")
     form: str = Field(..., description="SelectArchetype: equation form to set, else ''")
     rationale: str
 
@@ -169,6 +172,18 @@ class EditRejected(ValueError):
     """An edit failed target / soundness validation (nothing was applied)."""
 
 
+_WINDOW_CLEAR = "none"
+
+
+def _functional_is_malformed(bp: IntentBlueprint, cur: dict[str, Any]) -> bool:
+    """True when the functional, as it stands, fails the spec check (its window / op may then be repaired)."""
+    try:
+        fn = IntentFunctional.model_validate(cur)
+    except ValidationError:
+        return True
+    return check_functional(fn, parse_horizon(bp.horizon_low, bp.horizon_high), bp.independent_var) is not None
+
+
 def to_typed_edit(w: EditWire) -> TypedEdit:
     try:
         op = w.operation
@@ -184,7 +199,7 @@ def to_typed_edit(w: EditWire) -> TypedEdit:
         if op == "AssignCoefficientUnit":
             return AssignCoefficientUnit(symbol=w.target_id, unit=w.unit, rationale=r)
         if op == "BindFunctional":
-            return BindFunctional(functional_id=w.target_id, op=w.functional_op or "max",  # type: ignore[arg-type]
+            return BindFunctional(functional_id=w.target_id, op=w.functional_op or None,  # type: ignore[arg-type]
                                   target=w.functional_target, window_low=w.window_low, window_high=w.window_high, rationale=r)
         return SelectArchetype(equation_id=w.target_id, form=w.form, rationale=r)  # type: ignore[arg-type]
     except ValidationError as exc:
@@ -286,11 +301,27 @@ def apply_edits(bp: IntentBlueprint, edits: list[TypedEdit], *, locked_equation_
             if e.functional_id in fns:
                 cur = fns[e.functional_id]
                 changed = False
-                for key, val in (("window_low", e.window_low), ("window_high", e.window_high)):
-                    if val.strip() and not cur[key].strip():
-                        cur[key], changed = val.strip(), True
-                    elif val.strip() and cur[key].strip() != val.strip():
-                        raise EditRejected(f"BindFunctional: {e.functional_id}.{key} is already {cur[key]!r}")
+                # A window that the compiler already rejected as malformed may be replaced or cleared; a well-formed
+                # window is a stated bound and is never changed.
+                malformed = _functional_is_malformed(bp, cur)
+                if e.op is not None and e.op != cur["op"]:
+                    if not malformed:
+                        raise EditRejected(f"BindFunctional: {e.functional_id}.op is already {cur['op']!r} and its spec is valid")
+                    cur["op"], changed = e.op, True
+                wipe = _WINDOW_CLEAR in (e.window_low.strip().lower(), e.window_high.strip().lower())
+                if wipe or (e.op in POINT_OPS and not e.window_low.strip() and not e.window_high.strip() and malformed):
+                    if (cur["window_low"] or cur["window_high"]) and not malformed:
+                        raise EditRejected(f"BindFunctional: {e.functional_id}'s window is valid; it is not cleared")
+                    if cur["window_low"] or cur["window_high"]:
+                        cur["window_low"], cur["window_high"], changed = "", "", True
+                else:
+                    for key, val in (("window_low", e.window_low), ("window_high", e.window_high)):
+                        if val.strip() and not cur[key].strip():
+                            cur[key], changed = val.strip(), True
+                        elif val.strip() and cur[key].strip() != val.strip():
+                            if not malformed:
+                                raise EditRejected(f"BindFunctional: {e.functional_id}.{key} is already {cur[key]!r}")
+                            cur[key], changed = val.strip(), True
                 if e.target.strip() and e.target.strip() != cur["target"]:
                     if e.target.strip() not in sym:
                         raise EditRejected(f"BindFunctional: unknown target {e.target!r}")
@@ -300,7 +331,7 @@ def apply_edits(bp: IntentBlueprint, edits: list[TypedEdit], *, locked_equation_
             else:
                 if e.target.strip() not in sym or e.functional_id in sym:
                     raise EditRejected(f"BindFunctional: cannot create {e.functional_id!r} over {e.target!r}")
-                new_f = dict(id=e.functional_id, op=e.op, target=e.target.strip(), window_low=e.window_low.strip(),
+                new_f = dict(id=e.functional_id, op=e.op or "max", target=e.target.strip(), window_low=e.window_low.strip(),
                              window_high=e.window_high.strip())
                 data["functionals"].append(new_f)
                 fns[e.functional_id] = new_f
@@ -381,7 +412,7 @@ def tier0_edits(bp: IntentBlueprint, diagnostics: tuple[DiagnosticItem, ...], pr
                     edits.append(BindFunctional(functional_id=oid, window_low=vals.get("window_low", ""),
                                                 window_high=vals.get("window_high", ""),
                                                 rationale="tier0: time window stated in the prompt"))
-                    notes.append(f"literal:{lit}->functionals:{oid}.window")
+                    notes.append(f"literal:{lit}->functionals:{oid}.window_low/window_high")
         elif d.error_code == "E_DOMAIN_UNBOUND" and d.offending_collection == "symbols":
             for m in _BRACKET_RE.finditer(prompt):  # only a bound the PROMPT states fills the missing side
                 if m.group("sym") == d.offending_id:

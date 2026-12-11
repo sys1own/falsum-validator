@@ -53,6 +53,7 @@ from hypo_verify.nl.expressions import (
     parse_predicate,
     render_for_sciir,
 )
+from hypo_verify.nl.functional_spec import POINT_OPS, check_functional
 from hypo_verify.nl.structure import EquationGroup, StructuralAnalysis
 
 DOMAIN_BLUEPRINT = 0x06
@@ -75,22 +76,14 @@ _REDUCTION_MAP = {
 }
 
 
-def _functional_window(fn: Any, horizon: tuple[float, float]) -> tuple[tuple[float, float] | None, str]:
-    """Parse a functional's closed time window; ``("", "")`` means the whole horizon. Returns ``(window, problem)``."""
-    lo_text, hi_text = fn.window_low.strip(), fn.window_high.strip()
-    if not lo_text and not hi_text:
-        return None, ""
-    if not lo_text or not hi_text:
-        return None, "a window needs both ends"
-    try:
-        lo, hi = float(Fraction(lo_text)), float(Fraction(hi_text))
-    except (ValueError, ZeroDivisionError):
-        return None, "window ends must be exact numerals"
-    if not (math.isfinite(lo) and math.isfinite(hi) and lo < hi):
-        return None, "window must satisfy lo < hi"
-    if lo < horizon[0] or hi > horizon[1]:
-        return None, f"window [{lo}, {hi}] lies outside the horizon [{horizon[0]}, {horizon[1]}]"
-    return (lo, hi), ""
+def _lowered_window(fn: Any) -> tuple[float, float] | None:
+    """The interval a *validated* functional reduces over (``None``: the whole horizon).
+
+    A point reduction (``final``) has no interval: a redundant window it carries (validated to end at the horizon end) is ignored.
+    """
+    if fn.op in POINT_OPS or not (fn.window_low.strip() and fn.window_high.strip()):
+        return None
+    return float(Fraction(fn.window_low.strip())), float(Fraction(fn.window_high.strip()))
 
 
 @dataclass(frozen=True)
@@ -272,21 +265,15 @@ def lower_to_sciir(
     except (ValueError, ZeroDivisionError):
         _hlo, _hhi = 0.0, 10.0
     for fn in blueprint.functionals:
-        _window, _problem = _functional_window(fn, (_hlo, _hhi))
-        if fn.op == "period":
-            _problem = _problem or "the period functional is not supported"
-        elif _window is not None and fn.op == "final":
-            _problem = _problem or "a windowed final value is not supported"
-        elif _window is not None and not str(getattr(blueprint, "independent_var", "") or "").strip():
-            _problem = _problem or "a windowed functional needs a declared independent variable"
-        if _problem:
+        _problem = check_functional(fn, (_hlo, _hhi), str(getattr(blueprint, "independent_var", "") or ""))
+        if _problem is not None:
             diags.append(
                 DiagnosticItem(
-                    error_code="E_UNSUPPORTED_FUNCTIONAL",
+                    error_code=_problem.code,  # type: ignore[arg-type]
                     offending_collection="functionals",
                     offending_id=fn.id,
-                    math_explanation=f"Functional {fn.id!r} (op={fn.op}, window=[{fn.window_low},{fn.window_high}]) is not supported: {_problem}.",
-                    valid_options=["min", "max", "peak_abs", "final"],
+                    math_explanation=_problem.message,
+                    valid_options=list(_problem.options),
                 )
             )
 
@@ -640,7 +627,7 @@ def lower_to_sciir(
 
     # Add functional observables
     for fn in blueprint.functionals:
-        _window, _ = _functional_window(fn, (-math.inf, math.inf))
+        _window = _lowered_window(fn)
         obs_drafts.append(
             RawEquationDraft(
                 target=fn.id,
