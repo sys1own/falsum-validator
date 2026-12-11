@@ -299,3 +299,51 @@ def test_real_boundary_certificate_renders_bracket_without_a_slot_index():
     assert "Critical boundary located" in text and "state[" not in text
     lo, hi = sorted((next(iter(boundary.valid_witness_theta.values())), next(iter(boundary.falsified_witness_theta.values()))))
     assert 0.499 <= lo <= hi <= 0.501 and "Separation margin" in text and "Valid-side witness" in text
+
+
+def test_transcendental_claim_with_pinned_constants_is_nontrivial_not_undecided():
+    """Live finding (thermal runaway): `exp(gamma*(T-T_a))` over pinned constants made nontriviality UNKNOWN because only an UNSAT
+    answer of the pinned-constant query was adopted; a violating witness under the pinned constants is just as decisive."""
+    from hypo_verify.research.claim_ledger import extract_claim_ledger, verify_claim_fidelity
+
+    prompt = "Claim: P_net >= 0 for some T in [300, 550] K."
+    ledger = extract_claim_ledger(prompt)
+    equations = {"P_net": {"kind": "ALGEBRAIC", "expression": "(T - T_a)/R_th - I**2*R0*exp(gamma*(T - T_a))"}}
+    obligations = [{"id": "o1", "expression": "P_net >= 0.0", "obligation_class": "HYPOTHESIS_TARGET"}]
+    domain = {"T": [300.0, 550.0], "I": [8.0, 22.0]}
+    pinned = {"T_a": 300.0, "R_th": 6.0, "R0": 0.05, "gamma": 0.012}
+    codes = [v.code for v in verify_claim_fidelity(ledger, obligations, [], domain, equations=equations, locked_constants=pinned)]
+    assert "NONTRIVIALITY_UNDECIDED" not in codes and "TAUTOLOGICAL_TARGET" not in codes, codes
+    # a claim the pinned constants make a tautology is still rejected
+    always = [{"id": "o2", "expression": "T >= 0.0", "obligation_class": "HYPOTHESIS_TARGET"}]
+    assert any(v.code == "TAUTOLOGICAL_TARGET" for v in verify_claim_fidelity(ledger, always, [], domain, equations={}, locked_constants=pinned))
+
+
+@pytest.mark.asyncio
+async def test_transcendental_boundary_claim_passes_planning_under_pinned_constants(tmp_path):
+    """The first-pass classifier boxes pinned constants at +-1e6, so `exp(gamma*(T-T_a))` was UNDECIDED and aborted planning even
+    though the pinned-constant fidelity check had already proved the claim nontrivial. The planner must now reach execution."""
+    import json
+
+    from hypo_verify.llm.structured import StructuredResult
+    from tests.fixtures.nl.golden_blueprints import asm, claim, doc, eq, sym
+
+    prompt = ("A die at T = 400 K with current I in [8, 22] A has margin Phi = (T - 300)/6 - I^2*R0*exp(gamma*(T - 300)), "
+              "R0 = 0.05 ohm, gamma = 0.012 1/K. Locate the critical current where Phi >= 0 stops holding.")
+    blueprint = doc(
+        "EXISTENTIAL", "PHYSICS_THERMO", "critical current boundary",
+        [sym("I", "parameter", "A", "", "8.0", "22.0"), sym("T", "constant", "K", "400"), sym("T_a", "constant", "K", "300"),
+         sym("R0", "constant", "ohm", "0.05"), sym("gamma", "constant", "1/K", "0.012"), sym("R_th", "constant", "K/W", "6.0"),
+         sym("Phi", "output_metric", "W", prov="derived")],
+        [eq("eq_phi", "algebraic_explicit", "Phi", "(T - T_a)/R_th - I^2*R0*exp(gamma*(T - T_a))", "derived")],
+        items=[claim("claim_1", "HYPOTHESIS_CLAIM", "Phi >= 0", "Phi >= 0 stops holding", "boundary_threshold")],
+        ledger=[asm(f"asm_{n}", n, "derived quantity", "defined by equations") for n in ("Phi", "eq_phi")])
+
+    async def caller(stage, messages, schema):
+        if stage == "nl_stage1":
+            return StructuredResult(ok=True, raw_text="## 1. Problem Summary\nstub", tier_used="stub")
+        return StructuredResult(ok=True, raw_text=json.dumps(blueprint), parsed=blueprint, tier_used="stub")
+
+    result = await HypothesisPipeline(tmp_path, workspace_root=tmp_path, nl_caller=caller).plan_and_run(prompt)
+    codes = json.dumps(getattr(getattr(result, "meaningfulness_certificate", None), "diagnostics", {}) or {}, default=str)
+    assert type(result).__name__ != "ResearchPlanningFailure" and "NONTRIVIALITY_UNDECIDED" not in codes, codes[:600]

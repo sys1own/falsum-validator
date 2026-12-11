@@ -104,6 +104,16 @@ async def finalize_sealed_blueprint(
             if symbol.role == SlotRole.CONSTANT and symbol.name in (ihcg_ev.get("control_values") or {})
         },
     )
+    if _classify_undecided is not None and not ihcg_ev.get("claimless"):
+        # The first-pass classifier cannot bound pinned constants (it boxes them at +-1e6), so a transcendental claim is
+        # UNDECIDED there. `verify_claim_fidelity` re-decides every hypothesis obligation under the pinned constants; an
+        # obligation it accepted (no TAUTOLOGICAL/UNDECIDED finding of its own) is nontrivial, so it supersedes the weaker answer.
+        flagged = {str((getattr(d, "detail", None) or {}).get("obligation_id"))
+                   for d in fidelity_diags if getattr(d, "code", "") in ("TAUTOLOGICAL_TARGET", "NONTRIVIALITY_UNDECIDED")}
+        decided = {str(ob.get("id")) for ob in (ihcg_ev.get("obligations") or [])
+                   if str(ob.get("obligation_class") or "HYPOTHESIS_TARGET") == "HYPOTHESIS_TARGET"} - flagged
+        if not {k for k, v in _classify_undecided.items() if v == "UNDECIDED" and str(k) not in decided}:
+            _classify_undecided = None
     if any(getattr(d, "code", "") == "TAUTOLOGICAL_TARGET" for d in fidelity_diags):
         raise FormalizationError([{
             "attempt": 1,

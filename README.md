@@ -184,7 +184,7 @@ Measured on Windows 11, Python 3.12, Rust 1.99, with no provider key configured.
 | Check | Result |
 |---|---|
 | `cargo test` (release) | 47 passed, 0 failed |
-| `pytest -m "not live"`, `PYTHONUTF8` unset | 633 passed, 1 skipped (live-network case), 5 deselected (live) in 7 min 4 s |
+| `pytest -m "not live"`, `PYTHONUTF8` unset | 635 passed, 1 skipped (live-network case), 5 deselected (live) in 6 min 33 s |
 | `tests/test_import_dag.py` | 14 passed |
 | Z3 decidability ladder, 60 problems, 4 archetypes | 0 wrong answers; 5 problems left `UNKNOWN` rather than guessed |
 | Live provider tests | skipped (5 tests, no API key set); no live results are claimed |

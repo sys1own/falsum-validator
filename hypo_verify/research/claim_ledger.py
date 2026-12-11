@@ -467,7 +467,9 @@ def verify_claim_fidelity(
                     fixed_audit: dict[str, Any] = {}
                     detail["locked_constant_query_audit"] = fixed_audit
                     fixed_neg = solve_claim_query(query, {**box, **fixed}, timeout_ms=800, audit=fixed_audit)
-                    if fixed_neg.status == "UNSAT":
+                    # The user's pinned constants are the model: a decided answer under them (a violating witness, or proof
+                    # that none exists) settles nontriviality. Only UNKNOWN stays undecided.
+                    if fixed_neg.status in ("UNSAT", "SAT"):
                         q_neg = fixed_neg
             if q_neg.status == "UNSAT":
                 violations.append(ClaimFidelityViolation(
