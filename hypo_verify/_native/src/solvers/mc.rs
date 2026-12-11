@@ -483,6 +483,52 @@ mod tests {
     }
 
     #[test]
+    fn binomial_draw_is_seeded_bounded_monotone_in_p_and_fails_closed() {
+        use crate::kernel_compiler::sample_stateless_binomial as draw;
+        // deterministic and in [0, n]
+        assert_eq!(draw(7, 3, 0, 16, 0.4), draw(7, 3, 0, 16, 0.4));
+        // endpoints are exact
+        assert_eq!(draw(7, 3, 0, 16, 0.0), 0.0);
+        assert_eq!(draw(7, 3, 0, 16, 1.0), 16.0);
+        // common random numbers: the count never decreases as p grows, replicate by replicate
+        for rep in 0..200u64 {
+            let mut prev = 0.0;
+            for k in 0..=20 {
+                let c = draw(11, rep, 2, 16, k as f64 / 20.0);
+                assert!((0.0..=16.0).contains(&c) && c.fract() == 0.0);
+                assert!(c >= prev, "rep={rep} k={k}");
+                prev = c;
+            }
+        }
+        // fail closed: bad n or p gives NaN, never a clamped count
+        for (n, p) in [(0u32, 0.5), (4097, 0.5), (16, -0.01), (16, 1.01), (16, f64::NAN), (16, f64::INFINITY)] {
+            assert!(draw(1, 0, 0, n, p).is_nan(), "n={n} p={p}");
+        }
+    }
+
+    #[test]
+    fn binomial_draw_matches_binomial_moments_within_clopper_pearson_slack() {
+        use crate::kernel_compiler::sample_stateless_binomial as draw;
+        let (n, p, reps) = (16u32, 0.3_f64, 20_000u64);
+        let mut stats = WelfordStats::new();
+        let mut zero = 0u64;
+        for rep in 0..reps {
+            let c = draw(99, rep, 0, n, p);
+            stats.push(c);
+            if c == 0.0 {
+                zero += 1;
+            }
+        }
+        let (mean, var) = (n as f64 * p, n as f64 * p * (1.0 - p));
+        assert!((stats.mean - mean).abs() < 5.0 * (var / reps as f64).sqrt(), "mean={}", stats.mean);
+        assert!((stats.sample_variance() - var).abs() < 0.1 * var, "var={}", stats.sample_variance());
+        // P(C = 0) = (1-p)^n, checked against an exact 1e-9 Clopper-Pearson interval
+        let (lo, hi) = clopper_pearson_ci(zero, reps, 1e-9);
+        let p0 = (1.0 - p).powi(n as i32);
+        assert!(lo <= p0 && p0 <= hi, "p0={p0} ci=({lo},{hi})");
+    }
+
+    #[test]
     fn welford_cgl_merge_exact_and_vehtari_iid_converged() {
         let mut a = WelfordStats::new();
         let mut b = WelfordStats::new();

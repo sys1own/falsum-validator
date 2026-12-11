@@ -46,6 +46,8 @@ def test_s03_advertised_functions_and_boolean_guards_parse() -> None:
         spec = FUNCTION_REGISTRY[fn]
         if fn in ("if", "if_then_else"):
             expr = "if(x > 0 and x < 10, 1.0, 0.0)"
+        elif fn == "rand_binomial":
+            expr = "rand_binomial(16, x)"  # n is an integer literal; p is any dimensionless expression
         elif spec.is_stochastic:
             expr = f"{fn}()"
         elif spec.min_arity == 1:

@@ -1,0 +1,52 @@
+# P1-7: certified discrete-count Monte Carlo (audit and design)
+
+Status: **partly done; the capability class stays unsupported.** `ir/capabilities.py` must not list a Monte Carlo target until the
+four open items below are closed and a matrix fixture reaches a certified verdict end to end.
+
+## 1. What is in place (tested offline, zero LLM calls)
+
+| Piece | Where | Evidence |
+|---|---|---|
+| Seeded exact `rand_binomial(n, p[, stream])`: `n` an integer literal in [1, 4096], `p` in [0, 1] else `NaN` (never clamped) | registry, native parser / scope check / evaluator, SciIR schema, python kernel prelude, interval range `[0, n]` | `cargo test` (bounded, monotone in `p` for fixed streams, moments within a 1e-9 Clopper-Pearson interval), `tests/test_rand_binomial.py` |
+| `Binomial(n, p)` accepted by `nl.assemble.distribution_to_sampler` | `nl/assemble.py` | `tests/test_rand_binomial.py` |
+| Two-estimand contrast: exact Clopper-Pearson per estimand at level alpha/2, union bound, one-sided verdicts `SEPARATED_ABOVE` / `SEPARATED_BELOW` / `UNDECIDED` | `research/mc_contrast.py` | 16-comparator model, sigma 0.02 V -> 0.20 V: false claim `SEPARATED_BELOW`, true control never refuted |
+| `random_var` sampler equations were silently dropped by `nl/structure.py` (only `algebraic_explicit` was ordered), so every NL Monte Carlo model compiled with no draws | `nl/structure.py` | sampled claims are now refused at planning (`NONTRIVIALITY_UNDECIDED`) instead of running on a degenerate kernel |
+
+## 2. Review findings on the hand-over (fixed in the same change)
+
+1. **Unsound count recovery (fixed).** `indicator_counts_from_native` rebuilt a success count `k` from the native summary's *mean*.
+   Any observable whose mean is `k/n` was accepted as a Bernoulli indicator: a constant `0.5` over 256 replicates was read as
+   128 successes, and a Clopper-Pearson interval was then certified for a quantity that is not a probability. It now fails closed
+   with `CONTRAST_OBSERVABLE_NOT_STRUCTURAL_INDICATOR` unless the observable is `step(...)` or `if(cond, 1, 0)`.
+   Regression: `test_a_non_indicator_observable_with_a_k_over_n_mean_is_never_read_as_successes`.
+
+## 3. Known hazards (recorded, not changed here)
+
+| Hazard | Why it is safe today | Required action |
+|---|---|---|
+| `invar_rand_binomial` (`algorithms/prng.py`, `runtime/kernel_runner.py`, `runtime/purity.py`) uses a **normal approximation for n >= 64** | The `_mc` evidence path trusts only `invar_rand_u01`, `invar_rand_normal` and `invar_splitmix64_stateless`; the helper is not registered in `ir/function_registry.py` | Never add it to a trusted intrinsic list. Replace it with the exact `rand_binomial` draw before any certified path may call it |
+| The C++ emitter (`kernel_compiler.rs::compile_cpp20_kernel`) emits `sci_rand_draw(...)` and `sci_rand_binomial(...)`, which have no C++ definition | `compile_cpp20_kernel` has no caller | Make the emitter return an error for any random node, or add the definitions, before it is wired to anything |
+| Python-kernel and native draws use different SplitMix64 key schedules | Both are exact Binomial; the contrast uses only the native stream | Do not mix the two streams inside one certificate. A cross-check test should compare distributions, not bit patterns |
+
+## 4. Open work, in dependency order
+
+1. **Claim form.** Add a core-schema claim for a two-estimand probability contrast: two indicator observables, a threshold
+   `delta`, and a direction. Without it a prompt such as "does raising the noise raise `P(C2 > C1)` by at least 0.50" has no
+   sealed representation. Lowering must produce the two `step(...)` indicators and keep the quoted claim text for the Claim Lock.
+2. **Evidence routing.** `research/stochastic_equilibrium.py::_mc` certifies exactly one uniform-driven aggregate with a Hoeffding
+   bound. Route the contrast through `derive_evidence` so `mc_contrast.certify_native_contrast` is an input to the 8-gate engine
+   (Claim Lock, purity, active, epistemic, novel, nontrivial). The contrast must never produce a verdict outside the gates.
+3. **Nontriviality over a sampled quantity.** The gate cannot decide a claim over a random quantity and refuses it
+   (`NONTRIVIALITY_UNDECIDED`). It needs a statistical form: the claim must be refutable and satisfiable on the certified interval,
+   not on a single draw.
+4. **Grammar.** `sum_{k}` / `binomial(...)` spellings stay rejected (`INDEXED_SUMS_OR_COMBINATORICS`). The supported spelling is a
+   fixed list of explicit `rand_binomial(1, p_i, stream_i)` terms, as in the 16-comparator fixture. A prompt-level rule and a
+   typed repair that unrolls a short sum into explicit terms would remove the most common failure.
+
+## 5. Exit criteria for adding a manifest target
+
+- A matrix fixture in `tests/test_capability_contract.py`: the false claim reaches `VERIFIED_FALSIFICATION` (or the discovery
+  verdict for a true contrast) with a BLAKE3 receipt and a passing `vault verify`; the true-claim control is never falsified.
+- No elementary approximation of `erf` / `normal_cdf` inside any certified bound.
+- `STATISTICAL_MONTE_CARLO_CLAIM` narrowed (not deleted) so unsupported sampled claims are still refused up front.
+- At most two bounded live prompts, then the README capability table regenerated.

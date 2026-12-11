@@ -69,6 +69,28 @@ pub fn sample_stateless_rand(base_seed: u64, replicate: u64, stream_id: u32, dis
     }
 }
 
+/// Seeded `Binomial(n, p)` draw: `n` Bernoulli trials, trial `i` succeeds when the SplitMix64 uniform of sub-stream `(stream_id, i)`
+/// is below `p`. Monotone in `p` for fixed uniforms (common random numbers across `p`). Fails closed (`NaN`) unless `n` is in
+/// `[1, MAX_BINOMIAL_N]` and `p` is a finite value in `[0, 1]`.
+pub fn sample_stateless_binomial(base_seed: u64, replicate: u64, stream_id: u32, n: u32, p: f64) -> f64 {
+    if n < 1 || n > crate::sci_ir::MAX_BINOMIAL_N || !p.is_finite() || !(0.0..=1.0).contains(&p) {
+        return f64::NAN;
+    }
+    let mut count = 0u32;
+    for i in 0..n {
+        let key = base_seed
+            .wrapping_mul(0x9e3779b97f4a7c15)
+            .wrapping_add(replicate.wrapping_mul(0xbf58476d1ce4e5b9))
+            .wrapping_add((stream_id as u64).wrapping_mul(0x94d049bb133111eb))
+            .wrapping_add((i as u64 + 1).wrapping_mul(0xd6e8feb86659fd93));
+        let u = ((splitmix64(key) >> 11) as f64) * (1.0 / ((1u64 << 53) as f64));
+        if u < p {
+            count += 1;
+        }
+    }
+    count as f64
+}
+
 /// Evaluation context referencing contiguous flat buffers (`SciBufferSpec` layout).
 pub struct EvalContext<'a> {
     pub t: f64,
@@ -187,6 +209,9 @@ pub fn eval_expr(node: &ExprNode, ctx: &EvalContext<'_>) -> f64 {
             dist,
             draw_stream_id,
         } => sample_stateless_rand(ctx.base_seed, ctx.replicate, *draw_stream_id, *dist),
+        ExprNode::RandBinomial { n, p, draw_stream_id } => {
+            sample_stateless_binomial(ctx.base_seed, ctx.replicate, *draw_stream_id, *n, eval_expr(p, ctx))
+        }
     }
 }
 
@@ -425,6 +450,13 @@ fn eval_dual(
             *draw_stream_id,
             *dist,
         )),
+        ExprNode::RandBinomial { n, p, draw_stream_id } => Dual::c(sample_stateless_binomial(
+            ctx.base_seed,
+            ctx.replicate,
+            *draw_stream_id,
+            *n,
+            eval_expr(p, ctx),
+        )),
     }
 }
 
@@ -654,6 +686,9 @@ fn emit_cpp_expr(node: &ExprNode) -> String {
         }
         ExprNode::Rand { draw_stream_id, .. } => {
             format!("sci_rand_draw(seed, rep, {})", draw_stream_id)
+        }
+        ExprNode::RandBinomial { n, p, draw_stream_id } => {
+            format!("sci_rand_binomial(seed, rep, {}, {}, {})", draw_stream_id, n, emit_cpp_expr(p))
         }
     }
 }

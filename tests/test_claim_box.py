@@ -112,4 +112,10 @@ def test_mode1_deductive_refutation_of_the_derived_claim_and_its_configurable_bu
     monkeypatch.setenv("HYPO_MODE1_CALL_MS", "1")
     monkeypatch.setenv("HYPO_MODE1_BUDGET_S", "8")
     starved = run_mode1_deductive_falsification(graph, fidelity=fidelity())
-    assert not starved.passed and starved.failure_reason in {"SOLVER_UNKNOWN", "BUDGET_EXHAUSTED"}
+    # Whether Z3 beats a 1 ms call allowance is timing, not logic (about 3 runs in 8 certify anyway). The invariant is that a
+    # starved run either stops with an inconclusive reason or still returns the same certified, minimal refutation; it never
+    # returns any other verdict.
+    if starved.passed:
+        assert starved.epistemic_verdict == m.EpistemicVerdict.VERIFIED_FALSIFICATION and starved.core_minimal
+    else:
+        assert starved.failure_reason in {"SOLVER_UNKNOWN", "BUDGET_EXHAUSTED"}

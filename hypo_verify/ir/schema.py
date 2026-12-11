@@ -232,14 +232,25 @@ class ExprRand(BaseModel):
     draw_stream_id: int = 0
 
 
+class ExprRandBinomial(BaseModel):
+    """`rand_binomial(n, p)`: successes of `n` seeded Bernoulli(`p`) trials; `n` literal in [1, 4096], `p` in [0, 1] at run time."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["rand_binomial"] = "rand_binomial"
+    n: int = Field(ge=1, le=4096)
+    p: "ExprNode"
+    draw_stream_id: int = 0
+
+
 ExprNode = Annotated[
-    Union[ExprConst, ExprSym, ExprUnary, ExprBinary, ExprIfThenElse, ExprRand],
+    Union[ExprConst, ExprSym, ExprUnary, ExprBinary, ExprIfThenElse, ExprRand, ExprRandBinomial],
     Field(discriminator="kind"),
 ]
 
 ExprUnary.model_rebuild()
 ExprBinary.model_rebuild()
 ExprIfThenElse.model_rebuild()
+ExprRandBinomial.model_rebuild()
 
 
 class LetBinding(BaseModel):
@@ -586,12 +597,12 @@ def _expr_has_rand(node: Any) -> bool:
     if node is None:
         return False
     if isinstance(node, dict):
-        if node.get("kind") == "rand":
+        if node.get("kind") in ("rand", "rand_binomial"):
             return True
         return any(_expr_has_rand(v) for v in node.values() if isinstance(v, (dict, list)))
     if isinstance(node, list):
         return any(_expr_has_rand(x) for x in node)
-    if getattr(node, "kind", None) == "rand":
+    if getattr(node, "kind", None) in ("rand", "rand_binomial"):
         return True
     for attr in ("arg", "lhs", "rhs", "then_branch", "else_branch", "args"):
         sub = getattr(node, attr, None)

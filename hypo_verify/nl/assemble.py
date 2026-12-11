@@ -116,7 +116,7 @@ def _sign_metadata(q: CoreQuantity) -> str:
     return "unspecified"
 
 
-_DIST = re.compile(r"^\s*(Normal|Uniform|LogNormal|Exponential)\s*\(\s*(.*?)\s*\)\s*$")
+_DIST = re.compile(r"^\s*(Normal|Uniform|LogNormal|Exponential|Binomial)\s*\(\s*(.*?)\s*\)\s*$")
 
 
 def _split_args(arg_text: str) -> list[str]:
@@ -137,7 +137,7 @@ def _split_args(arg_text: str) -> list[str]:
 
 
 def distribution_to_sampler(distribution: str) -> str | None:
-    """`Normal(mu, sigma)` -> `(mu) + (sigma) * rand_normal01()`; None when the family or arity is unsupported."""
+    """`Normal(mu, sigma)` -> `(mu) + (sigma) * rand_normal01()`, `Binomial(n, p)` -> `rand_binomial(n, p)`; None when the family or arity is unsupported."""
     m = _DIST.match(distribution or "")
     if not m:
         return None
@@ -151,6 +151,9 @@ def distribution_to_sampler(distribution: str) -> str | None:
         return f"({args[0]}) + (({args[1]}) - ({args[0]})) * rand_uniform01()"
     if kind == "Exponential" and len(args) == 1:
         return f"rand_exponential1() / ({args[0]})"
+    if kind == "Binomial" and len(args) == 2:
+        # `n` must be an integer literal in [1, 4096]; the native parser, the interval layer and the kernel all fail closed otherwise.
+        return f"rand_binomial({args[0]}, {args[1]})"
     return None
 
 
@@ -239,7 +242,7 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
             sampler = distribution_to_sampler(q.distribution)
             if sampler is None:
                 raise AssemblyError(f"random_var {q.name!r} needs a supported distribution "
-                                    f"(Normal, LogNormal, Uniform, Exponential), got {q.distribution!r}")
+                                    f"(Normal, LogNormal, Uniform, Exponential, Binomial), got {q.distribution!r}")
             sampler_equations.append(IntentEquation(
                 id=_unique(_ident(f"eq_{q.name}_sample", "eq"), used_eq_ids), form="monte_carlo_estimand", lhs=q.name,
                 rhs=sampler, solve_for="", regime_condition="", provenance="derived"))

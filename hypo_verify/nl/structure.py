@@ -672,7 +672,7 @@ def analyze_structure(
     # Pass 3: Algebraic def-use DAG & Tarjan SCC
     alg_targets = [
         t for t, grp in groups.items()
-        if grp.form == "algebraic_explicit"
+        if grp.form in ("algebraic_explicit", "monte_carlo_estimand")
     ]
     alg_deps = {t: set(groups[t].free_symbols) for t in alg_targets}
     cycles = _tarjan_cycles(alg_targets, alg_deps)

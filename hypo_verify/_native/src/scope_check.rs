@@ -559,6 +559,7 @@ pub struct ScopeCheckResponse {
 fn collect_raw_idents(expr: &RawExpr, out: &mut BTreeSet<String>) {
     match expr {
         RawExpr::Const { .. } | RawExpr::Rand { .. } => {}
+        RawExpr::RandBinomial { p, .. } => collect_raw_idents(p, out),
         RawExpr::Ident { name } => {
             out.insert(name.clone());
         }
@@ -639,11 +640,52 @@ fn lower_and_check_expr(
                 });
                 return None;
             }
+            // A standardised draw is a pure number: like a numeric literal its dimension is unspecified, so that the location and scale
+            // of `Normal(mu, sigma)` written as literals unify with the unit of the sampled quantity instead of forcing it dimensionless.
             Some((
                 ExprNode::Rand {
                     dist: *dist,
                     draw_stream_id: *draw_stream_id,
                 },
+                None,
+            ))
+        }
+        RawExpr::RandBinomial { n, p, draw_stream_id } => {
+            if archetype != Archetype::MonteCarlo {
+                diags.push(ScopeDiagnostic {
+                    code: "RAND_OUTSIDE_MONTE_CARLO".into(),
+                    field: field.into(),
+                    symbol: None,
+                    message: "Random draws are permitted exclusively in MONTE_CARLO archetype".into(),
+                });
+                return None;
+            }
+            let (p_node, p_dim) = lower_and_check_expr(
+                p,
+                field,
+                archetype,
+                allow_observables,
+                sym_map,
+                let_map,
+                resolver,
+                check_dimensions,
+                resolved_aliases,
+                diags,
+            )?;
+            if check_dimensions {
+                if let Some(d) = p_dim {
+                    if !dim_is_zero(&d) {
+                        diags.push(ScopeDiagnostic {
+                            code: "DIMENSIONAL_INCONSISTENCY".into(),
+                            field: field.into(),
+                            symbol: None,
+                            message: "rand_binomial probability argument must be dimensionless".into(),
+                        });
+                    }
+                }
+            }
+            Some((
+                ExprNode::RandBinomial { n: *n, p: Box::new(p_node), draw_stream_id: *draw_stream_id },
                 Some([(0, 1); 7]),
             ))
         }

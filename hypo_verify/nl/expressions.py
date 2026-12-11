@@ -355,6 +355,16 @@ def _collect_symbols_and_validate_calls(
             else:
                 if spec.is_stochastic:
                     has_rand_out[0] = True
+                if fn == "rand_binomial" and len(node.args) >= 2 and not _is_binomial_n(node.args[0]):
+                    diags.append(
+                        DiagnosticItem(
+                            error_code="E_PARSE_SYNTAX",
+                            offending_collection=collection,  # type: ignore[arg-type]
+                            offending_id=item_id,
+                            math_explanation="rand_binomial(n, p): n must be an integer literal between 1 and 4096.",
+                            valid_options=[],
+                        )
+                    )
                 nargs = len(node.args)
                 if nargs < spec.min_arity or (spec.max_arity is not None and nargs > spec.max_arity):
                     diags.append(
@@ -371,6 +381,14 @@ def _collect_symbols_and_validate_calls(
                 a, allow_spatial=allow_spatial, collection=collection, item_id=item_id,
                 syms_out=syms_out, has_rand_out=has_rand_out, diags=diags,
             )
+
+
+def _is_binomial_n(node: Any) -> bool:
+    """`n` of `rand_binomial(n, p)` is an integer literal in [1, 4096] (the draw count is part of the compiled program)."""
+    if not isinstance(node, Const):
+        return False
+    value = node.as_fraction()
+    return value.denominator == 1 and 1 <= value.numerator <= 4096
 
 
 def _collect_pred_symbols(

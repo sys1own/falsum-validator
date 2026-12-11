@@ -654,6 +654,16 @@ for _st_name, _py_fn, _c_fn in (
         py_name=_py_fn, cpp_name=_c_fn, rust_name=_c_fn, csel_name=None,
         domain=None, formal_supported=True, prompt_advertised=True, is_stochastic=True,
     ))
+# `rand_binomial(n, p[, stream_id])`: successes among `n` seeded Bernoulli(`p`) trials (exact, no normal approximation).
+# `n` must be an integer literal in [1, MAX_BINOMIAL_N]; `p` is a dimensionless probability that must lie in [0, 1] at run time
+# (otherwise the draw is NaN: fail closed). Interval range [0, n].
+MAX_BINOMIAL_N = 4096
+register(FunctionSpec(
+    parse_name="rand_binomial", arity=(2, 3), eval=None, interval_ext=None, roundoff_bound=None,
+    symbolic_derivative=None, dimension_rule=_dim_dimensionless,
+    py_name="_splitmix64_binomial", cpp_name="invar_rand_binomial_exact", rust_name="sample_stateless_binomial", csel_name=None,
+    domain=None, formal_supported=True, prompt_advertised=True, is_stochastic=True,
+))
 
 
 BUILTIN_CONSTANTS: Tuple[str, ...] = ("pi", "e_euler")

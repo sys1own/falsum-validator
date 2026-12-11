@@ -5,7 +5,7 @@ import ast
 from fractions import Fraction
 from typing import Any, Optional, TYPE_CHECKING
 
-from hypo_verify.ir.function_registry import FUNCTION_REGISTRY, MATH_FUNCS, lower_nary_binary_tree
+from hypo_verify.ir.function_registry import FUNCTION_REGISTRY, MATH_FUNCS, MAX_BINOMIAL_N, lower_nary_binary_tree
 from hypo_verify.ir.ihcg_bridge import SealedSciIR
 from hypo_verify.ir.schema import SciIR, SlotRole, trajectory_reduction_diagnostics
 from hypo_verify.ir.forcing import aligned_steps
@@ -34,6 +34,16 @@ def _splitmix64_normal01(stream_id=0):
 def _splitmix64_exponential1(stream_id=0):
     u = max(1e-15, 1.0 - _splitmix64_uniform01(stream_id))
     return -math.log(u)
+
+def _splitmix64_binomial(stream_id, n, p, *_extra):
+    n_int = int(n) if n == n and abs(n) < 1e9 else 0
+    if n_int != n or n_int < 1 or n_int > 4096 or not (0.0 <= p <= 1.0):
+        return float('nan')
+    hits = 0
+    for i in range(n_int):
+        if _splitmix64_uniform01(stream_id + 15485863 * (i + 1)) < p:
+            hits += 1
+    return float(hits)
 """
 
 
@@ -144,6 +154,13 @@ def _render_expr_to_python(expr: Any, sym_names: set[str], *, for_ihcg: bool = F
         if dist in ("exponential1", "exponential", "exp"):
             return f"rand_exponential1({stream_id})" if for_ihcg else f"_splitmix64_exponential1({stream_id})"
         raise ValueError(f"Unsupported SciIR random distribution: {dist!r}")
+    if kind == "rand_binomial":
+        n = int(expr["n"])
+        if not 1 <= n <= MAX_BINOMIAL_N:
+            raise ValueError(f"rand_binomial n must be an integer in [1, {MAX_BINOMIAL_N}], got {n}")
+        stream_id = int(expr.get("draw_stream_id", 0) or 0)
+        p = _render_expr_to_python(expr["p"], sym_names, for_ihcg=for_ihcg)
+        return f"rand_binomial({n}, {p}, {stream_id})" if for_ihcg else f"_splitmix64_binomial({stream_id}, {n}, {p})"
     if "expr_text" in expr and kind is None:
         return str(expr["expr_text"])
     raise ValueError(f"Unsupported SciIR expression node kind: {kind!r}")

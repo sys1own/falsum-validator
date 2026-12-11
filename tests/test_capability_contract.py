@@ -172,6 +172,24 @@ async def _plan_only(prompt: str, calls: list[dict], stage2: str = "core") -> di
         return await plan_with_nl_frontend(prompt, nl_caller=ReplayCaller({"calls": calls}))
 
 
+async def _run_result(prompt: str, calls: list[dict]):
+    """Run the whole pipeline offline and return its raw result (a run state, or a planning refusal)."""
+    from hypo_verify.research.pipeline import HypothesisPipeline
+
+    env = {"HYPO_NL_STAGE2": "core", "HYPO_MODE2B_BUDGET_MS": "30000", "HYPO_MODE1_BUDGET_S": "120", "HYPO_MODE1_CALL_MS": "30000"}
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, env):
+        for key in PROVIDER_ENV:
+            os.environ.pop(key, None)
+        pipe = HypothesisPipeline(pathlib.Path(tmp), workspace_root=pathlib.Path(tmp), nl_caller=ReplayCaller({"calls": calls}))
+        return await pipe.plan_and_run(prompt)
+
+
+def _result_verdict(result) -> str:
+    """The epistemic verdict of a run state, or of the certificate carried by a planning refusal."""
+    verdict = getattr(result, "epistemic_verdict", None) or result.meaningfulness_certificate.epistemic_verdict
+    return str(getattr(verdict, "value", verdict))
+
+
 async def _run(prompt: str, calls: list[dict]) -> tuple[str, dict]:
     from hypo_verify.research.pipeline import HypothesisPipeline
 
@@ -298,10 +316,12 @@ def test_a_model_matching_no_target_is_flagged_instead_of_silently_accepted():
         quantities=[q("X", "1", "random_var", "", low="-8", high="8", dist="Normal(0, 1)"), q("Y", "1", "observable", "", low="0", high="64")],
         equations=[eq("sq", "algebraic_explicit", "Y", "X^2")],
         claims=[claim("Y >= 1.5", "", "", quote, "1", quantifier="point_eval", time_scope="none")])
-    verdict, planned = asyncio.run(_run(quote, _core_calls(resp)))
-    assert planned.get("matched_target_id") is None
-    assert verdict != "VERIFIED_FALSIFICATION"
-    assert any("matches no certified target" in a for a in planned["feasibility"].advisories)
+    # The sampler is now lowered into the sealed model (it used to be dropped, leaving a draw-free kernel). A sampled claim is
+    # refused at planning (fail closed) rather than being judged on a single draw; it never reaches a falsification.
+    result = asyncio.run(_run_result(quote, _core_calls(resp)))
+    assert _result_verdict(result) == "INCONCLUSIVE_UNVERIFIED"
+    assert type(result).__name__ == "ResearchPlanningFailure" and "NONTRIVIALITY_UNDECIDED" in str(result)
+    assert "STATISTICAL_MONTE_CARLO_CLAIM" in get_manifest().unsupported_ids
 
 
 # ---------------------------------------------------------------------------------------------------------------------

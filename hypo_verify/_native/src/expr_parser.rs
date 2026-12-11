@@ -21,6 +21,7 @@ pub enum RawExpr {
         else_branch: Box<RawExpr>,
     },
     Rand { dist: RandDist, draw_stream_id: u32 },
+    RandBinomial { n: u32, p: Box<RawExpr>, draw_stream_id: u32 },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -677,6 +678,7 @@ impl Parser {
             "rand_uniform01" | "uniform01" => Self::rand_call(RandDist::Uniform01, args),
             "rand_normal01" | "normal01" => Self::rand_call(RandDist::Normal01, args),
             "rand_exponential1" | "exponential1" => Self::rand_call(RandDist::Exponential1, args),
+            "rand_binomial" => Self::rand_binomial_call(args),
             _ => Err(format!("Unsupported function call {:?}", name)),
         }
     }
@@ -702,6 +704,36 @@ impl Parser {
             lhs: Box::new(lhs),
             rhs: Box::new(rhs),
         })
+    }
+
+    /// `rand_binomial(n, p)` or `rand_binomial(n, p, stream_id)`: `n` must be an integer literal in `[1, MAX_BINOMIAL_N]`.
+    fn rand_binomial_call(mut args: Vec<RawExpr>) -> Result<RawExpr, String> {
+        let stream_id = if args.len() == 3 {
+            match args.pop() {
+                Some(RawExpr::Const { value }) if value >= 0.0 && value.fract() == 0.0 && value <= u32::MAX as f64 => value as u32,
+                _ => return Err("rand_binomial stream_id must be a non-negative integer literal".into()),
+            }
+        } else {
+            0u32
+        };
+        if args.len() != 2 {
+            return Err("rand_binomial expects (n, p) or (n, p, stream_id)".into());
+        }
+        let p = args.pop().unwrap();
+        let n = match args.pop().unwrap() {
+            RawExpr::Const { value }
+                if value.fract() == 0.0 && value >= 1.0 && value <= crate::sci_ir::MAX_BINOMIAL_N as f64 =>
+            {
+                value as u32
+            }
+            _ => {
+                return Err(format!(
+                    "rand_binomial n must be an integer literal in [1, {}]",
+                    crate::sci_ir::MAX_BINOMIAL_N
+                ))
+            }
+        };
+        Ok(RawExpr::RandBinomial { n, p: Box::new(p), draw_stream_id: stream_id })
     }
 
     fn rand_call(dist: RandDist, args: Vec<RawExpr>) -> Result<RawExpr, String> {
@@ -749,6 +781,18 @@ mod tests {
     fn parses_if_and_clamp() {
         let e = parse_expr("if(x >= 0.15, clamp(x, 0.0, 1.0), 0.0)").unwrap();
         assert!(matches!(e, RawExpr::IfThenElse { cond_op: CondOp::Ge, .. }));
+        // rand_binomial: n must be an integer literal in [1, 4096]
+        assert!(matches!(
+            parse_expr("rand_binomial(16, 0.25)").unwrap(),
+            RawExpr::RandBinomial { n: 16, draw_stream_id: 0, .. }
+        ));
+        assert!(matches!(
+            parse_expr("rand_binomial(16, x, 3)").unwrap(),
+            RawExpr::RandBinomial { n: 16, draw_stream_id: 3, .. }
+        ));
+        for bad in ["rand_binomial(0, 0.5)", "rand_binomial(2.5, 0.5)", "rand_binomial(4097, 0.5)", "rand_binomial(n, 0.5)", "rand_binomial(16)"] {
+            assert!(parse_expr(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

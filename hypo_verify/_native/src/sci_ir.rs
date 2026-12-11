@@ -224,7 +224,17 @@ pub enum ExprNode {
         dist: RandDist,
         draw_stream_id: u32,
     },
+    /// `rand_binomial(n, p)`: the number of `n` seeded Bernoulli(`p`) trials that succeed. `n` is a literal integer in
+    /// `[1, MAX_BINOMIAL_N]`; `p` is evaluated per replicate and must lie in `[0, 1]` (otherwise the draw is `NaN`: fail closed).
+    RandBinomial {
+        n: u32,
+        p: Box<ExprNode>,
+        draw_stream_id: u32,
+    },
 }
+
+/// Largest `n` accepted by `rand_binomial` (bounds the per-draw cost).
+pub const MAX_BINOMIAL_N: u32 = 4096;
 
 impl ExprNode {
     pub fn validate_finite(&self) -> Result<(), String> {
@@ -236,6 +246,7 @@ impl ExprNode {
                 Ok(())
             }
             ExprNode::Sym { .. } | ExprNode::Rand { .. } => Ok(()),
+            ExprNode::RandBinomial { p, .. } => p.validate_finite(),
             ExprNode::Unary { arg, .. } => arg.validate_finite(),
             ExprNode::Binary { lhs, rhs, .. } => {
                 lhs.validate_finite()?;

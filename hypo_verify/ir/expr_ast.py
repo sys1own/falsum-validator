@@ -291,6 +291,9 @@ def sciir_to_expr(node: Mapping[str, Any]) -> Expr:
         )
     if kind == "rand":
         return Rand(dist=node["dist"], draw_stream_id=int(node.get("draw_stream_id", 0)))
+    if kind == "rand_binomial":
+        return Call(fn="rand_binomial", args=(Const(num=str(int(node["n"])), den="1"), sciir_to_expr(node["p"]),
+                                              Const(num=str(int(node.get("draw_stream_id", 0))), den="1")))
     raise ValueError(f"Unknown SciIR ExprNode kind: {kind!r}")
 
 

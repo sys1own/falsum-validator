@@ -295,7 +295,8 @@ def _infer_expr(
         return node, NodeUnit(DIM_ZERO, Fraction(1), wildcard=False)
 
     if isinstance(node, Rand):
-        return node, NodeUnit(DIM_ZERO, Fraction(1), wildcard=False)
+        # a standardised draw is a pure number: like a literal it takes the unit of whatever scales or shifts it (`Normal(mu, sigma)`)
+        return node, NodeUnit(DIM_ZERO, Fraction(1), wildcard=True)
 
     if isinstance(node, Unary):
         ae, au = _infer_expr(node.arg, sym_units, conversions)
@@ -375,6 +376,15 @@ def _infer_expr(
     if isinstance(node, Call):
         fn = node.fn.lower()
         inferred = [_infer_expr(a, sym_units, conversions) for a in node.args]
+
+        if fn in ("rand_uniform01", "rand_normal01", "rand_exponential1"):
+            # standardised draws are pure numbers that take the unit of whatever scales or shifts them (`Normal(mu, sigma)`)
+            return node, NodeUnit(DIM_ZERO, Fraction(1), wildcard=True)
+        if fn == "rand_binomial":
+            for _ae, au in inferred[1:2]:  # the success probability is dimensionless; the count is a pure number
+                if not au.wildcard and au.dim != DIM_ZERO:
+                    raise UnitAlgebraError("E_DIMENSIONAL_MISMATCH", f"rand_binomial probability must be dimensionless, got {au.dim}")
+            return node, NodeUnit(DIM_ZERO, Fraction(1), wildcard=False)
 
         if fn in _TRANSCENDENTAL_FUNCS:
             new_args: list[Expr] = []

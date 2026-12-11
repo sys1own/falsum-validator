@@ -45,6 +45,7 @@ _EXPORTS: dict[str, tuple[str, str]] = {
     "ExprIfThenElse": ("hypo_verify.ir.schema", "ExprIfThenElse"),
     "ExprNode": ("hypo_verify.ir.schema", "ExprNode"),
     "ExprRand": ("hypo_verify.ir.schema", "ExprRand"),
+    "ExprRandBinomial": ("hypo_verify.ir.schema", "ExprRandBinomial"),
     "ExprSym": ("hypo_verify.ir.schema", "ExprSym"),
     "ExprUnary": ("hypo_verify.ir.schema", "ExprUnary"),
     "FixedPointConfig": ("hypo_verify.ir.schema", "FixedPointConfig"),

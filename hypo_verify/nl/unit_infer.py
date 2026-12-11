@@ -145,6 +145,9 @@ class _Collector:
             fn = node.fn.lower()
             if fn in _STANDARD_DRAWS and not node.args:
                 return _Form.known(_ZERO)  # standardised draws (mean 0 / range 1 / rate 1) are pure numbers
+            if fn == "rand_binomial" and len(node.args) in (2, 3):
+                self.constraints.append((self.form(node.args[1], origin), origin))  # the success probability is dimensionless
+                return _Form.known(_ZERO)  # a success count is a pure number
             args = [self.form(a, origin) for a in node.args]
             if fn == "sqrt" and len(args) == 1:
                 return args[0].scale(Fraction(1, 2))

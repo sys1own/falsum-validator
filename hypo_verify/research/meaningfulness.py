@@ -1119,6 +1119,14 @@ def _iv(node: ast.AST, box: Bounds) -> _IV:
             return _IV(-10.0, 10.0)
         if name == "rand_exponential1":
             return _IV(0.0, 100.0)
+        if name == "rand_binomial":
+            n_iv = args[0]
+            if n_iv.lo != n_iv.hi or n_iv.lo != int(n_iv.lo) or not 1 <= n_iv.lo <= 4096:
+                raise _DomainError("RAND_BINOMIAL_N_NOT_LITERAL_INTEGER")
+            p_iv = args[1]
+            if p_iv.lo < -1e-9 or p_iv.hi > 1.0 + 1e-9:  # outward rounding of a proof interval; the run-time draw is strict
+                raise _DomainError("RAND_BINOMIAL_P_OUTSIDE_UNIT_INTERVAL")
+            return _IV(0.0, float(n_iv.lo))
         if name in {"min", "max"}:
             f = min if name == "min" else max
             return _IV(f(a.lo for a in args), f(a.hi for a in args))
@@ -1268,6 +1276,11 @@ class _Translator:
             if node.func.id == "rand_uniform01": return self.fresh(_IV(0.0, 1.0))
             if node.func.id == "rand_normal01": return self.fresh(_IV(-10.0, 10.0))
             if node.func.id == "rand_exponential1": return self.fresh(_IV(0.0, 100.0))
+            if node.func.id == "rand_binomial":
+                n_iv = _iv(node.args[0], self.box)
+                if n_iv.lo != n_iv.hi or n_iv.lo != int(n_iv.lo) or not 1 <= n_iv.lo <= 4096:
+                    raise _DomainError("RAND_BINOMIAL_N_NOT_LITERAL_INTEGER")
+                return self.fresh(_IV(0.0, float(n_iv.lo)))
             a = self.term(node.args[0])
             if node.func.id == "abs": return z3.If(a >= 0, a, -a)
             if node.func.id == "step": return z3.If(a >= 0, _q(1), _q(0))
