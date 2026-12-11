@@ -396,6 +396,7 @@ async function sendResearch() {
   }
 }
 // Error text must never become a runnable prompt (mirrors the server-side guard).
+function clipText(t, n) { t = String(t == null ? '' : t); if (t.length <= n) return t; const c = t.slice(0, n); const i = c.lastIndexOf(' '); return (i > n * 0.6 ? c.slice(0, i) : c) + ' \u2026'; }
 const FAILURE_TEXT = /^\s*(?:request failed:|expert prompt synthesis failed|research plan synthesis failed|run (?:inconclusive_unverified|failed)\b|invalid timeout:)/i;
 function isRunnablePrompt(t) { return !!String(t || '').trim() && !FAILURE_TEXT.test(t); }
 async function planResearch(text) {
@@ -553,10 +554,10 @@ function handleEvent(msg) {
   } else if (verdict === 'NEEDS_CLARIFICATION') { renderClarification(msg.questions, msg.feasibility); resetStepper(); }
   else if (verdict.startsWith('REFUSED')) { renderRefusal(msg.feasibility); resetStepper(); }
   else if (msg.event === 'research_failed') {
-    failActiveStep(); addMsg('error', 'Research halted: ' + String(msg.error || verdict).slice(0, 400));
+    failActiveStep(); addMsg('error', 'Research halted: ' + clipText(msg.error || verdict, 2000));
   } else if (msg.event === 'terminal_verdict' && !msg.report) {
     setStep('step-report', verdict.startsWith('VERIFIED_') ? 'completed' : (verdict === 'FAILED' ? 'failed' : 'inc'));
-    if (msg.error) addMsg('error', 'Run ' + verdict.toLowerCase() + ': ' + String(msg.error).slice(0, 400));
+    if (msg.error) addMsg('error', 'Run ' + verdict.toLowerCase() + ': ' + clipText(msg.error, 2000));
     else addMsg('system', 'Run finished: ' + verdictLabel(verdict));
   }
   finishRun(verdict);

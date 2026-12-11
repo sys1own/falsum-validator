@@ -165,9 +165,14 @@ UNSUPPORTED_CLASSES: tuple[UnsupportedClassSpec, ...] = (
         "Restate the claim with a max, min, peak magnitude or final value, optionally in a window.", "ODE_TRAJECTORY_CLAIM"),
     UnsupportedClassSpec(
         "STATISTICAL_MONTE_CARLO_CLAIM", "Probabilistic or sampled claim",
-        "probability, expectation or percentile over random inputs, Monte Carlo, stochastic simulation",
+        "probability, expectation or percentile over random inputs, Monte Carlo, stochastic simulation, counts over noisy sensors (binomial)",
         "Sampled claims execute but do not reach a certified verdict. Compute the closed-form probability with normal_cdf "
         "as a requested quantity, or ask a worst-case question over a bounded interval.", "COMPUTE_ONLY"),
+    UnsupportedClassSpec(
+        "INDEXED_SUMS_OR_COMBINATORICS", "Indexed sums, products or combinatorial counts",
+        "sum or product over an index, binomial coefficients, factorials, vectors or matrices of unknown length",
+        "An expression is one closed-form scalar formula: it has no sum, product or index operators. Write a fixed small number "
+        "of explicit terms, or ask for the underlying per-element probability instead.", "COMPUTE_ONLY"),
     UnsupportedClassSpec(
         "EQUILIBRIUM_VALUE_CLAIM", "Claim about the value of an equilibrium or implicit solution",
         "steady-state value, root of an implicit equation, fixed point of a map compared to a threshold",
@@ -272,8 +277,8 @@ def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = N
         lines = ["CAPABILITY CONTRACT (generated from the engine; never exceed it)",
                  f"Functions: {fns}. Constants: {', '.join(m.constants)}.",
                  f"Functional ops: {ops}. Never emit {', '.join(m.unsupported_functional_ops)}.",
-                 "Out of scope (do not model): " + "; ".join(
-                     u.title for u in m.unsupported if u.class_id != "NON_QUANTITATIVE_OR_UNFALSIFIABLE") + "."]
+                 "Out of scope: answer REFUSED_UNSUITABLE and name the id as 'Unsupported class' for: " + "; ".join(
+                     f"{u.class_id} ({u.title})" for u in m.unsupported if u.class_id != "NON_QUANTITATIVE_OR_UNFALSIFIABLE") + "."]
         if spec is not None:
             lines.append(f"Target {spec.target_id} [{spec.archetype}; {'/'.join(spec.quantifier_modes)}]. Required inputs: "
                          + "; ".join(spec.required_inputs) + ". Leave a missing required input empty so the compiler asks.")

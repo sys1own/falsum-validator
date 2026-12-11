@@ -102,7 +102,8 @@ A request outside these targets is refused up front, naming the class and the ne
 | `UNSPECIFIED_EMPIRICAL_MODEL` | 'model the effect of X on Y' with no formulas, black-box or machine-learned relations | none |
 | `UNSUPPORTED_SPECIAL_FUNCTIONS` | Bessel, gamma, elliptic, hypergeometric, Lambert W, or any function not in the allowed list | none |
 | `UNSUPPORTED_FUNCTIONALS` | period, frequency, settling or rise time, overshoot, FWHM, bandwidth, argmax, integral over time, crossing time, value at a time before the horizon end | `ODE_TRAJECTORY_CLAIM` |
-| `STATISTICAL_MONTE_CARLO_CLAIM` | probability, expectation or percentile over random inputs, Monte Carlo, stochastic simulation | `COMPUTE_ONLY` |
+| `STATISTICAL_MONTE_CARLO_CLAIM` | probability, expectation or percentile over random inputs, Monte Carlo, stochastic simulation, counts over noisy sensors (binomial) | `COMPUTE_ONLY` |
+| `INDEXED_SUMS_OR_COMBINATORICS` | sum or product over an index, binomial coefficients, factorials, vectors or matrices of unknown length | `COMPUTE_ONLY` |
 | `EQUILIBRIUM_VALUE_CLAIM` | steady-state value, root of an implicit equation, fixed point of a map compared to a threshold | `FIXED_POINT_BOUNDARY` |
 | `NON_QUANTITATIVE_OR_UNFALSIFIABLE` | opinion, literary, historical or ethical questions; claims no number can refute | none |
 

@@ -121,7 +121,7 @@ def test_rendered_blocks_are_deterministic_frugal_and_generated_from_the_registr
         assert text == render_manifest_for_prompt(mode)
         assert all(fn_name in text for fn_name in MANIFEST.functions)
         assert all(op in text for op in (*TRAJECTORY_FUNCTIONAL_OPS, *GLOBAL_FUNCTIONAL_OPS))
-        assert len(text) // 4 <= (1000 if mode != "compiler" else 300), (mode, len(text) // 4)
+        assert len(text) // 4 <= (1100 if mode != "compiler" else 350), (mode, len(text) // 4)
     full = render_manifest_for_prompt("planner")
     assert all(t.target_id in full for t in SUPPORTED_TARGETS) and all(u.class_id in full for u in UNSUPPORTED_CLASSES)
     one = render_manifest_for_prompt("compiler", "ODE_TRAJECTORY_CLAIM")
@@ -526,3 +526,30 @@ def test_readme_table_lists_exactly_the_manifest():
     listed = set(re.findall(r"^\| `([A-Z_]+)` \| (?:PARAM_SWEEP|ODE_PDE|FIXED_POINT|ALGEBRAIC_CLOSURE|MONTE_CARLO) \|", readme, re.M))
     assert listed == set(MANIFEST.target_ids)
     assert not re.search(r"[^\x00-⿿]", readme.split("## Supported targets", 1)[1].split("## Layout", 1)[0])  # no emoji
+
+
+# --- unsupported expression forms (found live: a binomial-count prompt compiled LaTeX sums) ----------------------------------
+def test_indexed_sums_are_a_declared_unsupported_class_and_prompts_say_so() -> None:
+    from hypo_verify.ir.capabilities import get_manifest, nearest_target_for, render_manifest_for_prompt
+
+    assert "INDEXED_SUMS_OR_COMBINATORICS" in get_manifest().unsupported_ids
+    assert nearest_target_for("INDEXED_SUMS_OR_COMBINATORICS") == "COMPUTE_ONLY"
+    for mode in ("planner", "feasibility", "compiler"):
+        assert "INDEXED_SUMS_OR_COMBINATORICS" in render_manifest_for_prompt(mode)
+
+
+def test_probability_primitives_are_advertised_from_the_registry_not_a_copy() -> None:
+    from hypo_verify.ir.capabilities import get_manifest
+
+    fns = set(get_manifest().functions)
+    assert {"erf", "erfc", "normal_cdf", "norm_cdf"} <= fns
+
+
+def test_stage1_surrogate_verdict_naming_an_unsupported_class_is_a_refusal_not_a_silent_swap() -> None:
+    from hypo_verify.nl.frontend import _parse_stage1_capability
+
+    named = ("## 6. Feasibility\nREFORMULATED_SURROGATE. needs indexed sums.\n\nMatched target: COMPUTE_ONLY\n"
+             "Unsupported class: INDEXED_SUMS_OR_COMBINATORICS\n")
+    assert _parse_stage1_capability(named) == ("REFUSED_UNSUITABLE", "INDEXED_SUMS_OR_COMBINATORICS", "COMPUTE_ONLY")
+    plain = "## 6. Feasibility\nREFORMULATED_SURROGATE. ok.\n\nMatched target: ODE_TRAJECTORY_CLAIM\nUnsupported class: NONE\n"
+    assert _parse_stage1_capability(plain) == (None, None, "ODE_TRAJECTORY_CLAIM")

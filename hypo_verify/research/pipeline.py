@@ -75,6 +75,23 @@ LLMFn = Callable[[str], Awaitable[Optional[str]]]
 
 # --------------------------------------------------------------------------- helpers shared with
 # the archetype adapters (default_verification.py, stochastic_equilibrium.py, epistemic.py)
+def _distinct_code_details(diags: List[Dict[str, Any]], limit: int = 3) -> str:
+    """` - CODE: first message` for each distinct error code (at most ``limit``), so a syntax error on an equation is
+    never hidden behind a ledger error that happens to come first."""
+    seen: List[str] = []
+    parts: List[str] = []
+    for d in diags:
+        code = str(d.get("code") or "")
+        msg = " ".join(str(d.get("message") or "").split())
+        if not code or code in seen or not msg:
+            continue
+        seen.append(code)
+        parts.append(f"{code}: {msg}")
+        if len(parts) >= limit:
+            break
+    return "".join(f" - {p}" for p in parts)
+
+
 def _clip_error(exc: BaseException, limit: int = 2000) -> str:
     """The terminal error text, cut (if ever) at a word boundary with an ellipsis, never mid-word.
 
@@ -547,6 +564,8 @@ class HypothesisPipeline:
                             matched_target_id: Optional[str] = None) -> CompileStageResult:
         from .nl_plan import plan_with_nl_frontend
 
+        repair_no = [0]
+
         async def _progress(event: str, payload: Dict[str, Any]) -> None:
             await self._emit("activity_log", event, payload)
             if event == "nl_diagnostics":
@@ -555,10 +574,27 @@ class HypothesisPipeline:
                 shown = ", ".join(f"{d.get('code')}@{d.get('collection')}:{d.get('id')}" for d in diags[:4]) or "no diagnostics"
                 await self.emit_activity(
                     "COMPILE", "compile_attempt_failed",
-                    f"attempt {payload.get('attempt_number')} [{payload.get('pass')}]: {shown}"
-                    + (f" - {diags[0].get('message')}" if diags and diags[0].get("message") else ""),
+                    f"attempt {payload.get('attempt_number')} [{payload.get('pass')}]: {shown}" + _distinct_code_details(diags),
                     level="warning", telemetry={"attempt": payload.get("attempt_number"), "pass": payload.get("pass"),
                                                 "diagnostics": diags[:6]})
+            elif event in ("nl_repair2_tier0", "nl_repair2_tier1"):
+                # Typed (core-path) repair: every attempt, kept or rolled back, is one visible line in order.
+                items = payload.get("attempts") or ([payload["attempt"]] if payload.get("attempt") else [])
+                for item in items:
+                    repair_no[0] += 1
+                    before, after = item.get("before"), item.get("after")
+                    delta = f" (severity {before} -> {after})" if before and after else ""
+                    await self.emit_activity(
+                        "COMPILE", "compile_repair_attempt",
+                        f"repair {repair_no[0]} [tier {item.get('tier')}]: {item.get('description')} -> {item.get('outcome')}{delta}",
+                        level="info" if str(item.get("outcome")) == "accepted" else "warning",
+                        telemetry={"repair": repair_no[0], "tier": item.get("tier"), "outcome": item.get("outcome")})
+            elif event == "nl_repair_rejected":
+                # A repair that produced no usable patch, was rejected, or was rolled back is a visible line too.
+                await self.emit_activity(
+                    "COMPILE", "compile_repair_rejected",
+                    f"repair {payload.get('attempt')} not kept: {' '.join(str(payload.get('error') or '').split())[:300]}",
+                    level="warning", telemetry={"repair": payload.get("attempt")})
 
         from .formalization import FormalizationError
         try:

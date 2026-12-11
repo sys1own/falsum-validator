@@ -52,6 +52,8 @@ def with_capability_contract(system_prompt: str, matched_target_id: str | None =
 _STAGE1_CLASS_RE = re.compile(r"(?im)^[\s>*_-]*unsupported\s+class\s*:?\**\s*`?([A-Z][A-Z_]+)`?")
 _STAGE1_TARGET_RE = re.compile(r"(?im)^[\s>*_-]*matched\s+target\s*:?\**\s*`?([A-Z][A-Z_]+)`?")
 _STAGE1_REFUSED_RE = re.compile(r"(?im)^\W*(?:feasibility\W+)?(?:verdict\W*)?(REFUSED_(?:UNSUITABLE|IMPOSSIBLE))\b|\b(REFUSED_(?:UNSUITABLE|IMPOSSIBLE))\b")
+# A surrogate verdict that names an unsupported class still changes the question being tested: stop and suggest it instead.
+_STAGE1_SURROGATE_RE = re.compile(r"(?im)^\W*(?:feasibility\W+)?(?:verdict\W*)?REFORMULATED_SURROGATE\b")
 
 
 def _parse_stage1_capability(markdown: str) -> tuple[str | None, str | None, str | None]:
@@ -69,7 +71,17 @@ def _parse_stage1_capability(markdown: str) -> tuple[str | None, str | None, str
     tgt_id = tgt.group(1) if tgt and tgt.group(1) in manifest.target_ids else None
     refused = _STAGE1_REFUSED_RE.search(section)
     verdict = (refused.group(1) or refused.group(2)) if refused else None
+    if verdict is None and cls_id and _STAGE1_SURROGATE_RE.search(section):
+        verdict = "REFUSED_UNSUITABLE"
     return (verdict if (verdict and cls_id) else None, cls_id, tgt_id)
+
+
+def _stage1_justification(markdown: str, limit: int = 400) -> str:
+    """The model's own one-sentence reason from section 6 (verdict line onward), whitespace-collapsed and word-clipped."""
+    section = markdown.split("## 6.", 1)[1] if "## 6." in markdown else ""
+    text = " ".join(re.split(r"(?im)^\W*matched target:", section)[0].split())
+    text = re.sub(r"^\W*Feasibility\W*", "", text)
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0] + " \u2026"
 
 
 def load_prompt_text(filename: str) -> str:
@@ -182,11 +194,31 @@ class FrontendResult:
 _MESSAGE_LIMIT = 600
 
 
+def _add_outcome(entry: dict[str, Any], text: str) -> None:
+    """Append to an attempt's outcome (a carried attempt may see several repairs; none may erase another)."""
+    entry["outcome"] = f"{entry['outcome']}; {text}" if entry.get("outcome") else text
+
+
 def _brief_diagnostic(d: DiagnosticItem) -> dict[str, Any]:
     msg = " ".join(str(d.math_explanation or "").split())
     if len(msg) > _MESSAGE_LIMIT:
         msg = msg[: _MESSAGE_LIMIT - 1] + "\u2026"
     return {"code": d.error_code, "collection": d.offending_collection, "id": d.offending_id, "message": msg}
+
+
+_INDEXED_FORM_RE = re.compile(r"(?i)\\sum|\\prod|\bsum_?\{|\bprod_?\{|[\u03a3\u2211\u220f]|\bbinom(?:ial)?\s*\(|\bfactorial\s*\(|\bchoose\s*\(")
+
+
+def _capability_hint(attempt_log: Any, diagnostics: Any) -> str:
+    """Name the unsupported class when the compile errors show an expression form the grammar cannot express."""
+    texts = [str(d.get("message") or "") for e in attempt_log or () for d in (e.get("diagnostics") or ())]
+    texts += [str(getattr(d, "math_explanation", "") or "") for d in diagnostics or ()]
+    if not any(_INDEXED_FORM_RE.search(t) for t in texts):
+        return ""
+    from hypo_verify.ir.capabilities import get_manifest
+
+    spec = next(u for u in get_manifest().unsupported if u.class_id == "INDEXED_SUMS_OR_COMBINATORICS")
+    return f"unsupported class {spec.class_id}: {spec.refusal_guidance}"
 
 
 def _summarize_attempt_log(
@@ -218,6 +250,9 @@ def _summarize_attempt_log(
         last = (attempt_log[-1].get("diagnostics") or [{}])[0]
         if last.get("message"):
             text += f" | first diagnostic: {last['message']}"
+    hint = _capability_hint(attempt_log, diagnostics)
+    if hint:
+        text += f" | {hint}"
     if halt_reason:
         text += f" | halted: {halt_reason}"
     return text
@@ -287,7 +322,8 @@ async def run_frontend(
                 _emit(progress_cb, "nl_capability_refusal", {"unsupported_class": unsupported})
                 return FrontendResult(
                     ok=True, mode=mode, early_verdict=refusal, unsupported_class=unsupported, stage1_markdown=derivation,
-                    refusal_reason=f"Unsupported target class {unsupported}: see the capability contract.",
+                    refusal_reason=f"Unsupported target class {unsupported}: see the capability contract. "
+                                   + _stage1_justification(derivation),
                     tier_used=s1_res.tier_used, telemetry={"stage1_tokens": list(stage1_tokens), "capability_refusal": unsupported})
 
     # ---- Stage 2, minimal-core mode: IntentCore draws -> assemble -> adaptive Best-of-N -> typed repair ----
@@ -382,6 +418,8 @@ async def run_frontend(
     # A rejected patch leaves the blueprint unchanged, so recompiling it would reproduce the same diagnostics: the failed
     # attempt's compile result, diagnostic slice and log entry are carried over and only the repair call is retried.
     carried: tuple[Any, Any, dict[str, Any]] | None = None
+    # Transactional repair: the pre-patch state of the last applied patch, restored if the recompile has more diagnostics.
+    last_applied: tuple[IntentBlueprint, Any, Any, dict[str, Any]] | None = None
 
     def _unresolved(cres_: Any, active_bp_: IntentBlueprint, halt_reason_: str) -> FrontendResult:
         reason_ = _classify_unresolved_reason(cres_.diagnostics)
@@ -419,6 +457,20 @@ async def run_frontend(
                 user_prompt=prompt_nfc,
                 locked_symbols=locked_symbols,
             )
+            if last_applied is not None:
+                prev_bp, prev_cres, prev_slc, prev_entry = last_applied
+                last_applied = None
+                if not cres.ok and len(cres.diagnostics) > len(prev_cres.diagnostics):
+                    note = (f"patch rolled back: it raised the diagnostics from {len(prev_cres.diagnostics)} to "
+                            f"{len(cres.diagnostics)}")
+                    _add_outcome(prev_entry, note)
+                    _emit(progress_cb, "nl_repair_rejected", {"attempt": compile_repair_count, "error": note})
+                    bp = prev_bp
+                    last_patch_error = f"{note}; the blueprint was restored. Propose a more conservative patch."
+                    if compile_repair_count >= MAX_REPAIRS:
+                        return _unresolved(prev_cres, prev_bp, f"REPAIR_ROLLED_BACK: {note}")
+                    carried = (prev_cres, prev_slc, prev_entry)
+                    continue
         if cres.ok:
             if cres.early_verdict is not None:
                 return FrontendResult(
@@ -459,7 +511,7 @@ async def run_frontend(
                 locked_equation_ids=locked_equation_ids,
             )
             entry = {
-                "attempt": compile_repair_count + 1,
+                "attempt": len(attempt_log) + 1,
                 "pass": cres.failed_pass or "compile",
                 "fingerprint": slc.diagnostic_fingerprint,
                 "allowed_targets": list(slc.allowed_patch_targets),
@@ -480,7 +532,7 @@ async def run_frontend(
                 f"repair loop stopped ({_stop_reason or 'budget exhausted'})" if stop
                 else "no diagnostic is repairable inside the patch allow-list (Claim Lock / read-only targets)"
             )
-            entry["outcome"] = f"halted: {halt_reason}"
+            _add_outcome(entry, f"halted: {halt_reason}")
             if active_bp.clarification_needed:
                 return FrontendResult(
                     ok=True,
@@ -528,7 +580,7 @@ async def run_frontend(
         recovery_steps.extend(rep_res.recovery_steps)
         if not rep_res.ok or rep_res.parsed is None:
             last_patch_error = rep_res.error or "No valid JSON patch returned"
-            entry["outcome"] = f"repair produced no usable patch: {' '.join(last_patch_error.split())[:120]}"
+            _add_outcome(entry, f"repair {compile_repair_count}: no usable patch ({' '.join(last_patch_error.split())[:120]})")
             _emit(progress_cb, "nl_repair_rejected", {"attempt": compile_repair_count, "error": last_patch_error})
             if compile_repair_count >= MAX_REPAIRS:
                 return _unresolved(cres, active_bp, f"REPAIR_PATCH_REJECTED: {' '.join(last_patch_error.split())[:300]}")
@@ -539,7 +591,7 @@ async def run_frontend(
             patch = BlueprintPatch.model_validate(rep_res.parsed)
         except ValidationError as exc:
             last_patch_error = f"BlueprintPatch schema error: {exc}"
-            entry["outcome"] = "repair patch failed schema validation"
+            _add_outcome(entry, f"repair {compile_repair_count}: patch failed schema validation")
             _emit(progress_cb, "nl_repair_rejected", {"attempt": compile_repair_count, "error": last_patch_error})
             if compile_repair_count >= MAX_REPAIRS:
                 return _unresolved(cres, active_bp, f"REPAIR_PATCH_REJECTED: {' '.join(last_patch_error.split())[:300]}")
@@ -580,13 +632,14 @@ async def run_frontend(
             locked_equation_ids=locked_equation_ids,
         )
         if applied.ok:
+            last_applied = (active_bp, cres, slc, entry)
             bp = applied.blueprint
             drift_log.extend(applied.claim_drift_log)
             last_patch_error = ""
-            entry["outcome"] = "repair patch applied"
+            _add_outcome(entry, f"repair {compile_repair_count}: patch applied")
         else:
             last_patch_error = applied.error
-            entry["outcome"] = f"repair patch rejected: {' '.join(str(applied.error).split())[:300]}"
+            _add_outcome(entry, f"repair {compile_repair_count}: patch rejected ({' '.join(str(applied.error).split())[:300]})")
             _emit(progress_cb, "nl_repair_rejected", {"attempt": compile_repair_count, "error": applied.error})
             if compile_repair_count >= MAX_REPAIRS:
                 return _unresolved(cres, active_bp, f"REPAIR_PATCH_REJECTED: {' '.join(str(applied.error).split())[:300]}")

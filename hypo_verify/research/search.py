@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import html
 import re
 import ssl
 import time
@@ -463,6 +464,16 @@ def _strip_markup(text: str) -> str:
     return _STRIP_HTML_TAGS.sub(" ", text or "")
 
 
+_TITLE_TAGS = re.compile(r"</?[A-Za-z][^<>]*>")  # real tags only: "a < b > c" survives
+
+
+def clean_title(text: str) -> str:
+    """Plain-text title: inline JATS/HTML tags (`<sub>`, `<i>`, `<scp>`...) removed without leaving gaps, entities
+    unescaped (`&amp;` -> `&`), whitespace collapsed."""
+    plain = _TITLE_TAGS.sub("", html.unescape(str(text or "")))
+    return " ".join(html.unescape(plain).split())
+
+
 # Offline fallback: domain constants extracted from a curated aerospace /
 # physics dictionary, used only when every literature API returns 0 hits so
 # the simulation kernel never receives empty parameters.
@@ -613,6 +624,9 @@ class LiteratureResult:
     badge: str = ""                                           # arXiv | OEIS | PubChem | ...
     citation_count: Optional[int] = None
     tldr: str = ""
+
+    def __post_init__(self) -> None:
+        self.title = clean_title(self.title)
 
 
 FetchFn = Callable[[str, float], str]
