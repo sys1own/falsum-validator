@@ -13,6 +13,7 @@ from hypo_verify.ir.provenance import (
     _CLAIM,
     _NUMBER,
     bind_obligation_provenance,
+    normalize_latex_comparators,
     scan_quantitative_clauses,
 )
 from hypo_verify.nl.contracts import DiagnosticItem, IntentBlueprint, IntentClaim
@@ -111,7 +112,7 @@ def _check_comparator_polarity(item: IntentClaim) -> bool:
     if not m:
         return True
     op = m.group(1)
-    q = item.source_quote or ""
+    q = normalize_latex_comparators(item.source_quote or "")
     # Explicit symbol in quote takes precedence
     if ">=" in q or "≥" in q:
         return op in (">=", ">")
@@ -126,6 +127,31 @@ def _check_comparator_polarity(item: IntentClaim) -> bool:
     if _LT_PHRASES.search(q) and not _GT_PHRASES.search(q):
         return op in ("<", "<=")
     return True
+
+
+_SIGN_CONSTRAINT_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?P<sym>[A-Za-z][A-Za-z0-9]*(?:_(?:\{[^}]*\}|[A-Za-z0-9]+))*)\s*(?P<op>>=|≥|\\geq?(?![A-Za-z])|>)\s*0(?![\d.])"
+)
+
+
+def _symbol_key(name: str) -> str:
+    return re.sub(r"[\\_{}$\s]", "", name or "")
+
+
+def _sign_constraint_spans(prompt: str, bp: IntentBlueprint) -> list[tuple[int, int]]:
+    """Spans of ``X > 0`` / ``X >= 0`` restatements that the blueprint already encodes as ``positivity``.
+
+    ``R_L > 0`` is carried by the symbol's ``positivity`` field (``positive`` / ``nonnegative``), not by a numeric
+    literal or a claim; ``>`` needs ``positive`` while ``>=`` is satisfied by either.
+    """
+    positivity = {_symbol_key(s.name): s.positivity for s in bp.symbols}
+    spans: list[tuple[int, int]] = []
+    for m in _SIGN_CONSTRAINT_RE.finditer(prompt):
+        declared = positivity.get(_symbol_key(m.group("sym")), "unspecified")
+        strict = m.group("op") == ">"
+        if declared == "positive" or (declared == "nonnegative" and not strict):
+            spans.append((m.start(), m.end()))
+    return spans
 
 
 def _covered_spans(prompt: str, bp: IntentBlueprint) -> list[tuple[int, int]]:
@@ -148,6 +174,11 @@ def _covered_spans(prompt: str, bp: IntentBlueprint) -> list[tuple[int, int]]:
             spans.append((m.start(), m.end()))
     for m in re.finditer(r"\bover\s+[A-Za-z]\s+in\s*\[[^\]]+\]", prompt):
         spans.append((m.start(), m.end()))
+    # "... maximum power over $R_L > 0$": a quantification domain written as a math relation after "over".
+    # (A threshold such as "over $100$" starts with a digit and is deliberately not matched.)
+    for m in re.finditer(r"\bover\s+\$(?!\s*[-+−]?\s*\d)[^$]*\$", prompt):
+        spans.append((m.start(), m.end()))
+    spans.extend(_sign_constraint_spans(prompt, bp))
     # Spans of definitional equation assignments like `u(t) = 0.5 mM/s`, `T_C = 37`, `A(0) = 8.0`
     for m in re.finditer(r"[A-Za-z][A-Za-z0-9_]*(?:\([^)]*\))?\s*=\s*[^,.;\n]+", prompt):
         spans.append((m.start(), m.end()))
@@ -301,8 +332,9 @@ def check_fidelity(
             (m.start(), m.end())
             for m in re.finditer(r"~\s*[+\-]?(?:\d+(?:\.\d+)?(?:[eE][+\-]?\d+|\^\d+)?)", prompt)
         ]
+        sign_spans = _sign_constraint_spans(prompt, blueprint)
         for m in _ATTACHED_NUM_RE.finditer(prompt):
-            if _span_overlaps_any(m.start(), m.end(), approx_spans):
+            if _span_overlaps_any(m.start(), m.end(), approx_spans + sign_spans):
                 continue
             raw_num = m.group(1) or m.group(2)
             if not raw_num:

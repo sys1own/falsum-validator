@@ -15,6 +15,10 @@ ASCII name | role | unit exactly as the user wrote it (mV, mM/s, uF/cm^2, degC, 
 condition | domain bounds | provenance (user_explicit, literature_standard, assumed_default, derived).
 Keep the user's units and numbers. Never convert units; the compiler does that.
 Use R_gas, F_far, k_B, c_light, N_A, g_0, h_planck, hbar, sigma_SB for physical constants.
+A quantity the question searches over ("does there exist X in [a, b] and Y > 0 such that ...") is a free
+parameter: role parameter, with its domain bounds and no defining equation. Everything computed from the
+parameters (powers, efficiencies, maxima) is a derived output with an algebraic definition in section 3.
+The prompt may contain LaTeX (\ge, \Omega, $...$); read it as mathematics and keep user quotes verbatim.
 
 ## 3. Governing Equations
 One relation per line, in ASCII:
@@ -35,6 +39,8 @@ Put every quantitative or behavioural statement from the user in exactly one buc
 - DEFINITIONAL_IDENTITY: unit conversion or definition that is true by construction.
 - REQUESTED_QUANTITY: something to compute, with no assertion.
 A yes/no question that states no numeric threshold is a REQUESTED_QUANTITY. Do not invent a threshold.
+A yes/no or existence question that DOES state numeric thresholds ("does any x reach eta >= 0.80") asserts a
+testable claim: it is a HYPOTHESIS_CLAIM quoting those thresholds, never a REQUESTED_QUANTITY.
 For claims about all times, peaks, minima or time windows, name the trajectory quantity needed
 (minimum, maximum or final value of which state).
 

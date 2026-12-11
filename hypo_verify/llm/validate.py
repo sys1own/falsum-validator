@@ -11,6 +11,7 @@ from ..config import (
     Tier,
     resolve_tier_model_source,
 )
+from . import _http_compat as http_compat
 from .clients import models_url
 from .errors import extract_upstream_error, redact_secrets
 
@@ -98,7 +99,7 @@ def validate_provider(
     http = client or httpx.Client(timeout=30.0)
     try:
         resp = http.get(url, headers={"Authorization": f"Bearer {api_key}"})
-    except httpx.HTTPError as exc:
+    except http_compat.transport_exceptions() as exc:
         result["error"] = redact_secrets(f"{provider} validation request failed: {exc}", api_key)
         return result
     finally:

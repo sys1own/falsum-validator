@@ -20,6 +20,7 @@ from typing import Any, Dict, List, Optional
 import httpx
 
 from hypo_verify.config import Tier, env_get, resolve_tier_model
+from hypo_verify.llm import _http_compat as http_compat
 from hypo_verify.llm.errors import (
     LLMProviderError,
     builder_transport_active,
@@ -78,7 +79,7 @@ class DeepSeekChatClient:
             self._client = OpenAI(
                 api_key=self.api_key,
                 base_url=self.base_url,
-                timeout=httpx.Timeout(90.0, connect=20.0),
+                timeout=http_compat.build_timeout(90.0, connect=20.0),
                 max_retries=0,
             )
         return self._client
@@ -86,7 +87,7 @@ class DeepSeekChatClient:
     # -- error mapping ---------------------------------------------------------
 
     def _map_error(self, exc: Exception) -> Optional[LLMProviderError]:
-        """Map OpenAI SDK / httpx exceptions to the shared LLMProviderError."""
+        """Map OpenAI SDK / httpx / httpx2 exceptions to the shared LLMProviderError."""
         try:
             import openai  # noqa: PLC0415
         except ImportError:  # pragma: no cover - openai is a required dependency
@@ -112,13 +113,13 @@ class DeepSeekChatClient:
                 upstream_message=f"{type(exc).__name__}: {exc}", retryable=True,
                 api_key=self.api_key,
             )
-        if isinstance(exc, httpx.TimeoutException):
+        if http_compat.is_timeout_error(exc):
             return LLMProviderError(
                 DEEPSEEK_PROVIDER, self.model, status_code=None,
                 upstream_message=f"Request timed out: {exc}", retryable=True,
                 api_key=self.api_key,
             )
-        if isinstance(exc, httpx.HTTPError):
+        if http_compat.is_transport_error(exc):
             return LLMProviderError(
                 DEEPSEEK_PROVIDER, self.model, status_code=None,
                 upstream_message=f"Transport error: {exc}", retryable=True,
@@ -163,7 +164,7 @@ class DeepSeekChatClient:
             try:
                 client = self._openai_client()
                 if not self._injected_client:
-                    client = client.with_options(timeout=httpx.Timeout(idle_timeout, connect=20.0), max_retries=0)
+                    client = client.with_options(timeout=http_compat.build_timeout(idle_timeout, connect=20.0), max_retries=0)
                 if builder_transport_active() and callable(getattr(client, "with_options", None)):
                     client = client.with_options(max_retries=0)
                 if not self._injected_client:
@@ -486,7 +487,7 @@ def validate_api_key(api_key: str, base_url: Optional[str] = None,
     http = client or httpx.Client(timeout=30.0)
     try:
         resp = http.get(f"{base}/models", headers={"Authorization": f"Bearer {api_key}"})
-    except httpx.HTTPError as exc:
+    except http_compat.transport_exceptions() as exc:
         return {"valid": False, "error": f"DeepSeek validation request failed: {exc}", "models": []}
     finally:
         if owns_client:

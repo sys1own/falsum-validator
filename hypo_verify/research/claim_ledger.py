@@ -93,8 +93,8 @@ class ClaimLedger:
 
 _NUM_RE = r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?"
 
-_INTERVAL_RE = re.compile(
-    rf"\b([A-Za-z][A-Za-z0-9_]{{0,24}})\s*(?:in|∈)\s*\[\s*({_NUM_RE})\s*,\s*({_NUM_RE})\s*\]"
+_INTERVAL_RE = re.compile(  # "x in [a, b]", "x ∈ [a, b]" and the LaTeX form "$X_M \\in [a, b]$"
+    rf"\b([A-Za-z][A-Za-z0-9_]{{0,24}}(?:_\{{[A-Za-z0-9_,]+\}})?)\s*(?:in|∈|\\in)\s*\[\s*({_NUM_RE})\s*,\s*({_NUM_RE})\s*\]"
 )
 _PROSE_INTERVAL_RE = re.compile(
     rf"\b([A-Za-z][A-Za-z0-9_]{{0,24}})\s+(?:between\s+({_NUM_RE})\s+and\s+({_NUM_RE})|"
@@ -105,9 +105,41 @@ _PINNED_ASSIGN_RE = re.compile(
     rf"\b([A-Za-z][A-Za-z0-9_]{{0,24}})\s*=\s*({_NUM_RE})\s*(?:/\s*(day|days|hr|hour|hours|min|s|sec|yr|year|years)\b|(K|kg|m|s|W|J|Pa|Hz|V|mV|mol|F/m\^?2|W/\(m\^?2\*?K\)|GtC|%))?"
 )
 
-_CLAIM_CMP_RE = re.compile(
-    rf"\b([A-Za-z][A-Za-z0-9_]{{0,24}})\s*(<=|>=|<|>)\s*({_NUM_RE})\s*(%|K|W|nW|mV|V)?"
+_CLAIM_CMP_RE = re.compile(  # also Unicode and LaTeX relations: ≥ ≤ \\ge \\geq \\le \\leq
+    rf"\b([A-Za-z][A-Za-z0-9_]{{0,24}})\s*(<=|>=|<|>|≥|≤|\\geq?(?![A-Za-z])|\\leq?(?![A-Za-z]))\s*({_NUM_RE})\s*(%|K|W|nW|mV|V)?"
 )
+_CMP_ASCII = {"≥": ">=", "≤": "<=", "\\ge": ">=", "\\geq": ">=", "\\le": "<=", "\\leq": "<="}
+
+
+def symbol_key(name: str) -> str:
+    """Spelling-insensitive symbol identity: ``R_L``, ``R_{L}`` and ``RL`` are the same quantity."""
+    return re.sub(r"[\\_{}$\s]", "", name or "")
+
+
+def resolve_symbol(name: str, candidates: Iterable[str]) -> Optional[str]:
+    """Return the declared symbol spelled like ``name`` (exact match first, then ignoring ``_``/braces)."""
+    names = list(candidates)
+    if name in names:
+        return name
+    key = symbol_key(name)
+    return next((c for c in names if symbol_key(c) == key), None)
+
+
+def clause_implied_by_domain(clause: "ClaimClause", box: Mapping[str, Sequence[float]]) -> bool:
+    """True when the declared domain already guarantees the clause (a restated ``R_L > 0`` for ``R_L`` in [0.1, 1000]).
+
+    Such a clause is an operating-domain statement, not a falsifiable hypothesis; a genuine claim whose
+    bound the domain does not guarantee is never implied.
+    """
+    name = resolve_symbol(clause.symbol_hint or "", box.keys())
+    if name is None or len(box[name]) != 2:
+        return False
+    lo, hi = float(box[name][0]), float(box[name][1])
+    t, op = clause.threshold, clause.comparator
+    return (
+        (op == ">" and lo > t) or (op == ">=" and lo >= t)
+        or (op == "<" and hi < t) or (op == "<=" and hi <= t)
+    )
 
 _EXPLICIT_CLAIM_PREFIX_RE = re.compile(
     r"\b(?:claim|hypothesis)\s*(?:is(?:\s+that)?\s+|:\s*)$",
@@ -191,6 +223,7 @@ def extract_claim_ledger(prompt: str) -> ClaimLedger:
 
     for m_cmp in _CLAIM_CMP_RE.finditer(text):
         sym, op, num_s, unit = m_cmp.group(1), m_cmp.group(2), m_cmp.group(3), m_cmp.group(4)
+        op = _CMP_ASCII.get(op, op)
         if sym.lower() in {
             "if", "and", "or", "for", "over", "t",
             "n_steps", "steps", "max_steps", "min_steps",
@@ -281,6 +314,9 @@ def user_locked_constants(ledger: ClaimLedger, symbols: Iterable[str]) -> Dict[s
     for lit in ledger.pinned_literals:
         pinned_by_sym.setdefault(lit.symbol, lit)
         pinned_by_sym.setdefault(lit.symbol.lower(), lit)
+    pinned_by_key = {}
+    for lit in ledger.pinned_literals:
+        pinned_by_key.setdefault(symbol_key(lit.symbol).lower(), lit)  # "R_1" in the prompt == "R1" in the model
 
     locked = {}
     for sym in symbols:
@@ -291,6 +327,8 @@ def user_locked_constants(ledger: ClaimLedger, symbols: Iterable[str]) -> Dict[s
             # Also match unit-suffixed names like T_hot_K -> T_hot
             base = re.sub(r"_(?:K|s|m|kg|W|J|Pa|V|Hz|mol)$", "", sym)
             lit = pinned_by_sym.get(base) or pinned_by_sym.get(base.lower())
+        if lit is None:
+            lit = pinned_by_key.get(symbol_key(sym).lower())
         if lit is None:
             continue
         locked[sym] = lit.si_value
@@ -454,6 +492,8 @@ def verify_claim_fidelity(
     all_hyp_text = " ".join(str(ob.get("expression") or "") for ob in hyp_obs)
     hyp_nums = [float(x) for x in re.findall(_NUM_RE, all_hyp_text)]
     for clause in ledger.claim_clauses:
+        if clause_implied_by_domain(clause, box):
+            continue
         matched = any(
             math.isclose(n, clause.threshold, rel_tol=1e-3, abs_tol=1e-6)
             for n in hyp_nums

@@ -431,12 +431,12 @@ class HypothesisPipeline:
             for q in queries:
                 await self._emit("search_log", "query", {**tag, "query": q, "results": 0, "note": "search client disabled"})
             return []
-        from .search import is_numerical_method_query, strip_internal_diagnostic_tokens
+        from .search import is_numerical_method_query, strip_internal_diagnostic_tokens, strip_math_markup
         bp = self.blueprint
         bp_text = f"{bp.research_prompt} {bp.title} {bp.falsifiable_hypothesis}" if bp is not None else ""
         out: List[Dict[str, Any]] = []
         for q in queries:
-            q = strip_internal_diagnostic_tokens(q)
+            q = strip_internal_diagnostic_tokens(strip_math_markup(q))
             if not q:
                 continue
             await self._emit("search_log", "query", {**tag, "query": q})

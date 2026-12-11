@@ -358,22 +358,19 @@ def generate_comprehensive_research_report(
     # -- 6. Process notes & execution log ------------------------------------
     lines.append("## 6. Process Notes & Execution Log")
     lines.append("")
-    lines.append("1. **Ingest** — live literature retrieval (arXiv/OpenAlex/Wikipedia) "
-                 "for the blueprint search queries; hits cached under `research/literature_cache/`.")
-    lines.append("2. **GoI_Plan** — accretive stage synthesis coupling the pinned "
-                 "layers of the unified module.")
-    lines.append("3. **SMT_Concolic_Verify** — Z3 consistency check of every contract "
-                 "invariant set before execution.")
-    lines.append("4. **Sandbox_Execute** — transpiled C++20 kernels compiled with "
-                 "`-O3 -std=c++20 -fPIC -shared` and executed in an air-gapped, "
-                 "resource-limited subprocess (zero-copy `SimulationBuffer`).")
-    lines.append("5. **Reflex_Heal / Adjoint_Commit_or_Rollback** — falsified or "
-                 "diverged candidates are rolled back stage-scoped; only passing "
-                 "layers are pinned as checkpoints.")
+    lines.append("1. **Ingest** — bounded literature retrieval for the sanitized search queries; "
+                 "hits are cached under `.hypo/literature_cache/`.")
+    lines.append("2. **Plan** — the natural-language compiler lowers the request to a sealed SciIR "
+                 "blueprint; every claim keeps its verbatim prompt quote.")
+    lines.append("3. **SMT** — Z3 consistency check of every contract invariant set before execution.")
+    lines.append("4. **Execute** — the candidate kernel passes an AST allow-list and runs in an "
+                 "isolated child process with a resource limit; it is never executed in-process.")
+    lines.append("5. **Epistemic gates** — eight fail-closed gates decide the verdict; falsified or "
+                 "diverged candidates are rolled back and only passing layers are pinned.")
     lines.append("")
     lines.append("---")
     lines.append("_Generated deterministically from "
-                 + ("certified " if is_certified else "sandbox ")
+                 + ("certified " if is_certified else "kernel ")
                  + "telemetry; no values are extrapolated._")
     return "\n".join(lines)
 

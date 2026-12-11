@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Protocol, Tuple
 import httpx
 
 from ..config import PROVIDER_KEY_ENVS, Tier, env_get, resolve_tier_model
+from . import _http_compat as http_compat
 from .errors import (
     LLMProviderError,
     call_with_retries,
@@ -144,13 +145,13 @@ class ChatLLMClient:
         try:
             with httpx.Client(timeout=120.0, transport=self._transport) as client:
                 resp = client.post(self.base_url, headers=self._headers(), json=payload)
-        except httpx.TimeoutException as exc:
+        except http_compat.timeout_exceptions() as exc:
             raise LLMProviderError(
                 self.provider, self.model, status_code=None,
                 upstream_message=f"Request timed out: {exc}", retryable=True,
                 api_key=self.api_key,
             ) from exc
-        except httpx.HTTPError as exc:
+        except http_compat.transport_exceptions() as exc:
             raise LLMProviderError(
                 self.provider, self.model, status_code=None,
                 upstream_message=f"Transport error: {exc}", retryable=True,

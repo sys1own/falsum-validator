@@ -43,7 +43,11 @@ _LAG_RE = re.compile(
 _BAD_LAG_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_]*\s*\[[^\]]*\]")
 _BARE_LOG_RE = re.compile(r"\blog\s*\(")
 _LATEX_RE = re.compile(r"\\[A-Za-z]+|\$")
-_IMPLICIT_MUL_RE = re.compile(r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?\s*(?![eE][+\-]?\d)[A-Za-z_]")
+# A number followed by an identifier is implicit multiplication ("2x", "2 x"); a following boolean keyword is not
+# ("eta >= 0.80 and ...").
+_IMPLICIT_MUL_RE = re.compile(
+    r"(?<![A-Za-z0-9_.])\d+(?:\.\d+)?\s*(?![eE][+\-]?\d)(?!(?:and|or|not|in|is|if|else)(?![A-Za-z0-9_]))[A-Za-z_]"
+)
 _DUNDER_IDENT_RE = re.compile(r"\b[A-Za-z0-9_]*__[A-Za-z0-9_]*\b")
 _SPATIAL_OPS = frozenset({"lap", "ddx", "ddy", "ddz"})
 _BUILTIN_MATH_CONSTS = frozenset({"pi", "e"})

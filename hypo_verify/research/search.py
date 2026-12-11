@@ -662,6 +662,58 @@ _OFF_DOMAIN_CLINICAL_RE = re.compile(
 )
 
 
+# -- LaTeX-safe query construction ---------------------------------------------------------------------------
+_MATH_SPAN_RE = re.compile(r"\$\$.+?\$\$|\$[^$]*\$|\\\(.+?\\\)|\\\[.+?\\\]", re.S)
+_LATEX_CMD_RE = re.compile(r"\\[A-Za-z]+\*?(?:\s*\{[^{}]*\})*")
+_MATH_RESIDUE_RE = re.compile(r"[\\${}^]|_(?=\w)")
+_NUMERIC_ASSIGN_RE = re.compile(r"\b\w+(?:_\w+)?\s*(?:=|>=|<=|<|>|\u2208|\u2265|\u2264)\s*[\[(]?[-+]?\d[\d.,eE+\-\s]*[\])]?")
+_QUERY_STOPWORDS = frozenset((
+    "a an the of and or to in on at for with without its it is are be been being does do did there exist exists any "
+    "pair that this these those which what when where whether over under such as by from into than then also "
+    "consider suppose assume given using use find determine show prove check simultaneously achieve achieves "
+    "achievable operating exact fixed positive negative all each every some can could would should may might "
+    "per via vs versus not no yes if else while both either neither other another same".split()))
+
+
+def strip_math_markup(text: str) -> str:
+    """Remove LaTeX math (``$...$``, ``\\(...\\)``, ``\\command{...}``) and stray delimiters from prose.
+
+    Idempotent and safe on clean text. Applied to every literature query so a prompt-derived query can never reach
+    a connector, a log line or the UI as raw markup such as ``$V_s = 10\\``.
+    """
+    cleaned = _MATH_SPAN_RE.sub(" ", text or "")
+    cleaned = _LATEX_CMD_RE.sub(" ", cleaned)
+    cleaned = _MATH_RESIDUE_RE.sub(" ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def sanitize_literature_query(text: str, *, max_words: int = 12, max_chars: int = 120) -> str:
+    """A short keyword query from a (possibly LaTeX-heavy) hypothesis.
+
+    Math spans, LaTeX commands and numeric assignments are removed; the remaining alphabetic domain terms are kept
+    in order, de-duplicated, stripped of function words, and cut on a word boundary, never mid-token.
+    """
+    prose = strip_math_markup(text)
+    prose = _NUMERIC_ASSIGN_RE.sub(" ", prose)
+    words: List[str] = []
+    seen: set = set()
+    for raw in re.findall(r"[A-Za-z][A-Za-z\-]*[A-Za-z]|[A-Za-z]{2,}", prose):
+        low = raw.lower()
+        if low in _QUERY_STOPWORDS or len(low) < 3 or low in seen:
+            continue
+        seen.add(low)
+        words.append(raw)
+        if len(words) >= max_words:
+            break
+    query = ""
+    for word in words:
+        candidate = f"{query} {word}".strip()
+        if len(candidate) > max_chars:
+            break
+        query = candidate
+    return query
+
+
 def strip_internal_diagnostic_tokens(text: str) -> str:
     """Remove internal hypo-verify diagnostic tokens and raw unit/sci-notation noise from search queries."""
     cleaned = _INTERNAL_DIAG_RE.sub(" ", text or "")
@@ -713,7 +765,7 @@ class LiteratureSearchClient:
         word canonical concept only. Diagnostics land in
         ``self.last_query_meta`` for ``search_log`` telemetry.
         """
-        raw_query = strip_internal_diagnostic_tokens((query or "").strip())
+        raw_query = strip_internal_diagnostic_tokens(strip_math_markup((query or "").strip()))
         started = time.perf_counter()
         # Pass 1: cleaned, de-pluralized, hyphen-normalized FULL query.
         # Short planner queries (<=5 terms) keep every technical token;
@@ -1498,7 +1550,8 @@ async def retrieve_before_sealing(
     if client is None or getattr(client, "offline", False):
         return [], compute_literature_digest([]), "DISABLED"
 
-    await _emit_search("query", {"query": question[:200], "stage": "pre_seal"})
+    clean_query = sanitize_literature_query(question) or strip_math_markup(question)[:120]
+    await _emit_search("query", {"query": clean_query, "stage": "pre_seal"})
     # Clone per-call client for thread safety (search() mutates _channel_raw/_channel_errors)
     eff_timeout = min(float(getattr(client, "timeout", deadline_s) or deadline_s), float(deadline_s))
     per_call = LiteratureSearchClient(
@@ -1512,16 +1565,16 @@ async def retrieve_before_sealing(
 
     try:
         raw_hits = await asyncio.wait_for(
-            asyncio.to_thread(per_call.search, question, 5, None, question),
+            asyncio.to_thread(per_call.search, clean_query, 5, None, strip_math_markup(question)),
             timeout=float(deadline_s),
         )
     except asyncio.TimeoutError:
         digest = compute_literature_digest([])
-        await _emit_search("query_done", {"count": 0, "status": "DEADLINE", "literature_digest": digest})
+        await _emit_search("query_done", {"query": clean_query, "count": 0, "status": "DEADLINE", "literature_digest": digest})
         return [], digest, "DEADLINE"
     except Exception as exc:  # noqa: BLE001
         digest = compute_literature_digest([])
-        await _emit_search("query_done", {"count": 0, "status": "ERROR", "error": str(exc)[:200], "literature_digest": digest})
+        await _emit_search("query_done", {"query": clean_query, "count": 0, "status": "ERROR", "error": str(exc)[:200], "literature_digest": digest})
         return [], digest, "ERROR"
 
     import dataclasses as _dc
@@ -1538,8 +1591,10 @@ async def retrieve_before_sealing(
             d = None
         if d is not None:
             items.append(d)
-            await _emit_search("paper", {"source": d.get("source"), "title": d.get("title"), "url": d.get("url")})
+            await _emit_search("paper", {"query": clean_query, "source": d.get("source"), "badge": d.get("badge") or d.get("source"),
+                                         "title": str(d.get("title") or "")[:200], "year": d.get("year"), "url": d.get("url")})
     digest = compute_literature_digest(items)
     status = "OK" if items else "EMPTY"
-    await _emit_search("query_done", {"count": len(items), "status": status, "literature_digest": digest})
+    await _emit_search("query_done", {"query": clean_query, "count": len(items), "results": len(items), "status": status,
+                                      "literature_digest": digest})
     return items, digest, status

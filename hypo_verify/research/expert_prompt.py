@@ -70,7 +70,20 @@ def clean_prompt_text(raw: Any) -> str:
     return whole.group(1).strip() if whole else text
 
 
-async def generate_expert_research_prompt(
+_FAILURE_TEXT_RE = re.compile(
+    r"^\s*(?:request failed:|expert prompt synthesis failed|research plan synthesis failed|"
+    r"run (?:inconclusive_unverified|failed)\b|invalid timeout:)", re.IGNORECASE)
+
+
+def looks_like_failure_text(text: object) -> bool:
+    """True for text that is an error message rather than a hypothesis or an expert prompt.
+
+    A planning failure must never be able to flow back into the editable prompt field or be submitted as a run.
+    """
+    return bool(_FAILURE_TEXT_RE.match(str(text or "")))
+
+
+async def _generate_expert_research_prompt(
     question: str,
     llm_complete: Optional[Callable[[str], Awaitable[Any]]] = None,
     extra_context: str = "",
@@ -119,3 +132,11 @@ async def generate_expert_research_prompt(
             raise RuntimeError("expert prompt synthesis failed: empty expert_prompt")
         return {"feasibility": feasibility, "expert_prompt": text[:8000], "source": "llm_text"}
     return {"feasibility": feasibility, "expert_prompt": expert_prompt, "source": "llm"}
+
+
+async def generate_expert_research_prompt(question, llm_complete=None, extra_context=""):
+    """Public entry point: :func:`_generate_expert_research_prompt` plus the failure-text guard."""
+    result = await _generate_expert_research_prompt(question, llm_complete, extra_context)
+    if looks_like_failure_text(result.get("expert_prompt")):
+        raise RuntimeError("expert prompt synthesis failed: the provider returned an error message instead of a prompt")
+    return result

@@ -71,3 +71,73 @@ def test_claim_lock_changes_if_symbol_unit_changes() -> None:
             s["unit"] = "mol/L"
     bp2 = blueprint_from_wire(bp2_d, mode="research")
     assert compute_claim_lock(bp1) != compute_claim_lock(bp2)
+
+
+# -- LaTeX-typeset prompts (live regression: resonant wireless-power-transfer hypothesis) ---------------------------
+
+_LATEX_PROMPT = (
+    r"Take positive resistive load $R_L > 0\ \Omega$. The maximum achievable load power over $R_L > 0$ is $P_{L,\max}$. "
+    r"Does there exist any pair that simultaneously achieves $\eta \ge 0.80$ and $P_L \ge 0.80\,P_{L,\max}$?"
+)
+
+
+def test_latex_relation_commands_are_quantitative_clauses():
+    from hypo_verify.ir.provenance import scan_quantitative_clauses
+
+    numbers = [(c.comparator, c.number_text) for c in scan_quantitative_clauses(_LATEX_PROMPT)]
+    assert (r"\ge", "0.80") in numbers and numbers.count((r"\ge", "0.80")) == 2, numbers
+
+
+def test_latex_comparators_normalize_and_do_not_swallow_other_commands():
+    from hypo_verify.ir.provenance import normalize_latex_comparators
+
+    assert normalize_latex_comparators(r"a \ge 1, b \leq 2, c \neq 3, d \gt 4") == "a ≥ 1, b ≤ 2, c ≠ 3, d > 4"
+    assert normalize_latex_comparators(r"\left( \neg x \right) \gets y") == r"\left( \neg x \right) \gets y"
+
+
+def test_over_a_math_relation_does_not_double_count_the_same_number():
+    from hypo_verify.ir.provenance import scan_quantitative_clauses
+
+    clauses = scan_quantitative_clauses(r"maximum load power over $R_L > 0$ is finite")
+    assert [c.comparator for c in clauses] == [">"], clauses
+    # a genuine "over <number>" threshold is still a clause
+    assert [c.comparator for c in scan_quantitative_clauses("temperature stays over 350 K")] == ["over"]
+
+
+def test_latex_ge_claim_quote_binds_as_hypothesis_target():
+    from hypo_verify.ir.provenance import bind_obligation_provenance
+
+    quote = r"$\eta \ge 0.80$"
+    bound = bind_obligation_provenance(
+        _LATEX_PROMPT,
+        {"id": "c1", "expression": "eta >= 0.80",
+         "provenance": {"origin": "USER_PROMPT", "quote": quote, "thresholds": ["0.80"]}},
+        question_kind="HYPOTHESIS",
+    )
+    assert bound["obligation_class"] == "HYPOTHESIS_TARGET" and bound["prompt_span"]
+
+
+def test_latex_ge_quote_cannot_flip_polarity():
+    from hypo_verify.nl.fidelity import _check_comparator_polarity
+
+    class _Item:
+        predicate_expr = "eta <= 0.80"
+        source_quote = r"$\eta \ge 0.80$"
+
+    assert _check_comparator_polarity(_Item()) is False
+    _Item.predicate_expr = "eta >= 0.80"
+    assert _check_comparator_polarity(_Item()) is True
+
+
+def test_positivity_declaration_covers_a_restated_sign_constraint():
+    from hypo_verify.nl.fidelity import _sign_constraint_spans
+
+    bp = blueprint_from_wire(TRACE1, mode="research")
+    target = bp.symbols[0]
+    prompt = f"Take positive load ${target.name} > 0$ and also {target.name} >= 0 here, plus Z_unknown > 0."
+    declared = bp.model_copy(update={"symbols": [target.model_copy(update={"positivity": "positive"}), *bp.symbols[1:]]})
+    nonneg = bp.model_copy(update={"symbols": [target.model_copy(update={"positivity": "nonnegative"}), *bp.symbols[1:]]})
+    plain = bp.model_copy(update={"symbols": [target.model_copy(update={"positivity": "unspecified"}), *bp.symbols[1:]]})
+    assert len(_sign_constraint_spans(prompt, declared)) == 2   # '>' and '>=' both satisfied by "positive"
+    assert len(_sign_constraint_spans(prompt, nonneg)) == 1     # strict '>' is NOT implied by "nonnegative"
+    assert _sign_constraint_spans(prompt, plain) == []          # undeclared sign constraints stay checked

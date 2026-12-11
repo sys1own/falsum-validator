@@ -666,7 +666,13 @@ def sciir_to_research_blueprint(
 
     control_names = {s.name for s in symbols_sorted if s.role in (SlotRole.CONSTANT, SlotRole.CONTROL_PARAM)}
     locked = user_locked_constants(ledger, control_names)
-    claim_bounds = {name: list(bounds) for name, bounds in ledger.intervals.items() if name in sym_names}
+    from hypo_verify.research.claim_ledger import resolve_symbol
+
+    claim_bounds: dict[str, list[float]] = {}
+    for iv_name, bounds in ledger.intervals.items():
+        declared = resolve_symbol(iv_name, sym_names)  # "$X_M \\in [2, 20]$" binds to a symbol declared as X_M or XM
+        if declared is not None:
+            claim_bounds[declared] = list(bounds)
 
     for idx, s in enumerate(symbols_sorted):
         si_dim = [

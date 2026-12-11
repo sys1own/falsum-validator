@@ -1625,6 +1625,34 @@ def _worst_tier(results: Sequence[QueryResult]) -> Tier:
     return max((r.z3_tier_used for r in results), key=order.index, default="UNKNOWN")
 
 
+def _with_derived_enclosures(ihcg: IhcgGraph, claim_box: Mapping[str, tuple[float, float]]) -> dict[str, tuple[float, float]]:
+    """Add outward-rounded interval enclosures of the ALGEBRAIC observables over the claim box.
+
+    A claim such as ``(P_L / P_Lmax) >= 0.8`` names derived symbols that the claim box does not bound; a free divisor
+    can be zero, so the query would be undecidable. The enclosure is sound (never narrower than the true range) and is
+    taken over the *claim* box, so it cannot turn a claim into a tautology of a tighter certified box. Symbols whose
+    enclosure cannot be computed stay unbounded, as before.
+    """
+    box = dict(claim_box)
+    algebraic = {n: e for n, e in ihcg.equations.items() if e.kind == "ALGEBRAIC" and n not in box}
+    for _ in range(max(1, len(algebraic))):
+        progressed = False
+        for name, eq in algebraic.items():
+            if name in box:
+                continue
+            try:
+                enclosure = _iv(_parse(eq.expression), box)
+                lo, hi = float(enclosure.lo), float(enclosure.hi)
+            except Exception:
+                continue
+            if math.isfinite(lo) and math.isfinite(hi):
+                box[name] = (lo, hi)
+                progressed = True
+        if not progressed:
+            break
+    return box
+
+
 def _classify(
     ihcg: IhcgGraph,
     claims: Sequence[str],
@@ -1642,13 +1670,14 @@ def _classify(
     base = _and(ihcg.environmental_assumptions)
     hypothesis = _and(claims)
     claim_box = ihcg.effective_claim_bounds()
+    derived_claim_box = _with_derived_enclosures(ihcg, claim_box) if ihcg.claim_bounds is not None else claim_box
     queries = {}
     def query(name, clauses, witness=True):
         expression = _and(clauses)
         if ihcg.claim_bounds is None:
             queries[name] = solve_query(expression, claim_box, witness=witness, _deadline=deadline)
         else:
-            queries[name] = solve_claim_query(expression, claim_box, _deadline=deadline)
+            queries[name] = solve_claim_query(expression, derived_claim_box, _deadline=deadline)
     query("Q1", [base]); query("Q2", [base, hypothesis]); query("Q3", [base, f"not ({hypothesis})"])
     redundant = []
     for i, claim in enumerate(claims):

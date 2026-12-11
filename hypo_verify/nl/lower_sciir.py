@@ -8,7 +8,7 @@ import math
 import re
 from typing import Any
 
-from hypo_verify.ir.expr_ast import BoolN, Cmp, Cond, Expr
+from hypo_verify.ir.expr_ast import BoolN, Cmp, Cond, Expr, expr_free_symbols
 from hypo_verify.ir.ihcg_bridge import (
     SealedSciIR,
     domain_commit_raw,
@@ -719,7 +719,9 @@ def lower_to_sciir(
             lhs_text = _render_obligation_side(cmp_node.lhs)
             rhs_text = _render_obligation_side(cmp_node.rhs)
 
-            if claim_unit_parse is not None:
+            # The claim unit is the unit of a threshold literal (`T >= 350` in K). A comparison whose right side is itself
+            # built from symbols (`P_L >= 0.8 * P_Lmax`) carries its own dimension; the typechecker verifies both sides agree.
+            if claim_unit_parse is not None and not expr_free_symbols(cmp_node.rhs):
                 from hypo_verify.ir.expr_ast import Sym as _Sym
 
                 if isinstance(cmp_node.lhs, _Sym) and cmp_node.lhs.name in sym_units:

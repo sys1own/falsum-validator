@@ -45,6 +45,31 @@ class NormalizationResult:
     ledger_notes: tuple[str, ...]
 
 
+_MULTI_REF_SPLIT = re.compile(r"\s*(?:[,;|/\n]|\s+and\s+|\s+&\s+)\s*", re.IGNORECASE)
+
+
+def _split_multi_refs(ref: str) -> list[str]:
+    """Split one ``symbol_or_eq_ref`` that names several targets (separated by ``,`` ``;`` ``|`` ``/`` ``and`` ``&``).
+
+    Models routinely pack several targets into the single-string wire field; each target then gets its own entry.
+    """
+    return [part.strip() for part in _MULTI_REF_SPLIT.split(ref or "") if part.strip()]
+
+
+_COLLECTIVE_EQ_RE = re.compile(r"^(?:all|every|each)(?:\s+of)?(?:\s+the)?\s+(?:governing\s+|model\s+)?(?:equations?|eqs?|relations)$", re.I)
+_COLLECTIVE_SYM_RE = re.compile(r"^(?:all|every|each)(?:\s+of)?(?:\s+the)?\s+(?:model\s+)?(?:symbols?|variables?|parameters?|constants?|quantities)$", re.I)
+
+
+def _expand_collective_ref(ref: str, equation_ids: list[str], symbol_names: list[str]) -> list[str]:
+    """Resolve a collective reference ("all equations", "every parameter") to the concrete ids it stands for."""
+    text = " ".join((ref or "").split())
+    if _COLLECTIVE_EQ_RE.match(text):
+        return list(equation_ids)
+    if _COLLECTIVE_SYM_RE.match(text):
+        return list(symbol_names)
+    return [text] if text else []
+
+
 def _strip_stray_dollars(s: str) -> str:
     return unicodedata.normalize("NFC", s).replace("$", "").strip()
 
@@ -351,11 +376,12 @@ def normalize_blueprint(
             norm_functionals.append(fn)
     functionals = norm_functionals
 
-    # Expand comma-separated assumptions_ledger refs (e.g. "T_env, k") losslessly
+    # Expand multi-target assumptions_ledger refs ("T_env, k", "eq_a; eq_b", "R_1 and R_2") losslessly
     expanded_assumptions: list[IntentAssumption] = []
     seen_asm_ids: set[str] = set()
     for a in assumptions:
-        parts = [p.strip() for p in a.symbol_or_eq_ref.split(",") if p.strip()]
+        parts = [q for part in _split_multi_refs(a.symbol_or_eq_ref)
+                 for q in _expand_collective_ref(part, [e.id for e in equations], [x.name for x in symbols])]
         if len(parts) <= 1:
             aid = a.id
             suffix = 2

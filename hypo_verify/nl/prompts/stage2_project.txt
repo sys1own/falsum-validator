@@ -14,10 +14,19 @@ RULES
    id A_min, op min, target A) and write predicate_expr against that id. Set time_scope.
 5. Piecewise: one equation per regime with the same lhs and its own regime_condition, for example
    "10 <= t and t < 30". Unconditional equations use "".
-6. SIMULATION_CONFIG sets config_key. DEFINITIONAL_IDENTITY is never a HYPOTHESIS_CLAIM.
+6. A yes/no or existence question that states numeric thresholds is a HYPOTHESIS_CLAIM (quantifier
+   exists_domain for "does there exist"), not a REQUESTED_QUANTITY. SIMULATION_CONFIG sets config_key. DEFINITIONAL_IDENTITY is never a HYPOTHESIS_CLAIM.
 7. Every symbol or equation with provenance literature_standard or assumed_default has an
    assumptions_ledger entry naming it in symbol_or_eq_ref.
 8. Every key is required. Use "" for an absent string and [] for an absent list.
+9. A quantity the question searches over (existential or design questions) has role parameter, with
+   domain_low and domain_high from the user's interval and no defining equation. Only derived
+   quantities get equations. predicate_expr is a quantifier-free boolean expression over declared symbols,
+   for example "eta >= 0.80 and P_L >= 0.80 * P_Lmax". Never write exists, forall, such that or an interval
+   [a, b] in it: put existence in the quantifier field (exists_domain) and the interval in domain_low and
+   domain_high. A claim has one unit, so every symbol in its predicate_expr must share that dimension: when a
+   conjunction mixes dimensions (an efficiency and a power), write each threshold as a dimensionless ratio
+   such as (P_L / P_Lmax) >= 0.80 and use unit 1. A source_quote keeps the prompt's LaTeX characters exactly as written.
 
 EXAMPLE (shape only; never copy its content)
 {"schema_version":"invar.intent.v1","feasibility_verdict":"OPTIMAL_DIRECT","question_kind":"UNIVERSAL","scientific_domain":"PHYSICS_THERMO","problem_summary":"Decay of one state with a bound on its minimum.","independent_var":"t","horizon_low":"0","horizon_high":"5","symbols":[{"name":"t","role":"independent","unit":"s","value_expr":"0","domain_low":"","domain_high":"","positivity":"unspecified","discrete_values":[],"provenance":"user_explicit","description":"time"},{"name":"q","role":"state","unit":"mM","value_expr":"3.0","domain_low":"","domain_high":"","positivity":"nonnegative","discrete_values":[],"provenance":"user_explicit","description":"concentration"},{"name":"k","role":"constant","unit":"1/s","value_expr":"0.1","domain_low":"","domain_high":"","positivity":"positive","discrete_values":[],"provenance":"user_explicit","description":"rate"}],"equations":[{"id":"eq_q","form":"ode","lhs":"d(q)/dt","rhs":"-k * q","solve_for":"","regime_condition":"","provenance":"user_explicit"}],"families":[],"conservation_pools":[],"functionals":[{"id":"q_min","op":"min","target":"q","window_low":"","window_high":""}],"intent_items":[{"id":"claim_1","role":"HYPOTHESIS_CLAIM","predicate_expr":"q_min >= 1.0","quantifier":"forall_domain","time_scope":"always","unit":"mM","config_key":"none","provenance":"user_explicit","source_quote":"q stays at least 1.0 mM"}],"analyses":[],"assumptions_ledger":[],"clarification_needed":[]}

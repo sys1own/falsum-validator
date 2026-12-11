@@ -21,6 +21,8 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Callable, Mapping, Sequence
 
+from hypo_verify.config import env_get
+
 import z3
 
 from hypo_verify import _native
@@ -114,6 +116,23 @@ def _external_check(smt2: str, requested: bool) -> str:
         return "FAILED"
 
 
+def _mode1_budget_s() -> float:
+    """Wall-clock budget of the whole deductive refutation (``HYPO_MODE1_BUDGET_S``); the Z3 ``rlimit`` still bounds work."""
+    try:
+        return max(0.1, float(env_get("MODE1_BUDGET_S", "8.0")))
+    except (TypeError, ValueError):
+        return 8.0
+
+
+def _mode1_call_ms() -> int:
+    """Per-solver-call timeout in ms (``HYPO_MODE1_CALL_MS``). Nonlinear refutations of a rational model need more than a
+    quarter second on a loaded machine, and a timeout there is reported as an inconclusive run, not as a verdict."""
+    try:
+        return max(1, int(float(env_get("MODE1_CALL_MS", "2000"))))
+    except (TypeError, ValueError):
+        return 2000
+
+
 def run_mode1_deductive_falsification(ihcg: IhcgGraph, model_eqs: Mapping[str, str] | None = None,
                                      run_carcara: bool = False, *, fidelity: FidelityAudit) -> FalsificationCertificate:
     mode = "MODE1_DEDUCTIVE_MUS"
@@ -122,7 +141,7 @@ def run_mode1_deductive_falsification(ihcg: IhcgGraph, model_eqs: Mapping[str, s
     if not locked: return _certificate(mode, ihcg, fidelity, "EMPTY_MODEL")
     if model_eqs is not None and ({k: ast.dump(m._parse(v)) for k, v in model_eqs.items()} != {k: ast.dump(m._parse(v)) for k, v in locked.items()}):
         raise ValueError("deductive model must match the sealed IHCG")
-    deadline, calls, cache = time.monotonic()+1.5, 0, {}
+    deadline = time.monotonic() + _mode1_budget_s()
     from ..runtime.isolation import run_on_z3_thread
     return run_on_z3_thread(_run_mode1_locked, ihcg, locked, mode, fidelity, deadline, run_carcara)
 
@@ -147,7 +166,7 @@ def _run_mode1_locked(ihcg, locked, mode, fidelity, deadline, run_carcara):
         if not tracked and key in cache: return cache[key], None
         if calls >= 64 or time.monotonic() >= deadline: raise _Unresolved("BUDGET_EXHAUSTED")
         calls += 1; solver = z3.Solver()
-        solver.set(timeout=max(1, min(250, int((deadline-time.monotonic())*1000))), rlimit=5_000_000)
+        solver.set(timeout=max(1, min(_mode1_call_ms(), int((deadline-time.monotonic())*1000))), rlimit=5_000_000)
         solver.set("smt.core.minimize", True)
         labels = {}
         for i, name in enumerate(sorted(names)):

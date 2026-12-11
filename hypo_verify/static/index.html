@@ -381,14 +381,22 @@ async function sendResearch() {
   try {
     if (executionMode === 'plan') await planResearch(text); else await runResearch(text, null);
   } catch (e) {
+    // A failed request is reported in an error card only; the hypothesis goes back into the input box untouched.
+    if (!$('input').value) $('input').value = text;
     addMsg('error', 'Request failed: ' + e.message); failActiveStep(); finishRun('FAILED');
   }
 }
+// Error text must never become a runnable prompt (mirrors the server-side guard).
+const FAILURE_TEXT = /^\s*(?:request failed:|expert prompt synthesis failed|research plan synthesis failed|run (?:inconclusive_unverified|failed)\b|invalid timeout:)/i;
+function isRunnablePrompt(t) { return !!String(t || '').trim() && !FAILURE_TEXT.test(t); }
 async function planResearch(text) {
   activateStep('step-feasibility');
   const data = await api('/api/v1/research/plan-prompt', {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({question: text, attached_research_ids: attached})});
   if (data.status === 'refused') { renderRefusal(data.feasibility); resetStepper(); setBusy(false); return; }
+  if (data.status !== 'ok' || !isRunnablePrompt(data.expert_prompt)) {
+    throw new Error('the planner returned no usable expert prompt' + (data.error ? ': ' + data.error : ''));
+  }
   const card = el('<div class="msg"><h4>Expert research prompt (editable)</h4><div class="kv" id="plan-feas"></div>' +
     '<textarea class="field-input" rows="12" style="margin-top:8px"></textarea>' +
     '<div class="row"><button class="primary">Approve and run</button><button>Discard</button></div></div>');
@@ -397,9 +405,12 @@ async function planResearch(text) {
   [['Feasibility', f.verdict], ['Rationale', f.rationale]].forEach(([k, v]) => {
     const a = document.createElement('div'); a.textContent = k; const b = document.createElement('div'); b.textContent = v || 'n/a'; kv.append(a, b);
   });
-  const ta = card.querySelector('textarea'); ta.value = data.expert_prompt || text;
+  const ta = card.querySelector('textarea'); ta.value = data.expert_prompt;
   const [go, drop] = card.querySelectorAll('button');
+  const syncApprove = () => { go.disabled = !isRunnablePrompt(ta.value); };
+  ta.addEventListener('input', syncApprove); syncApprove();
   go.onclick = async () => {
+    if (!isRunnablePrompt(ta.value)) { syncApprove(); return; }
     card.remove(); addMsg('system', 'Approved prompt submitted.'); setBusy(true); resetStepper();
     try { await runResearch(ta.value, f); } catch (e) { addMsg('error', 'Request failed: ' + e.message); failActiveStep(); finishRun('FAILED'); }
   };
@@ -459,6 +470,26 @@ function openStream(runUid) {
     handleEvent(msg);
   };
 }
+// Readable literature telemetry: one clear line per event instead of a bare event name.
+function formatSearchEvent(m) {
+  const clip = (t, n) => { t = String(t || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1) + '\u2026' : t; };
+  switch (m.event) {
+    case 'query': return {text: 'query: ' + clip(m.query, 140)};
+    case 'paper': {
+      const where = m.badge || m.source || 'source';
+      return {text: where + ': ' + clip(m.title || m.url || 'untitled', 140) + (m.year ? ' (' + m.year + ')' : '')};
+    }
+    case 'query_done': {
+      const n = m.count != null ? m.count : m.results;
+      return {text: (n != null ? n + ' source' + (n === 1 ? '' : 's') + ' retrieved' : 'search finished') + (m.status && m.status !== 'OK' ? ' [' + m.status + ']' : '')};
+    }
+    case 'search_error': return {text: 'search error: ' + clip(m.error, 160), level: 'error'};
+    case 'insight': return {text: (m.badge || m.source || 'insight') + ': ' + clip(m.insight, 160)};
+    case 'equation': return {text: (m.badge || m.source || 'equation') + ' equation: ' + clip(m.latex, 120)};
+    case 'ingest': return {text: 'ingesting ' + ((m.queries || []).length || 0) + ' literature quer' + (((m.queries || []).length === 1) ? 'y' : 'ies')};
+    default: return null;
+  }
+}
 function handleEvent(msg) {
   const ch = msg.channel || 'accelerator_log';
   if (ch === 'activity_log' && msg.event === 'activity') {
@@ -468,7 +499,7 @@ function handleEvent(msg) {
     logLine(msg.message || msg.step || '', msg.level, msg.stage);
     return;
   }
-  if (ch === 'search_log') { logLine((msg.query || msg.event || '') + (msg.results != null ? ' (' + msg.results + ')' : ''), '', 'search'); return; }
+  if (ch === 'search_log') { const line = formatSearchEvent(msg); if (line) logLine(line.text, line.level, 'search'); return; }
   const terminal = ['research_completed', 'research_failed', 'terminal_verdict'].includes(msg.event);
   if (!terminal) { if (msg.event === 'run_start') activateStep('step-feasibility'); else if (msg.event === 'result') logLine('contract ' + (msg.contract_id || '') + ' ' + (msg.status || ''), '', 'result'); return; }
   const verdict = String(msg.epistemic_verdict || msg.status || 'INCONCLUSIVE_UNVERIFIED').toUpperCase();

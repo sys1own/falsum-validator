@@ -14,15 +14,29 @@ from hypo_verify.ir.schema import ObligationProvenance
 _NUMBER = re.compile(
     r"(?<![\w.])[+\-−]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+\-−]?\d+)?(?!\d|\.\d|[eE][+\-−]?\d)"
 )
+# LaTeX relation commands (\ge, \leq, \neq, ...). Prompts typeset in math mode use these instead of Unicode signs.
+_LATEX_CMP_PATTERN = r"\\(?:geqslant|leqslant|geq|leq|ge|le|neq|ne|gt|lt)(?![A-Za-z])"
+_LATEX_CMP_MAP = {
+    "ge": "≥", "geq": "≥", "geqslant": "≥", "le": "≤", "leq": "≤", "leqslant": "≤",
+    "ne": "≠", "neq": "≠", "gt": ">", "lt": "<",
+}
+_LATEX_CMP_RE = re.compile(_LATEX_CMP_PATTERN)
+
+
+def normalize_latex_comparators(text: str) -> str:
+    """Rewrite LaTeX relation commands to their Unicode signs (``\\ge`` -> ``≥``) so comparator checks see them."""
+    return _LATEX_CMP_RE.sub(lambda m: _LATEX_CMP_MAP[m.group(0)[1:]], text or "")
+
+
 _CLAIM = re.compile(
-    r"[<>≤≥≠=]|\b(?:claim|hypothesis|whether|prove|disprove|falsify|verify|at least|at most|"
+    _LATEX_CMP_PATTERN + r"|[<>≤≥≠=]|\b(?:claim|hypothesis|whether|prove|disprove|falsify|verify|at least|at most|"
     r"more than|less than|greater than|no (?:more|less) than|exceed\w*|below|above|"
     r"equal\w*|reach\w*|between|within|remain\w*|always|never)\b",
     re.I,
 )
 
 _QUANT_PHRASE_RE = re.compile(
-    r"(?:<=|>=|<|>|==|≤|≥|"
+    r"(?:" + _LATEX_CMP_PATTERN + r"|<=|>=|<|>|==|≤|≥|"
     r"\b(?:never\s+exceeds?|exceeds?|at\s+least|at\s+most|no\s+more\s+than|"
     r"less\s+than|greater\s+than|below|above|under|over)\b)",
     re.IGNORECASE,
@@ -85,12 +99,20 @@ def scan_quantitative_clauses(prompt: str) -> list[QuantitativeClause]:
     if not prompt:
         return []
     clauses: list[QuantitativeClause] = []
+    superseded: set[int] = set()
+    nearest: dict[int, int] = {}  # absolute number offset -> index of the clause whose comparator is closest to it
     for m_cmp in _QUANT_PHRASE_RE.finditer(prompt):
         win_end = min(len(prompt), m_cmp.end() + 40)
         after = prompt[m_cmp.end():win_end]
         m_num = _NUM_TOKEN_RE.search(after)
         if m_num is not None:
             num_end = m_cmp.end() + m_num.end()
+            num_pos = m_cmp.end() + m_num.start()
+            if num_pos in nearest:
+                # "over $R_L > 0$": both "over" and ">" reach the same number; the comparator nearest to it is the
+                # relation that actually governs it. No number is dropped, so no clause can go unchecked.
+                superseded.add(nearest[num_pos])
+            nearest[num_pos] = len(clauses)
             quote_start = max(0, m_cmp.start() - 24)
             quote_end = min(len(prompt), num_end + 12)
             clauses.append(
@@ -102,7 +124,7 @@ def scan_quantitative_clauses(prompt: str) -> list[QuantitativeClause]:
                     quote=prompt[quote_start:quote_end].strip(),
                 )
             )
-    return clauses
+    return [c for i, c in enumerate(clauses) if i not in superseded]
 
 
 OUTPUT_SYMBOL_ROLES = frozenset({

@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import copy
 
+import pytest
+
 from hypo_verify.nl.contracts import blueprint_from_wire
 from hypo_verify.nl.structure import analyze_structure
 from tests.fixtures.nl.golden_blueprints import TRACE1, TRACE2, TRACE3B, doc, eq, sym
@@ -332,3 +334,130 @@ def test_live_regression_round3_cutover_and_report_locks() -> None:
     md = render_meaningfulness_certificate(cert)
     assert "COMPUTED_NO_CLAIM" in md
     assert "T_final" in md
+
+
+@pytest.mark.parametrize("ref,expected", [
+    ("T_env, k", ["T_env", "k"]),
+    ("eq_P_L; eq_P_Lmax; eq_eta", ["eq_P_L", "eq_P_Lmax", "eq_eta"]),  # live DeepSeek output for the WPT prompt
+    ("R_1; R_2", ["R_1", "R_2"]),
+    ("R_1 and R_2", ["R_1", "R_2"]),
+    ("a | b / c & d", ["a", "b", "c", "d"]),
+    ("eq_single", ["eq_single"]),
+    ("", []),
+])
+def test_multi_target_assumption_refs_are_split_on_every_common_separator(ref, expected):
+    from hypo_verify.nl.normalize import _split_multi_refs
+
+    assert _split_multi_refs(ref) == expected
+
+
+def test_semicolon_separated_assumption_ref_no_longer_dangles():
+    from hypo_verify.nl import compile_blueprint
+
+    cool = doc(
+        "COMPUTE",
+        "PHYSICS_THERMO",
+        "Linear cooling.",
+        [
+            sym("t", "independent", "s", "0"),
+            sym("T", "state", "K", "350"),
+            sym("T_env", "constant", "K", "300"),
+            sym("k", "constant", "1/s", "0.2"),
+        ],
+        [
+            eq("eq_T", "ode", "d(T)/dt", "-k * (T - T_env)"),
+            eq("eq_T_analytic", "algebraic_explicit", "T", "T_env + (350 - T_env) * exp(-k * t)"),
+        ],
+        indep="t",
+        lo="0",
+        hi="10",
+    )
+    cool["assumptions_ledger"].append(
+        dict(id="asm_semi", symbol_or_eq_ref="T_env; k", assumption_text="given", justification="prompt"))
+    res = compile_blueprint(cool, user_prompt="Model linear cooling d(T)/dt = -k * (T - T_env) with T(0) = 350 K, T_env = 300 K, k = 0.2 1/s over t in [0, 10] s.", mode="research")
+    assert res.ok, res.diagnostics
+    refs = {a.symbol_or_eq_ref for a in res.blueprint.assumptions_ledger}
+    assert {"T_env", "k"} <= refs and not any(";" in r for r in refs)
+
+
+@pytest.mark.parametrize("ref,expected", [
+    ("all equations", ["eq1", "eq2"]),
+    ("All governing equations", ["eq1", "eq2"]),
+    ("every parameter", ["a", "b"]),
+    ("eq1", ["eq1"]),
+    ("", []),
+])
+def test_collective_assumption_refs_expand_to_concrete_ids(ref, expected):
+    from hypo_verify.nl.normalize import _expand_collective_ref
+
+    assert _expand_collective_ref(ref, ["eq1", "eq2"], ["a", "b"]) == expected
+
+
+def test_all_equations_assumption_ref_no_longer_dangles():
+    from hypo_verify.nl import compile_blueprint
+
+    cool = doc(
+        "COMPUTE", "PHYSICS_THERMO", "Linear cooling.",
+        [sym("t", "independent", "s", "0"), sym("T", "state", "K", "350"),
+         sym("T_env", "constant", "K", "300"), sym("k", "constant", "1/s", "0.2")],
+        [eq("eq_T", "ode", "d(T)/dt", "-k * (T - T_env)"),
+         eq("eq_T_analytic", "algebraic_explicit", "T", "T_env + (350 - T_env) * exp(-k * t)")],
+        indep="t", lo="0", hi="10",
+    )
+    cool["assumptions_ledger"].append(
+        dict(id="asm_all", symbol_or_eq_ref="all equations", assumption_text="resonance", justification="prompt"))
+    res = compile_blueprint(cool, user_prompt="Model linear cooling d(T)/dt = -k * (T - T_env) with T(0) = 350 K, T_env = 300 K, k = 0.2 1/s over t in [0, 10] s.", mode="research")
+    assert res.ok, res.diagnostics
+    assert not any(a.symbol_or_eq_ref == "all equations" for a in res.blueprint.assumptions_ledger)
+
+
+@pytest.mark.parametrize("text,flagged", [
+    ("eta >= 0.80 and PL >= 0.80 * PLmax", False),   # live regression: "0.80 and" is not "0.80 a..."
+    ("x >= 1 or y < 2 and not z", False),
+    ("1e-3 * k", False),
+    ("2x + 1", True),
+    ("2 x + 1", True),
+    ("0.5 android", True),                          # an identifier that merely starts with a keyword is still a name
+    ("3 order_term", True),
+])
+def test_implicit_multiplication_detector_ignores_boolean_keywords(text, flagged):
+    from hypo_verify.nl.expressions import _IMPLICIT_MUL_RE
+
+    assert bool(_IMPLICIT_MUL_RE.search(text)) is flagged
+
+
+def test_claim_unit_does_not_apply_to_a_symbolic_right_hand_side():
+    """Live regression: `eta >= 0.8 and P_L >= 0.8 * P_Lmax` (unit "1") was rejected because P_L is in watts."""
+    from hypo_verify.nl import compile_blueprint
+    from tests.fixtures.nl.golden_blueprints import claim
+
+    def build(predicate, quote):
+        return doc(
+            "UNIVERSAL", "PHYSICS_THERMO", "Efficiency and power thresholds.",
+            [
+                sym("T_c", "parameter", "K", "300", low="300", high="350"),
+                sym("T_h", "parameter", "K", "600", low="600", high="800"),
+                sym("eta", "output_metric", "1", prov="derived"),
+                sym("P_out", "output_metric", "W", prov="derived"),
+                sym("P_ref", "output_metric", "W", prov="derived"),
+            ],
+            [
+                eq("eq_eta", "algebraic_explicit", "eta", "1 - T_c / T_h"),
+                eq("eq_P", "algebraic_explicit", "P_out", "100 * (1 - T_c / T_h)"),
+                eq("eq_Pref", "algebraic_explicit", "P_ref", "100 * (1 - 350 / 600)"),
+            ],
+            items=[claim("c1", "HYPOTHESIS_CLAIM", predicate, quote, quant="forall_domain", unit="1")],
+            functionals=[
+                dict(id="eta_min", op="min", target="eta", window_low="", window_high=""),
+                dict(id="P_min", op="min", target="P_out", window_low="", window_high=""),
+                dict(id="Pref_min", op="min", target="P_ref", window_low="", window_high=""),
+            ],
+        )
+
+    quote = "Claim: eta >= 0.40 and P_out >= 0.40 * P_ref for T_c in [300.0, 350.0] K and T_h in [600.0, 800.0] K."
+    prompt = "Model Carnot output with T_c in [300.0, 350.0] K and T_h in [600.0, 800.0] K. " + quote
+    ok = compile_blueprint(build("eta_min >= 0.40 and P_min >= 0.40 * Pref_min", quote), user_prompt=prompt, mode="research")
+    assert not any(d.error_code == "E_CLAIM_UNIT_MISMATCH" for d in ok.diagnostics), ok.diagnostics
+    # a threshold literal in the wrong unit is still rejected
+    bad = compile_blueprint(build("P_min >= 0.40", quote), user_prompt=prompt, mode="research")
+    assert any(d.error_code == "E_CLAIM_UNIT_MISMATCH" for d in bad.diagnostics), bad.diagnostics

@@ -25,7 +25,7 @@ from ..schemas.research import FeasibilityAssessment, FeasibilityVerdict
 FEASIBILITY_PROMPT = """You are the Epistemic Feasibility Gate of a deterministic computational
 research engine. The engine can ONLY: search scientific literature, synthesise
 numerical simulation modules in a restricted Python subset, and verify them with
-native Rust/C++ kernels, Z3 SMT and concolic execution in an air-gapped sandbox
+native Rust kernels, Z3 SMT and execution in an isolated child process
 (no network, no disk I/O, no imports beyond math helpers).
 
 Classify the research request into EXACTLY ONE verdict:
@@ -162,10 +162,10 @@ def _heuristic_verdict(question: str) -> FeasibilityAssessment:
         if re.search(pattern, q):
             return FeasibilityAssessment(
                 verdict="REFORMULATED_SURROGATE",
-                rationale=(f"The target ({what}) exceeds what the air-gapped local "
-                           "sandbox can execute faithfully; a reduced-order surrogate "
+                rationale=(f"The target ({what}) exceeds what the isolated local "
+                           "kernel runner can execute faithfully; a reduced-order surrogate "
                            "is required."),
-                violated_boundary="compute envelope of rust_hin/cpp sandbox",
+                violated_boundary="compute envelope of the isolated kernel runner",
                 reformulation=("Define a 1D/2D reduced-order or asymptotic model "
                                "(e.g. scaling laws, moment closures) and verify its "
                                "invariants instead of the full system."),

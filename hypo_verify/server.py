@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
-from pydantic import AliasChoices, BaseModel, Field
+from pydantic import AliasChoices, BaseModel, Field, field_validator
 
 from .config import (
     GENERIC_KEY_ENV,
@@ -66,6 +66,15 @@ class ResearchPlanRequest(BaseModel):
     attached_research_ids: list[str] = Field(
         default_factory=list, validation_alias=AliasChoices("attached_research_ids", "attached_vault_ids"))
     async_plan: bool = False
+
+    @field_validator("question")
+    @classmethod
+    def _question_is_not_an_error_message(cls, value: str) -> str:
+        from .research.expert_prompt import looks_like_failure_text
+
+        if looks_like_failure_text(value):
+            raise ValueError("ERROR_TEXT_NOT_A_HYPOTHESIS: this text is an error message, not a hypothesis")
+        return value
 
 
 class ResearchRunRequest(ResearchPlanRequest):
@@ -265,6 +274,15 @@ def _vault_context(state: ServerState, attached_ids: Optional[list[str]]) -> str
 
 def _error_detail(exc: Exception) -> str:
     return redact_secrets(str(exc), api_key=None)[:600]
+
+
+def _prefixed(message: str, prefix: str) -> str:
+    return message if message.lower().startswith(prefix) else f"{prefix}: {message}"
+
+
+def _structured_error(status_code: int, code: str, message: str, *, retryable: bool = False) -> HTTPException:
+    """HTTP error with a machine-readable body: ``{"detail": {"code", "message", "retryable"}}``."""
+    return HTTPException(status_code=status_code, detail={"code": code, "message": message, "retryable": retryable})
 
 
 def create_app(workspace_root: str | Path | None = None, provider: Optional[str] = None) -> FastAPI:
@@ -577,7 +595,7 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
             raise
         except Exception as exc:  # noqa: BLE001
             safe = redact_secrets(str(exc), api_key=state.api_key or None)
-            raise HTTPException(status_code=502, detail=f"research plan synthesis failed: {safe}") from exc
+            raise _structured_error(502, "PLAN_SYNTHESIS_FAILED", f"research plan synthesis failed: {safe}", retryable=True) from exc
 
     @app.post("/api/v1/research/plan-prompt")
     async def api_research_plan_prompt(req: ResearchPlanRequest) -> dict[str, Any]:
@@ -592,10 +610,12 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
                 extra_context=_vault_context(state, req.attached_research_ids))
         except RuntimeError as exc:
             if not state.api_key:
-                raise HTTPException(status_code=400, detail="Plan Mode requires an LLM provider: configure an API key first") from exc
-            raise HTTPException(status_code=502, detail=f"expert prompt synthesis failed: {_error_detail(exc)}") from exc
+                raise _structured_error(400, "LLM_NOT_CONFIGURED", "Plan Mode requires an LLM provider: configure an API key first") from exc
+            raise _structured_error(502, "EXPERT_PROMPT_FAILED", _prefixed(_error_detail(exc), "expert prompt synthesis failed"),
+                                    retryable=True) from exc
         except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=502, detail=f"expert prompt synthesis failed: {_error_detail(exc)}") from exc
+            raise _structured_error(502, "EXPERT_PROMPT_FAILED", _prefixed(_error_detail(exc), "expert prompt synthesis failed"),
+                                    retryable=True) from exc
         feasibility = result["feasibility"]
         if str(feasibility.verdict.value if hasattr(feasibility.verdict, "value") else feasibility.verdict).upper().startswith("REFUSED"):
             return {"status": "refused", "feasibility": feasibility.model_dump()}
@@ -627,7 +647,7 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
             raise
         except Exception as exc:  # noqa: BLE001
             safe = redact_secrets(str(exc), api_key=state.api_key or None)
-            raise HTTPException(status_code=502, detail=f"research plan synthesis failed: {safe}") from exc
+            raise _structured_error(502, "PLAN_SYNTHESIS_FAILED", f"research plan synthesis failed: {safe}", retryable=True) from exc
 
     def _validate_client_blueprint(raw: dict[str, Any]) -> ResearchBlueprint:
         from .research.sealed_plan import parse_blueprint
