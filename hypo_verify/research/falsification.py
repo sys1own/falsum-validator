@@ -194,7 +194,7 @@ def _run_mode1_locked(ihcg, locked, mode, fidelity, deadline, run_carcara):
         minimal = check(core)[0] == z3.unsat and all(check(core[:i]+core[i+1:])[0] == z3.sat for i in range(len(core)))
         if not minimal or "h_user" not in core or not any(k.startswith("model:") for k in core):
             return _certificate(mode, ihcg, fidelity, "UNJUSTIFIED_OR_NONMINIMAL_CORE", model_consistency_status=consistency, solver_calls=calls)
-        replay = z3.Solver(); replay.add(*[formulas[k] for k in core]); smt2 = replay.to_smt2()
+        replay = z3.Solver(); replay.add(*[formulas[k] for k in core]); smt2 = "(set-logic QF_NRA)\n" + replay.to_smt2()
         external = _external_check(smt2, run_carcara)
         digest = _native.py_compute_certificate_receipt(m._json({"ihcg": ihcg.h_ihcg, "constraints": {k: sources[k] for k in core}, "smt2": smt2}))
         return _certificate(mode, ihcg, fidelity, minimal_unsat_core=tuple(core), proof_checker="cvc5_alethe_carcara" if external == "VERIFIED" else "z3_quickxplain",

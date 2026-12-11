@@ -27,6 +27,11 @@ RULES
    domain_high. A claim has one unit, so every symbol in its predicate_expr must share that dimension: when a
    conjunction mixes dimensions (an efficiency and a power), write each threshold as a dimensionless ratio
    such as (P_L / P_Lmax) >= 0.80 and use unit 1. A source_quote keeps the prompt's LaTeX characters exactly as written.
+10. Every equation target (the symbol on its left-hand side, or solve_for) is also a declared symbol: declare
+   intermediate quantities such as an input power, an output power or a derivative with role auxiliary and
+   their unit before writing the equation that defines them. Each symbol has exactly one defining equation
+   (or one guarded equation per regime). An equilibrium is a symbol defined by one implicit_residual with
+   solve_for, never by two equations for the same symbol.
 
 EXAMPLE (shape only; never copy its content)
 {"schema_version":"invar.intent.v1","feasibility_verdict":"OPTIMAL_DIRECT","question_kind":"UNIVERSAL","scientific_domain":"PHYSICS_THERMO","problem_summary":"Decay of one state with a bound on its minimum.","independent_var":"t","horizon_low":"0","horizon_high":"5","symbols":[{"name":"t","role":"independent","unit":"s","value_expr":"0","domain_low":"","domain_high":"","positivity":"unspecified","discrete_values":[],"provenance":"user_explicit","description":"time"},{"name":"q","role":"state","unit":"mM","value_expr":"3.0","domain_low":"","domain_high":"","positivity":"nonnegative","discrete_values":[],"provenance":"user_explicit","description":"concentration"},{"name":"k","role":"constant","unit":"1/s","value_expr":"0.1","domain_low":"","domain_high":"","positivity":"positive","discrete_values":[],"provenance":"user_explicit","description":"rate"}],"equations":[{"id":"eq_q","form":"ode","lhs":"d(q)/dt","rhs":"-k * q","solve_for":"","regime_condition":"","provenance":"user_explicit"}],"families":[],"conservation_pools":[],"functionals":[{"id":"q_min","op":"min","target":"q","window_low":"","window_high":""}],"intent_items":[{"id":"claim_1","role":"HYPOTHESIS_CLAIM","predicate_expr":"q_min >= 1.0","quantifier":"forall_domain","time_scope":"always","unit":"mM","config_key":"none","provenance":"user_explicit","source_quote":"q stays at least 1.0 mM"}],"analyses":[],"assumptions_ledger":[],"clarification_needed":[]}

@@ -1,0 +1,301 @@
+"""Report content, literature wiring, stage telemetry, exact-rational SMT and identifiability semantics.
+
+Offline regressions for the live WPT findings: an empty-looking executive summary, literature dropped between
+Stage 1 and the report, opaque ``state[i]`` claims, stale legacy wording, missing stage telemetry, bogus
+time-stepping metadata on static models, and binary64 drift in the proof."""
+from __future__ import annotations
+
+import json
+import re
+from types import SimpleNamespace
+
+import pytest
+
+from hypo_verify.research import meaningfulness as m
+from hypo_verify.research.epistemic import ExecutionEvidence, parse_run_certificate
+from hypo_verify.research.falsification import WitnessEvaluation, run_mode1_deductive_falsification
+from hypo_verify.research.pipeline import HypothesisPipeline, code_hash
+from hypo_verify.research.report import concise_title, render_meaningfulness_certificate
+from hypo_verify.research.reporter import _ReportContext, _verdict_summary, generate_comprehensive_research_report
+from hypo_verify.research.vault import ResearchVaultManager
+from hypo_verify.schemas.research import ResearchBlueprint
+
+from tests.test_claim_box import _wpt_like_graph
+from tests.test_falsification_uniqueness_core import fidelity as _mode1_fidelity
+
+CLAIM = "(eta >= 0.8) and ((p / pmax) >= 0.8)"
+LONG_TITLE = ("Determine whether there exists a pair (X, R) within the given domains such that transfer efficiency "
+              "is at least 0.80 and load power is at least 0.80 times the maximum achievable load power over R")
+LITERATURE = [
+    {"source": "arxiv", "title": "Design of Transmitter Coil Antennas for Inductive Resonant Power Transfer", "year": 2018,
+     "url": "https://arxiv.org/abs/1801.00001"},
+    {"source": "openalex", "title": "Maximum efficiency of resonant wireless power links", "year": 2014, "url": "https://openalex.org/W1"},
+    {"source": "semanticscholar", "title": "Load-independent operation of inductive links", "year": 2020, "url": ""},
+    {"source": "arxiv", "title": "Coupled-mode theory of wireless energy transfer", "year": 2010, "url": "https://arxiv.org/abs/1002.00002"},
+]
+
+
+def _wpt_blueprint(archetype: str = "PARAM_SWEEP", *, title: str = LONG_TITLE) -> ResearchBlueprint:
+    graph = _wpt_like_graph(CLAIM)
+    evidence = dict(
+        slots=[dict(slot_idx=s.slot_idx, symbol=s.symbol, si_dim=list(s.si_dim), role=s.role) for s in graph.slots],
+        equations={k: dict(kind=e.kind, expression=e.expression, si_dim=list(e.si_dim)) for k, e in graph.equations.items()},
+        environmental_assumptions=list(graph.environmental_assumptions),
+        obligations=[dict(id="o1", expression=CLAIM, obligation_class="HYPOTHESIS_TARGET", prompt_quote=CLAIM,
+                          prompt_span=[0, len(CLAIM)], provenance=dict(origin="USER_PROMPT", span=[0, len(CLAIM)], quote=CLAIM))],
+        quantifier_mode="EXISTS", mechanism_parameters=[], control_values={}, claim_bounds={"X": [2.0, 20.0], "R": [0.1, 1000.0]})
+    domain = {k: list(v) for k, v in graph.omega.items()}
+    return ResearchBlueprint(
+        blueprint_id="wpt_report_test", title=title, falsifiable_hypothesis=CLAIM, research_prompt=CLAIM, search_queries=[],
+        code_template="def simulation_step(buf, dt):\n    buf.data[2] = buf.data[2]\n",
+        variable_map={"X": 0, "R": 1, "eta": 2, "pmax": 3, "p": 4},
+        feasibility=dict(verdict="OPTIMAL_DIRECT", rationale="Algebraic existence question."),
+        contracts=[dict(contract_id="c1_sciir_derived", target_backend="cpp", initial_state=[11.0, 500.05, 0.0, 0.2, 0.0], dt=0.05, steps=200,
+                        invariants=[dict(variable_name="claim_1_1", assertion="state[2] >= 0.8"),
+                                    dict(variable_name="claim_1_2", assertion="(state[4] / state[3]) >= 0.8")])],
+        max_feedback_rounds=1, ihcg_evidence=dict(evidence=evidence, domain=domain, archetype=archetype))
+
+
+def _evidence(code: str, blueprint: ResearchBlueprint) -> ExecutionEvidence:
+    equations = {k: e["expression"] for k, e in blueprint.ihcg_evidence["evidence"]["equations"].items()}
+    return ExecutionEvidence(
+        executable_digest=code_hash(code), formal_uast={"equations": equations, "equation_form": "residual"},
+        fidelity=_mode1_fidelity(), purity=m.PurityAudit(static_purity_passed=True, domain_tag="stage1/default", total_steps=800,
+                                                          preserved_steps=800),
+        identifiability=m.IdentifiabilityAudit(coupling_passed=False), evaluation=WitnessEvaluation(signed_margin=-0.5, epsilon_total=0.0))
+
+
+async def _run(tmp_path, *, literature=None, archetype="PARAM_SWEEP", title=LONG_TITLE):
+    events = []
+
+    async def emit(channel, payload):
+        events.append((channel, payload))
+
+    blueprint = _wpt_blueprint(archetype, title=title)
+    machine = HypothesisPipeline(tmp_path, workspace_root=tmp_path, progress_cb=emit,
+                                 verification_runner=lambda **kw: _evidence(kw["code"], blueprint))
+    if literature is not None:
+        machine._preretrieved_literature = list(literature)
+    state = await machine.run(blueprint)
+    return machine, state, events
+
+
+@pytest.mark.asyncio
+async def test_mode1_report_is_readable_verdict_aware_and_free_of_legacy_wording(tmp_path):
+    _machine, state, _events = await _run(tmp_path, literature=LITERATURE)
+    assert state.epistemic_verdict == "VERIFIED_FALSIFICATION", state.report
+    report = state.report
+    # 1/3: the deductive proof leads the executive summary; the variable_map is not "empty"
+    assert "variable_map` empty" not in report and "No named observables" not in report
+    assert "Falsified deductively" in report and "Minimal unsatisfiable core" in report
+    assert "Proof digest" in report and "solver calls" in report and "z3_quickxplain" in report
+    assert "(hypothesis)" in report and "(model)" in report
+    # 3: symbols, not slot indices
+    assert "state[" not in report.split("## Epistemic Meaningfulness Certificate")[0]
+    assert "| `eta` | derived observable | n/a | derived (defined by the sealed equations) |" in report
+    assert "| `R` | control param | n/a | in [0.1, 1000] |" in report
+    assert "`claim_1_1`: `eta >= 0.8`" in report and "`claim_1_2`: `(p / pmax) >= 0.8`" in report
+    assert "`X` in [2, 20]" in report.replace(".0", "") or "`X` in [2, 20]" in report
+    # 4: no stale invar-agent/sandbox phrasing
+    for stale in ("Target backend(s)", "`cpp`", "accretion step", "0 stage(s) with invariants held", "Sandbox execution",
+                  "air-gapped", "C++20", "Reflex_Heal"):
+        assert stale not in report, stale
+    assert "`z3_qf_nra`" in report and "deductive proof closed the claim" in report
+    # 6: static model => no time stepping metadata
+    assert "dt = 0.05" not in report and "dt=0.05" not in report and "steps = 200" not in report
+    assert "static algebraic evaluation" in report
+    # 7: enum value and a title that does not end mid-token
+    assert "`OPTIMAL_DIRECT`" in report and "FeasibilityVerdict." not in report
+    heading = report.splitlines()[0]
+    assert heading.endswith("...") and not re.search(r"\b(and|or|the|least)\.\.\.$", heading) and heading.count("(") == heading.count(")")
+
+
+@pytest.mark.asyncio
+async def test_temporal_archetype_keeps_dt_and_steps(tmp_path):
+    bp = _wpt_blueprint("ODE_PDE")
+    report = generate_comprehensive_research_report(bp, {}, [], status="VERIFIED")
+    assert "dt=0.05, steps=200" in report and "dt = 0.05 s, steps = 200" in report
+    assert "time-integrated" in report
+
+
+@pytest.mark.asyncio
+async def test_stage1_literature_reaches_report_and_vault(tmp_path):
+    _machine, state, _events = await _run(tmp_path, literature=LITERATURE)
+    section = state.report.split("## 3. Literature Ingest")[1].split("## 4.")[0]
+    assert "4 sources retrieved" in section and "No literature hits retrieved" not in state.report
+    for item in LITERATURE:
+        assert item["title"] in section
+    assert "(2018)" in section and "https://arxiv.org/abs/1801.00001" in section
+    meta = json.loads((ResearchVaultManager(tmp_path).run_dir("wpt_report_test") / "metadata.json").read_text(encoding="utf-8"))
+    assert meta["literature_count"] == 4 and len(meta["literature"]) == 4 and meta["literature"][0]["title"]
+    assert meta["target_backend"].startswith("z3_")
+
+
+@pytest.mark.asyncio
+async def test_genuinely_empty_literature_is_stated_honestly(tmp_path):
+    _machine, state, _events = await _run(tmp_path, literature=[])
+    assert "No literature hits retrieved" in state.report
+
+
+@pytest.mark.asyncio
+async def test_pipeline_emits_ordered_stage_telemetry(tmp_path):
+    events: list = []
+
+    async def emit(channel, payload):
+        events.append((channel, payload))
+
+    blueprint = _wpt_blueprint()
+    machine = HypothesisPipeline(tmp_path, workspace_root=tmp_path, progress_cb=emit,
+                                 verification_runner=lambda **kw: _evidence(kw["code"], blueprint))
+    planned = {"blueprint": blueprint, "feasibility": blueprint.feasibility,
+               "sci_ir": {"archetype": "ALGEBRAIC_CLOSURE"}}
+    await machine._emit_compile_summary(planned)
+    await machine.run(blueprint)
+    stages = [p["stage"] for ch, p in events if ch == "activity_log" and p.get("event") == "activity"]
+    ordered = [s for i, s in enumerate(stages) if s not in stages[:i]]
+    assert ordered == ["FEASIBILITY", "COMPILE", "SMT", "EXECUTE", "AUDIT", "REPORT", "VAULT"], stages
+    by_stage = {p["stage"]: p["message"] for ch, p in events if ch == "activity_log" and p.get("event") == "activity"}
+    assert "archetype ALGEBRAIC_CLOSURE" in by_stage["COMPILE"] and "5 symbols" in by_stage["COMPILE"]
+    assert "deductive proof refuted" in by_stage["SMT"] and "QF_NRA" in by_stage["SMT"]
+    assert "skipped" in by_stage["EXECUTE"]
+    assert "8/8 epistemic gates passed" in by_stage["AUDIT"] and "VERIFIED_FALSIFICATION" in by_stage["AUDIT"]
+    assert len([s for s in stages if s == "SMT"]) == 1  # no duplicate lines
+
+
+def test_ui_maps_every_telemetry_stage_to_a_stepper_step():
+    from pathlib import Path
+    html = (Path(__file__).resolve().parents[1] / "hypo_verify" / "static" / "index.html").read_text(encoding="utf-8")
+    for stage in ("COMPILE", "SMT", "EXECUTE", "AUDIT", "REPORT", "VAULT", "FEASIBILITY"):
+        assert re.search(rf"\b{stage}:\s*'step-", html), stage
+
+
+def test_proof_uses_exact_decimal_rationals_and_declares_its_logic():
+    cert = run_mode1_deductive_falsification(_wpt_like_graph(CLAIM), fidelity=_mode1_fidelity())
+    assert cert.passed, cert.failure_reason
+    smt2 = cert.proof_smt2
+    assert smt2.startswith("(set-logic QF_NRA)\n")
+    assert "(/ 4.0 5.0)" in smt2, smt2
+    assert "3602879701896397" not in smt2 and "4503599627370496" not in smt2
+    # decimal literals are read as the rationals they were written as; certified interval endpoints stay exact binary
+    assert str(m._q(m._exact_literal(0.1))) == "1/10" and str(m._q(m._exact_literal(0.8))) == "4/5"
+    assert m._exact_literal(0.1) * 10 == 1 and m._exact_literal(3) == 3
+    assert str(m._q(0.1)) == "3602879701896397/36028797018963968"
+    import z3
+    solver = z3.Solver()
+    solver.from_string(smt2)
+    assert solver.check() == z3.unsat
+
+
+@pytest.mark.asyncio
+async def test_identifiability_is_not_applicable_on_deductive_closure(tmp_path):
+    _machine, state, _events = await _run(tmp_path, literature=LITERATURE)
+    cert = parse_run_certificate(state.meaningfulness_certificate)
+    assert cert.identifiability_audit.status == "NOT_APPLICABLE_DEDUCTIVE_CLOSURE"
+    assert json.loads(cert.model_dump_json())["identifiability_audit"]["status"] == "NOT_APPLICABLE_DEDUCTIVE_CLOSURE"
+    assert "Identifiability audit:** not applicable" in render_meaningfulness_certificate(cert)
+    # additive schema: an audit without a status serializes exactly as before
+    assert "status" not in json.loads(m.IdentifiabilityAudit(coupling_passed=False).model_dump_json())
+    # a static model's purity table is labelled as evaluations, not a trajectory
+    assert "static model: repeated algebraic evaluations" in render_meaningfulness_certificate(cert)
+
+
+def _ctx(certificate=None):
+    return _ReportContext.build(_wpt_blueprint(), certificate=certificate)
+
+
+def test_boundary_discovery_summary_renders_bracket_and_witnesses():
+    boundary = SimpleNamespace(boundary_parameter="I", valid_witness_theta={"I": 12.0}, falsified_witness_theta={"I": 12.004},
+                               valid_margin_lower=0.5, falsified_margin_upper=-0.25, bracket_width=0.004, target_tolerance=0.01,
+                               epsilon_total=1e-9, evaluations=11)
+    cert = SimpleNamespace(boundary_certificate=boundary, domain_compression_bits=7.5, falsification_certificate=None,
+                           ihcg_anchor=SimpleNamespace(archetype="FIXED_POINT"), epistemic_verdict="VERIFIED_BOUNDARY_DISCOVERY")
+    text = "\n".join(_verdict_summary(_ctx(cert), "VERIFIED_BOUNDARY_DISCOVERY"))
+    assert "Critical boundary located" in text and "`I`" in text and "[12, 12.004]" in text
+    assert "Valid-side witness" in text and "Falsified-side witness" in text and "Separation margin" in text
+    assert "Domain compression" in text and "7.5" in text
+
+
+def test_discovery_and_mode2_summaries_render_certified_numbers():
+    sig = SimpleNamespace(method="ODE_GCI_SEPARATION", effect_size_estimate=3.2, relative_effect_size=0.4, certified_lower_margin=0.01,
+                          confidence_level=0.95, win_rate_interval=None)
+    fid = SimpleNamespace(epsilon_total=2e-9, epsilon_disc=1e-9, gci_fine_abs=5e-10)
+    cert = SimpleNamespace(significance_audit=sig, fidelity_audit=fid, falsification_certificate=None, boundary_certificate=None)
+    text = "\n".join(_verdict_summary(_ctx(cert), "VERIFIED_DISCOVERY"))
+    assert "Verified discovery" in text and "ODE_GCI_SEPARATION" in text and "Confidence level" in text and "GCI" in text
+
+    witness = SimpleNamespace(mode="MODE2A_NUMERICAL_COUNTEREXAMPLE", counterexample_theta={"X": 3.0}, signed_margin_at_witness=-0.2,
+                              epsilon_total=1e-9)
+    cert2 = SimpleNamespace(falsification_certificate=witness, z3_tier_used=None, epistemic_verdict="VERIFIED_FALSIFICATION")
+    text2 = "\n".join(_verdict_summary(_ReportContext.build(_wpt_blueprint(), certificate=cert2), "VERIFIED_FALSIFICATION"))
+    assert "certified counterexample" in text2 and "`X` = 3" in text2 and "Signed margin" in text2
+    enclosure = SimpleNamespace(mode="MODE2B_EXHAUSTIVE_ENCLOSURE", certified_sup_upper_bound=-0.1, boxes_evaluated=64,
+                                certified_subbox_count=64, certified_refuted_volume_fraction=1.0, epsilon_total=1e-9,
+                                enclosure_method="NATIVE_STRICT_F64_THRESHOLD")
+    cert3 = SimpleNamespace(falsification_certificate=enclosure, z3_tier_used=None, epistemic_verdict="VERIFIED_FALSIFICATION")
+    text3 = "\n".join(_verdict_summary(_ReportContext.build(_wpt_blueprint(), certificate=cert3), "VERIFIED_FALSIFICATION"))
+    assert "exhaustive enclosure" in text3 and "Boxes evaluated" in text3 and "NATIVE_STRICT_F64_THRESHOLD" in text3
+
+
+@pytest.mark.parametrize("raw", [LONG_TITLE, "A resonant link satisfies efficiency eta >= 0.8 and load power P_L >= $0.8 P_{max}$ everywhere in the box", "x" * 140])
+def test_concise_title_never_cuts_mid_formula_or_on_a_connector(raw):
+    title = concise_title(raw, 100)
+    assert len(title) <= 100 and title.endswith("...")
+    body = title[:-3]
+    assert body.count("(") == body.count(")") and body.count("$") % 2 == 0
+    assert not re.search(r"(?:\b(?:and|or|the|of|at|least|with)|[>=<+*/-])$", body)
+    assert raw.startswith(body[:20])
+
+
+def test_concise_title_keeps_short_titles_verbatim():
+    assert concise_title("Resonant WPT efficiency bound") == "Resonant WPT efficiency bound"
+
+
+def test_units_and_roles_come_from_the_sealed_sciir_when_available():
+    sci_ir = {"archetype": "ALGEBRAIC_CLOSURE", "symbols": [
+        {"name": "X", "role": "CONTROL_PARAM", "dimension": {"unit_label": "Ohm"}},
+        {"name": "R", "role": "CONTROL_PARAM", "dimension": {"unit_label": "Ohm"}},
+        {"name": "eta", "role": "DERIVED_OBSERVABLE", "dimension": {"unit_label": "1"}}]}
+    report = generate_comprehensive_research_report(_wpt_blueprint(), {}, [], status="VERIFIED", sci_ir=sci_ir)
+    assert "`X` in [2, 20] [Ohm]" in report and "`eta` derived (defined by the sealed equations) [1]" in report
+    assert "`ALGEBRAIC_CLOSURE`" in report and "dt = 0.05" not in report
+
+
+@pytest.mark.asyncio
+async def test_planner_result_reaches_the_run_report_and_vault(tmp_path):
+    """The run pipeline is a fresh instance; the sealed SciIR from planning must be handed over (units, archived sci_ir.json)."""
+    sci_ir = {"archetype": "ALGEBRAIC_CLOSURE", "symbols": [
+        {"name": "X", "role": "CONTROL_PARAM", "dimension": {"unit_label": "Ohm"}}]}
+    blueprint = _wpt_blueprint()
+    machine = HypothesisPipeline(tmp_path, workspace_root=tmp_path, verification_runner=lambda **kw: _evidence(kw["code"], blueprint))
+    machine.planner_result = {"sci_ir": sci_ir}
+    state = await machine.run(blueprint)
+    assert "`X` in [2, 20] [Ohm]" in state.report
+    assert (ResearchVaultManager(tmp_path).run_dir("wpt_report_test") / "sci_ir.json").is_file()
+
+
+def test_request_plan_hands_the_planner_result_to_the_run(tmp_path):
+    from hypo_verify.research import broadcaster as b
+
+    manager = b.ResearchRunManager(tmp_path, b.ResearchEventBroadcaster(), llm_planner=None)
+    manager.request_plan(_wpt_blueprint(), planner_result={"sci_ir": {"archetype": "PARAM_SWEEP"}}, literature=LITERATURE)
+    assert manager._pending_planner_result == {"sci_ir": {"archetype": "PARAM_SWEEP"}}
+    assert len(manager._pending_literature) == 4
+    manager.request_plan(_wpt_blueprint())  # a later plan without one must not inherit the previous sealed SciIR
+    assert manager._pending_planner_result is None
+
+
+def test_real_boundary_certificate_renders_bracket_without_a_slot_index():
+    """A BoundaryCertificate produced by the real certifier (not a stand-in) renders its bracket, witnesses and margins."""
+    from hypo_verify.research import falsification as f
+    from tests.test_falsification_uniqueness_core import graph
+
+    g = graph("x >= 0.5", mode="BOUNDARY", domain={"x": [0, 1]}, roles={"x": "CONTROL_PARAM"})
+    boundary = f.certify_phase_boundary(g, lambda p: f.WitnessEvaluation(signed_margin=p["x"] - 0.5, epsilon_total=1e-6), 1e-3,
+                                        fidelity=_mode1_fidelity())
+    assert boundary.passed
+    cert = SimpleNamespace(boundary_certificate=boundary, domain_compression_bits=None, falsification_certificate=None,
+                           ihcg_anchor=SimpleNamespace(archetype="PARAM_SWEEP"))
+    text = "\n".join(_verdict_summary(_ctx(cert), "VERIFIED_BOUNDARY_DISCOVERY"))
+    assert "Critical boundary located" in text and "state[" not in text
+    lo, hi = sorted((next(iter(boundary.valid_witness_theta.values())), next(iter(boundary.falsified_witness_theta.values()))))
+    assert 0.499 <= lo <= hi <= 0.501 and "Separation margin" in text and "Valid-side witness" in text

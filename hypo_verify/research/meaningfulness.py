@@ -372,6 +372,15 @@ class IdentifiabilityAudit(StrictModel):
     fim_condition_number: float | None = None
     equilibrium_restoring_force: float | None = None
     excluded_certified_invariants: tuple[str, ...] = ()
+    # Additive and omitted when unset, so existing certificates keep their bytes and receipts. A deductive (Mode 1)
+    # refutation closes the claim without numerical sensitivity analysis: that is "not applicable", not a failed check.
+    status: str | None = None
+
+    @model_serializer(mode="wrap")
+    def _serialize_status(self, handler):
+        data = handler(self)
+        if data.get("status") is None: data.pop("status", None)
+        return data
 
 
 class SignificanceAudit(StrictModel):
@@ -819,9 +828,19 @@ class IhcgCompiler:
         return child.model_copy(update={"h_ihcg": _native.py_compute_ihcg_digest(child.model_dump_json())})
 
 
+def _exact_literal(value: int | float) -> Fraction:
+    """The rational the author wrote: ``0.8`` is 4/5, not the binary64 neighbour 3602879701896397/4503599627370496.
+
+    ``repr`` of a float is its shortest round-tripping decimal, so a literal that came from a decimal source
+    (a prompt threshold, a domain bound) is recovered exactly; non-finite values keep their binary reading."""
+    if type(value) is float and math.isfinite(value):
+        return Fraction(repr(value))
+    return Fraction(value)
+
+
 def _fraction(node: ast.AST) -> Fraction | None:
     if isinstance(node, ast.Constant) and type(node.value) in (int, float):
-        return Fraction(node.value)
+        return _exact_literal(node.value)
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
         value = _fraction(node.operand)
         return (-value if isinstance(node.op, ast.USub) else value) if value is not None else None
@@ -1166,7 +1185,7 @@ class _Translator:
 
     def term(self, node):
         _check_query_deadline()
-        if isinstance(node, ast.Constant) and type(node.value) in (int, float): return _q(node.value)
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float): return _q(_exact_literal(node.value))
         if isinstance(node, ast.Name): return self.vars[node.id]
         if isinstance(node, ast.UnaryOp):
             if not isinstance(node.op, (ast.USub, ast.UAdd)): raise _DomainError("boolean used as arithmetic")

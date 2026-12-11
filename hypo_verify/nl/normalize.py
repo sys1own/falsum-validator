@@ -530,11 +530,12 @@ def normalize_blueprint(
             defined_lhs.add(m_name)
             ledger_notes.append(f"derived_conserved_alg:{m_name}")
 
-    # Promote value-bearing auxiliary/output_metric symbols with no defining equation to parameter/constant
+    # Promote value-bearing auxiliary/output_metric/input_signal symbols with no defining equation to parameter/constant
+    # (a fixed source voltage the prompt calls an "input" is a prescribed constant, not an unknown)
     promoted_syms: list[IntentSymbol] = []
     for s in symbols:
         if (
-            s.role in ("auxiliary", "output_metric")
+            s.role in ("auxiliary", "output_metric", "input_signal")
             and s.name not in defined_lhs
             and (s.value_expr.strip() or (s.domain_low.strip() and s.domain_high.strip()))
         ):

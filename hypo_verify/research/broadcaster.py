@@ -231,6 +231,7 @@ class ResearchRunManager:
         self._pending_telemetry_session: Any = None
         self._pending_literature: List[Dict[str, Any]] = []
         self._pending_literature_digest: Optional[str] = None
+        self._pending_planner_result: Optional[Dict[str, Any]] = None
         self.active_state: Optional[ResearchRunState] = None
         self.active_run_uid: Optional[str] = None
         self.committed_bundles: List[str] = []
@@ -273,6 +274,7 @@ class ResearchRunManager:
         telemetry_session: Any = None,
         literature: Optional[List[Dict[str, Any]]] = None,
         literature_digest: Optional[str] = None,
+        planner_result: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Stage a blueprint awaiting user approval (approve_plan action)."""
         self.pending_blueprint = blueprint
@@ -282,6 +284,8 @@ class ResearchRunManager:
             self._pending_literature = list(literature)
         if literature_digest is not None:
             self._pending_literature_digest = literature_digest
+        # The sealed SciIR / NL compile report ride along so the run's report and vault entry can name units and roles.
+        self._pending_planner_result = dict(planner_result) if planner_result else None
 
     def approve(self, *, run_uid: Optional[str] = None) -> bool:
         with self._lock:
@@ -326,6 +330,8 @@ class ResearchRunManager:
             self._pending_literature = []
             pending_lit_digest = self._pending_literature_digest
             self._pending_literature_digest = None
+            pending_planner = self._pending_planner_result
+            self._pending_planner_result = None
 
         async def _scoped_progress(channel: str, payload: Dict[str, Any]) -> None:
             await self._progress(channel, payload, run_uid=uid)
@@ -347,6 +353,8 @@ class ResearchRunManager:
                 else {}
             ),
         )
+
+        machine.planner_result = pending_planner
 
         import contextvars
         from ..llm.telemetry import _ACTIVE_SESSION

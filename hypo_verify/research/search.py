@@ -1529,7 +1529,7 @@ async def retrieve_before_sealing(
     question: str,
     client: Optional[LiteratureSearchClient],
     *,
-    deadline_s: float = LITERATURE_DEADLINE_S,
+    deadline_s: Optional[float] = None,
     progress_cb: Optional[Callable[[str, Dict[str, Any]], Any]] = None,
 ) -> Tuple[List[Dict[str, Any]], str, str]:
     """UPG-011: Bounded, thread-safe pre-seal literature retrieval before Pass 1.
@@ -1539,6 +1539,12 @@ async def retrieve_before_sealing(
     """
     import asyncio
     import inspect
+    from ..config import env_get
+    if deadline_s is None:  # ``HYPO_LITERATURE_DEADLINE_S`` lets slow networks wait longer than the default 6 s
+        try:
+            deadline_s = max(0.5, float(env_get("LITERATURE_DEADLINE_S", str(LITERATURE_DEADLINE_S))))
+        except (TypeError, ValueError):
+            deadline_s = LITERATURE_DEADLINE_S
 
     async def _emit_search(event: str, payload: Dict[str, Any]) -> None:
         if progress_cb is None:

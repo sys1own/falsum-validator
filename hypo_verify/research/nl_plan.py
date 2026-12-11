@@ -20,6 +20,7 @@ from hypo_verify.research.claims import (
 )
 from hypo_verify.research.fidelity import compute_equilibrium_analytics
 from hypo_verify.research.formalization import FormalizationError
+from hypo_verify.research.report import concise_title
 from hypo_verify.research.sealed_plan import _parse_planned_blueprint, finalize_sealed_blueprint
 from hypo_verify.schemas.research import FeasibilityAssessment, FeasibilityVerdict
 
@@ -223,7 +224,7 @@ async def plan_with_nl_frontend(
         sciir_to_research_blueprint,
         sealed,
         user_prompt=question,
-        title=bp.problem_summary[:120],
+        title=concise_title(bp.problem_summary, 110),
         question_kind=bp.question_kind,
         horizon_override=cres.horizon_override,
         min_steps=cres.min_steps,

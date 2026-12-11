@@ -15,6 +15,43 @@ from ..latex_normalizer import format_contract_constraint_math, normalize_report
 from ..schemas.research import ResearchBlueprint, SimulationResult
 
 
+_TITLE_TAIL_WORDS = frozenset({
+    "and", "or", "of", "the", "a", "an", "to", "at", "in", "on", "for", "by", "with", "that", "such", "is", "are",
+    "than", "then", "if", "as", "least", "most", "within", "whether", "any", "each", "every", "both", "not",
+})
+
+
+def concise_title(text: str, limit: int = 100) -> str:
+    """A title that never ends mid-token, mid-formula or on a dangling connector word.
+
+    Text that already fits is returned unchanged (whitespace collapsed). Longer text is cut at the last word boundary
+    that leaves brackets and ``$`` balanced, trailing connectors/operators are dropped, and an ellipsis marks the cut."""
+    import re
+    clean = re.sub(r"\s+", " ", str(text or "")).strip()
+    if len(clean) <= limit:
+        return clean
+    budget = max(8, limit - 3)
+    window = clean[: budget + 1]
+    cut = window.rfind(" ")
+    candidates = [cut] if cut > 0 else []
+    while candidates:
+        head = window[: candidates[-1]].rstrip(" ,;:-+*/=<>")
+        balanced = (head.count("(") == head.count(")") and head.count("[") == head.count("]")
+                    and head.count("{") == head.count("}") and head.count("$") % 2 == 0)
+        words = head.split(" ")
+        while words and (words[-1].lower().strip(".,;:") in _TITLE_TAIL_WORDS or not re.search(r"[A-Za-z0-9)\]$]", words[-1])):
+            words.pop()
+        head = " ".join(words).rstrip(" ,;:-+*/=<>")
+        if balanced and head:
+            return head + "..."
+        nxt = head.rfind(" ")
+        if nxt <= 0:
+            break
+        window = head
+        candidates = [nxt]
+    return clean[:budget].rstrip(" ,;:-+*/=<>(") + "..."
+
+
 def extract_observables(variable_map: Dict[str, int],
                         results: List[SimulationResult]) -> Dict[str, Dict[str, Any]]:
     """Collect ``obs_<name>`` telemetry values per verified result.
@@ -185,7 +222,20 @@ def render_meaningfulness_certificate(certificate, preserved=None) -> str:
         lines += ["| Gate | Passed |", "|---|---|"]
         lines += [f"| `{gate}` | {passed} |" for gate, passed in meaningfulness_gates(certificate).items()]
     else: lines += [f"Unverified: {certificate.failure_reason}. No formal hypothesis was fabricated for this legacy run."]
+    ident = getattr(certificate, "identifiability_audit", None)
+    if ident is not None:
+        status = getattr(ident, "status", None)
+        if status == "NOT_APPLICABLE_DEDUCTIVE_CLOSURE":
+            lines += ["", "**Identifiability audit:** not applicable — a deductive (Mode 1) refutation closed the claim, so "
+                      "numerical sensitivity analysis was skipped (this is not a failed coupling check)."]
+        else:
+            lines += ["", f"**Identifiability audit:** coupling {'passed' if ident.coupling_passed else 'not established'}"
+                      + (f"; dead parameters: {', '.join(ident.dead_parameters)}" if ident.dead_parameters else "")]
     audits = preserved or getattr(certificate, "preserved_vs_enforced", {})
+    archetype = str(getattr(getattr(certificate, "ihcg_anchor", None), "archetype", "") or "")
+    if audits and archetype and archetype != "ODE_PDE":
+        lines += ["", "_Purity audit of the kernel evaluations (static model: repeated algebraic evaluations, "
+                  "no time-stepped trajectory; \"steps\" counts evaluations)._"]
     if audits:
         lines += ["", "| Stage/domain | Total | Preserved | Projected | Stabilized | Enforcement ratio |", "|---|---:|---:|---:|---:|---:|"]
         for domain, audit in sorted(audits.items()):
@@ -279,7 +329,7 @@ def build_research_report(state) -> str:
     lines.append("## 2. Feasibility & Modeling Regime")
     lines.append("")
     if feasibility is not None:
-        lines.append(f"- **Verdict:** `{feasibility.verdict}`")
+        lines.append(f"- **Verdict:** `{getattr(feasibility.verdict, 'value', feasibility.verdict)}`")
         lines.append(f"- **Rationale:** {feasibility.rationale}")
         if feasibility.violated_boundary:
             lines.append(f"- **Boundary:** {feasibility.violated_boundary}")

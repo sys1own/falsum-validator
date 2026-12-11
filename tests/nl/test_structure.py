@@ -461,3 +461,28 @@ def test_claim_unit_does_not_apply_to_a_symbolic_right_hand_side():
     # a threshold literal in the wrong unit is still rejected
     bad = compile_blueprint(build("P_min >= 0.40", quote), user_prompt=prompt, mode="research")
     assert any(d.error_code == "E_CLAIM_UNIT_MISMATCH" for d in bad.diagnostics), bad.diagnostics
+
+
+def test_pinned_input_signal_without_equation_is_a_prescribed_constant_not_an_unknown():
+    """Live regression: a fixed source voltage declared as role `input_signal` (value 10 V, no defining equation)
+    was counted as an unknown with no equation, so the plan failed with E_UNDERDETERMINED_SYSTEM."""
+    from hypo_verify.nl import compile_blueprint
+
+    algebra = doc(
+        "COMPUTE", "PHYSICS_THERMO", "Power of a fixed source into a swept load.",
+        [sym("V_s", "input_signal", "V", "10"), sym("R", "parameter", "ohm", "5", low="1", high="20"),
+         sym("P", "output_metric", "W", "")],
+        [eq("eq_P", "algebraic_explicit", "P", "V_s ** 2 / R")],
+        indep="", lo="", hi="",
+    )
+    res = compile_blueprint(algebra, user_prompt="A fixed source V_s = 10 V drives a load R in [1, 20] ohm; compute P = V_s^2 / R.", mode="research")
+    codes = [d.error_code for d in res.diagnostics]
+    assert "E_UNDERDETERMINED_SYSTEM" not in codes, res.diagnostics
+
+
+def test_stage2_prompt_requires_declared_equation_targets_and_single_definitions():
+    from pathlib import Path
+    import hypo_verify.nl.prompts as prompts
+
+    text = (Path(prompts.__file__).parent / "stage2_project.txt").read_text(encoding="utf-8")
+    assert "Every equation target" in text and "also a declared symbol" in text and "exactly one defining equation" in text

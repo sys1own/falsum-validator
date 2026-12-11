@@ -374,7 +374,8 @@ class ResearchVaultManager:
                      llm_telemetry: Optional[Dict[str, Any]] = None,
                      sci_ir: Optional[Dict[str, Any]] = None,
                      intent_blueprint_jcs: Optional[str] = None,
-                     nl_compile_report: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+                     nl_compile_report: Optional[Dict[str, Any]] = None,
+                     literature: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]:
         """Archive one completed research run into the vault atomically with Manifest v2."""
         telemetry = dict(telemetry or {})
         llm_tel = dict(llm_telemetry or telemetry.get("llm_telemetry") or {})
@@ -433,6 +434,9 @@ class ResearchVaultManager:
                 "verified_functions": _verified_functions(module_code),
                 "structured_evidence": _structured_evidence_summary(blueprint),
                 "literature_count": int(literature_count) if literature_count is not None else 0,
+                "literature": [
+                    {k: item.get(k) for k in ("source", "title", "year", "url") if item.get(k) is not None}
+                    for item in (literature or [])[:50] if isinstance(item, dict)],
                 "llm_telemetry": llm_tel,
             }
             _atomic_write_text(

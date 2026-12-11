@@ -13,7 +13,7 @@ import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..schemas.research import ResearchBlueprint, SimulationResult
-from .report import _fmt_value, extract_observables
+from .report import _fmt_value, concise_title, extract_observables
 
 # Multi-character suffixes are checked first (longest match), case-insensitively.
 # Single-letter SI suffixes are strictly case-sensitive so biological/state
@@ -127,6 +127,286 @@ def _nice_metric(name: str) -> str:
     return name.replace("_", " ").strip().capitalize()
 
 
+def _enum_value(value: Any) -> str:
+    """``OPTIMAL_DIRECT`` for ``FeasibilityVerdict.OPTIMAL_DIRECT`` (and plain strings unchanged)."""
+    return str(getattr(value, "value", value))
+
+
+def _get(obj: Any, key: str, default: Any = None) -> Any:
+    if obj is None:
+        return default
+    if isinstance(obj, dict):
+        return obj.get(key, default)
+    return getattr(obj, key, default)
+
+
+def _num(value: Any) -> str:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return str(value)
+    return _fmt_value(float(value))
+
+
+_STATE_REF = re.compile(r"\b(?:state|initial_state|initial)\[(\d+)\]")
+
+
+class _ReportContext:
+    """Everything the report needs that is not a simulation result, resolved once and deterministically."""
+
+    def __init__(self, bp: ResearchBlueprint, certificate: Any, sci_ir: Optional[Dict[str, Any]], results: List[Any],
+                 status: str) -> None:
+        self.bp = bp
+        self.cert = certificate
+        self.results = results
+        self.status = status
+        self.slot_names: Dict[int, str] = {int(i): str(n) for n, i in (bp.variable_map or {}).items()}
+        self.sym_meta: Dict[str, Dict[str, Any]] = {}
+        archetype = _get(_get(certificate, "ihcg_anchor"), "archetype")
+        for entry in (sci_ir or {}).get("symbols") or []:
+            dim = entry.get("dimension") or {}
+            self.sym_meta[str(entry.get("name"))] = {
+                "role": str(entry.get("role") or ""), "unit": str(dim.get("unit_label") or "1"),
+                "domain": entry.get("domain"), "default": entry.get("initial_or_default")}
+        evidence = bp.ihcg_evidence if isinstance(bp.ihcg_evidence, dict) else {}
+        self.domain: Dict[str, Any] = dict(evidence.get("domain") or {})
+        self.archetype = str((sci_ir or {}).get("archetype") or archetype or evidence.get("archetype") or "")
+        self.temporal = self.archetype == "ODE_PDE"
+        falsification = _get(certificate, "falsification_certificate")
+        self.mode = str(_get(falsification, "mode") or "")
+        self.falsification = falsification
+        self.engines = self._engines()
+        self.symbols = self._symbol_rows()
+
+    @classmethod
+    def build(cls, bp, *, certificate=None, sci_ir=None, results=None, status="") -> "_ReportContext":
+        return cls(bp, certificate, sci_ir, list(results or []), status)
+
+    def readable(self, expression: str) -> str:
+        """Replace opaque ``state[i]`` slot references with the symbol names of the sealed ``variable_map``."""
+        return _STATE_REF.sub(lambda m: self.slot_names.get(int(m.group(1)), m.group(0)), str(expression))
+
+    def _engines(self) -> List[str]:
+        engines: List[str] = []
+        verdict = str(_get(self.cert, "epistemic_verdict") or "")
+        if self.mode.startswith("MODE1"):
+            tier = str(_get(self.cert, "z3_tier_used") or "QF_NRA").lower()
+            engines.append(f"z3_{tier}")
+        elif self.mode.startswith("MODE2"):
+            engines.append("native_rust")
+        elif "BOUNDARY" in verdict or "DISCOVERY" in verdict:
+            engines.append("native_rust")
+        if self.results:
+            engines.append("isolated_python")
+        return engines
+
+    def _symbol_rows(self) -> List[Dict[str, str]]:
+        rows: List[Dict[str, str]] = []
+        initial: List[float] = []
+        for contract in self.bp.contracts:
+            initial = list(contract.initial_state or [])
+            break
+        evidence = self.bp.ihcg_evidence if isinstance(self.bp.ihcg_evidence, dict) else {}
+        slot_roles = {str(sl.get("symbol")): str(sl.get("role") or "")
+                      for sl in (evidence.get("evidence") or {}).get("slots") or []}
+        for name, slot in sorted((self.bp.variable_map or {}).items(), key=lambda kv: int(kv[1])):
+            if re.match(r"^state_\d+$", str(name)):
+                continue
+            meta = self.sym_meta.get(name, {})
+            bounds = self.domain.get(name)
+            if bounds is None and isinstance(meta.get("domain"), dict):
+                bounds = [meta["domain"].get("lo"), meta["domain"].get("hi")]
+            value = initial[int(slot)] if int(slot) < len(initial) else meta.get("default")
+            if "DERIVED" in str(meta.get("role") or "").upper() or str(name) in self._derived_names():
+                shown = "derived (defined by the sealed equations)"
+            elif isinstance(bounds, (list, tuple)) and len(bounds) == 2 and None not in bounds:
+                lo, hi = float(bounds[0]), float(bounds[1])
+                shown = f"{_num(lo)}" if lo == hi else f"in [{_num(lo)}, {_num(hi)}]"
+                if lo == hi:
+                    shown = f"= {shown}"
+            elif value is not None:
+                shown = f"= {_num(float(value))}"
+            else:
+                shown = "derived"
+            role = meta.get("role") or slot_roles.get(str(name)) or ("PARAMETER" if bounds is not None else "DERIVED")
+            unit = f"[{meta['unit']}]" if meta.get("unit") else "n/a"
+            rows.append({"name": str(name), "role": role.lower().replace("_", " "), "unit": unit, "value": shown})
+        return rows
+
+    def _derived_names(self) -> set:
+        evidence = self.bp.ihcg_evidence if isinstance(self.bp.ihcg_evidence, dict) else {}
+        slots = (evidence.get("evidence") or {}).get("slots") or []
+        return {str(sl.get("symbol")) for sl in slots if str(sl.get("role") or "").upper() == "DERIVED_OBSERVABLE"}
+
+    def parameter_lines(self, bp: ResearchBlueprint) -> List[str]:
+        out = [f"`{r['name']}` {r['value']}" + ("" if r["unit"] == "n/a" else f" {r['unit']}") for r in self.symbols]
+        if not out:
+            for contract in bp.contracts:
+                if contract.initial_state:
+                    out.append(f"`{contract.contract_id}` initial_state = "
+                               f"[{', '.join(_fmt_value(float(v)) for v in contract.initial_state[:12])}"
+                               f"{', …' if len(contract.initial_state) > 12 else ''}] (unnamed)")
+        if self.temporal:
+            for contract in bp.contracts:
+                out.append(f"`{contract.contract_id}` dt = {contract.dt:g} s, steps = {contract.steps}")
+        return out
+
+    def contract_scheme(self, bp: ResearchBlueprint) -> List[str]:
+        parts = []
+        for c in bp.contracts:
+            step = f"dt={c.dt:g}, steps={c.steps}, " if self.temporal else ""
+            parts.append(f"`{c.contract_id}` ({step}timeout={c.timeout_seconds:g}s, mem={c.max_memory_mb}MB)")
+        return parts
+
+
+def _literature_section(bp: ResearchBlueprint, search_history: List[Dict[str, Any]]) -> List[str]:
+    lines: List[str] = [""]
+    hits = [h for h in (search_history or []) if isinstance(h, dict)]
+    if not hits:
+        lines.append("_No literature hits retrieved (offline cache or no hits)._")
+        lines.append("")
+        return lines
+    from .report import rank_literature_by_relevance
+    ranked = rank_literature_by_relevance(
+        hits, prompt=getattr(bp, "research_prompt", "") or "", title=getattr(bp, "title", "") or "",
+        hypothesis=getattr(bp, "falsifiable_hypothesis", "") or "")
+    unique: List[Dict[str, Any]] = []
+    seen = set()
+    for item in ranked:
+        key = (str(item.get("source") or "?"), str(item.get("title") or "untitled"))
+        if key not in seen:
+            seen.add(key)
+            unique.append(item)
+    lines.append(f"**{len(unique)} sources retrieved** (top {min(len(unique), 12)} by relevance):")
+    lines.append("")
+    for item in unique[:12]:
+        year = item.get("year") or "n/d"
+        ref = str(item.get("url") or item.get("doi") or item.get("id") or "").strip()
+        tail = f" — {ref}" if ref else ""
+        lines.append(f"- **{item.get('source') or '?'}** — {str(item.get('title') or 'untitled').strip()} ({year}){tail}")
+    lines.append("")
+    return lines
+
+
+def _constraint_lines(constraints: Dict[str, str], core: List[str]) -> List[str]:
+    out = []
+    for key in core:
+        text = str(constraints.get(key, "")).strip()
+        kind, _, rest = key.partition(":")
+        label = {"model": "model", "domain": "domain", "env": "environment", "h_user": "hypothesis"}.get(kind, kind)
+        out.append(f"  - ({label}) `{text or key}`")
+    return out
+
+
+def _verdict_summary(ctx: _ReportContext, verdict_val: str) -> List[str]:
+    """Section 1 lead: what was established, straight from the certificate (no extrapolation)."""
+    cert, f = ctx.cert, ctx.falsification
+    verdict = str(verdict_val or "")
+    if cert is None:
+        return []
+    out: List[str] = []
+    hypothesis = ctx.bp.falsifiable_hypothesis
+    if verdict == "VERIFIED_FALSIFICATION" and f is not None:
+        if ctx.mode.startswith("MODE1"):
+            consistency = _get(f, "model_consistency_status") or "SAT"
+            out.append(f"**Falsified deductively.** The sealed model and domain are consistent (`{consistency}`), but the "
+                       f"hypothesis `{hypothesis}` is unsatisfiable together with them: no point of the domain meets it.")
+            out.append("")
+            out.append(f"- **Proof method:** `{_get(f, 'proof_checker') or 'z3_quickxplain'}` "
+                       f"(Z3 `{_get(cert, 'z3_tier_used') or 'QF_NRA'}`); solver calls: {_get(f, 'solver_calls')}; "
+                       f"core minimal: {'yes' if _get(f, 'core_minimal') else 'no'}; "
+                       f"external checker: `{_get(f, 'external_checker_status') or 'NOT_REQUESTED'}`")
+            out.append(f"- **Proof digest:** `{_get(f, 'proof_digest')}`")
+            core = list(_get(f, "minimal_unsat_core") or [])
+            if core:
+                out.append("- **Minimal unsatisfiable core** (removing any one constraint makes the rest satisfiable):")
+                out.extend(_constraint_lines(dict(_get(f, "proof_constraints") or {}), core))
+        elif ctx.mode.startswith("MODE2A"):
+            out.append(f"**Falsified by a certified counterexample** to `{hypothesis}`.")
+            out.append("")
+            out.append(f"- **Witness:** {_theta(_get(f, 'counterexample_theta'))}")
+            out.append(f"- **Signed margin at the witness:** {_num(_get(f, 'signed_margin_at_witness'))} (negative violates the claim)")
+            out.append(f"- **Certified error bound ε_total:** {_num(_get(f, 'epsilon_total'))}")
+        else:
+            out.append(f"**Falsified by exhaustive enclosure** of `{hypothesis}` over the whole domain.")
+            out.append("")
+            out.append(f"- **Certified whole-domain upper bound of the margin:** {_num(_get(f, 'certified_sup_upper_bound'))}")
+            out.append(f"- **Boxes evaluated:** {_get(f, 'boxes_evaluated')}; certified sub-boxes: {_get(f, 'certified_subbox_count')}; "
+                       f"refuted volume fraction: {_num(_get(f, 'certified_refuted_volume_fraction'))}")
+            out.append(f"- **ε_total:** {_num(_get(f, 'epsilon_total'))}; method: `{_get(f, 'enclosure_method')}`")
+        out.append("")
+    elif verdict == "VERIFIED_BOUNDARY_DISCOVERY":
+        b = _get(cert, "boundary_certificate")
+        if b is not None:
+            valid, fals = _get(b, "valid_witness_theta") or {}, _get(b, "falsified_witness_theta") or {}
+            param = _get(b, "boundary_parameter") or (next(iter(valid), ""))
+            lo, hi = valid.get(param), fals.get(param)
+            if lo is not None and hi is not None:
+                lo, hi = sorted((float(lo), float(hi)))
+                out.append(f"**Critical boundary located** for `{param}` in the certified bracket [{_num(lo)}, {_num(hi)}] "
+                           f"(width {_num(_get(b, 'bracket_width'))} ≤ tolerance {_num(_get(b, 'target_tolerance'))}).")
+            out.append("")
+            out.append(f"- **Valid-side witness:** {_theta(valid)} (margin ≥ {_num(_get(b, 'valid_margin_lower'))})")
+            out.append(f"- **Falsified-side witness:** {_theta(fals)} (margin ≤ {_num(_get(b, 'falsified_margin_upper'))})")
+            out.append(f"- **Separation margin:** {_num(float(_get(b, 'valid_margin_lower')) - float(_get(b, 'falsified_margin_upper')))}; "
+                       f"ε_total: {_num(_get(b, 'epsilon_total'))}; evaluations: {_get(b, 'evaluations')}")
+            bits = _get(cert, "domain_compression_bits")
+            if bits is not None:
+                out.append(f"- **Domain compression:** {_num(bits)} bits")
+            out.append("")
+    elif verdict == "VERIFIED_DISCOVERY":
+        sig = _get(cert, "significance_audit")
+        fid = _get(cert, "fidelity_audit")
+        out.append(f"**Verified discovery** for `{hypothesis}`.")
+        out.append("")
+        if sig is not None:
+            out.append(f"- **Significance:** `{_get(sig, 'method')}`; effect size {_num(_get(sig, 'effect_size_estimate'))} "
+                       f"(relative {_num(_get(sig, 'relative_effect_size'))}); certified lower margin {_num(_get(sig, 'certified_lower_margin'))}")
+            if _get(sig, "confidence_level") is not None:
+                out.append(f"- **Confidence level:** {_num(_get(sig, 'confidence_level'))}"
+                           + (f"; win-rate interval {_get(sig, 'win_rate_interval')}" if _get(sig, "win_rate_interval") else ""))
+        if fid is not None:
+            out.append(f"- **Numerical uncertainty:** ε_total {_num(_get(fid, 'epsilon_total'))}, ε_disc {_num(_get(fid, 'epsilon_disc'))}, "
+                       f"GCI {_num(_get(fid, 'gci_fine_abs'))}")
+        out.append("")
+    elif verdict == "COMPUTED_NO_CLAIM":
+        out.append("**Computed without a hypothesis**: the values below carry certified enclosures but no verdict on a claim.")
+        out.append("")
+    elif verdict:
+        reason = _get(cert, "failure_reason") or _get(f, "failure_reason")
+        out.append(f"**Inconclusive.** No verdict was established" + (f" (`{reason}`)." if reason else "."))
+        out.append("")
+    return out
+
+
+def _theta(theta: Any) -> str:
+    if not theta:
+        return "n/a"
+    return ", ".join(f"`{k}` = {_num(v)}" for k, v in sorted(dict(theta).items()))
+
+
+def _audit_lines(ctx: _ReportContext, results: List[Any], bp: ResearchBlueprint, status: str, is_certified: bool) -> List[str]:
+    out: List[str] = []
+    f = ctx.falsification
+    if ctx.mode.startswith("MODE1"):
+        out.append(f"- **SMT/Z3 consistency:** `{_get(f, 'model_consistency_status') or 'n/a'}` "
+                   f"(model and domain are satisfiable; the hypothesis conjunction is not)")
+        out.append("- **Numerical execution:** not required — the deductive proof closed the claim "
+                   "with zero heals, so no kernel trajectory decides the verdict.")
+        out.append("- **Identifiability / sensitivity analysis:** not applicable (deductive closure), not a failed check.")
+    else:
+        smt = "PASSED" if (is_certified or results) else "n/a"
+        out.append(f"- **SMT/Z3 consistency:** {smt}")
+        times = [r.execution_time_ms for r in results if r.execution_time_ms]
+        if times:
+            out.append(f"- **Kernel execution:** {len(results)} contract run(s), total kernel time {sum(times):.1f} ms, "
+                       f"max single run {max(times):.1f} ms; memory budget ≤ "
+                       f"{max((c.max_memory_mb for c in bp.contracts), default=0)} MB per contract.")
+        else:
+            out.append("- **Kernel execution:** no contract runs recorded.")
+    stages = f"{len(bp.verified_layers)} pinned layer(s)" if bp.verified_layers else "no pinned layers"
+    out.append(f"- **Run status:** `{status or 'n/a'}` ({stages})")
+    return out
+
+
 def generate_comprehensive_research_report(
     blueprint: ResearchBlueprint,
     telemetry: Dict[str, Any],
@@ -136,6 +416,8 @@ def generate_comprehensive_research_report(
     status: str = "",
     checkpoint_path: Optional[str] = None,
     epistemic_verdict: Optional[str] = None,
+    certificate: Any = None,
+    sci_ir: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Publication-grade Markdown report for a finished research run.
 
@@ -173,7 +455,8 @@ def generate_comprehensive_research_report(
     observables = _deduplicate_observables(observables)
 
     lines: List[str] = []
-    lines.append(f"# Quantitative Research Report: {bp.title}")
+    ctx = _ReportContext.build(bp, certificate=certificate, sci_ir=sci_ir, results=results, status=status)
+    lines.append(f"# Quantitative Research Report: {concise_title(bp.title, 100)}")
     lines.append("")
     lines.append(f"**Blueprint:** `{bp.blueprint_id}`  ")
     lines.append(f"**Hypothesis:** {bp.falsifiable_hypothesis}")
@@ -187,6 +470,7 @@ def generate_comprehensive_research_report(
     )
     lines.append(findings_heading)
     lines.append("")
+    lines.extend(_verdict_summary(ctx, verdict_val))
     if observables:
         lines.append("| Metric Name | Symbol | Computed Value | Unit | Evidence Status |")
         lines.append("| :--- | :--- | :--- | :--- | :--- |")
@@ -201,9 +485,13 @@ def generate_comprehensive_research_report(
                 f"| {_nice_metric(name)} | `{_symbol_for(name)}` | "
                 f"**{_fmt_value(obs['value'])}** | {_unit_for(name, blueprint=bp)} | `{ev_status}` |")
         lines.append("")
-    else:
-        lines.append("_No named observables were mapped in this blueprint "
-                     "(`variable_map` empty); see telemetry below._")
+    elif ctx.symbols:
+        lines.append("**Sealed model symbols** (from the compiled `variable_map`; no numerical trajectory was needed):")
+        lines.append("")
+        lines.append("| Symbol | Role | Unit | Value / domain |")
+        lines.append("| :--- | :--- | :--- | :--- |")
+        for sym in ctx.symbols:
+            lines.append(f"| `{sym['name']}` | {sym['role']} | {sym['unit']} | {sym['value']} |")
         lines.append("")
     invariants_held = [r for r in results if r.status == "VERIFIED"]
     if invariants_held:
@@ -230,7 +518,7 @@ def generate_comprehensive_research_report(
     lines.append("## 2. Epistemic Feasibility & Governing Modeling Regime")
     lines.append("")
     if feasibility is not None:
-        lines.append(f"- **Verdict:** `{feasibility.verdict}`")
+        lines.append(f"- **Verdict:** `{_enum_value(feasibility.verdict)}`")
         lines.append(f"- **Rationale & Assumptions:** {feasibility.rationale}")
         if feasibility.violated_boundary:
             lines.append(f"- **Violated boundary:** {feasibility.violated_boundary}")
@@ -240,12 +528,12 @@ def generate_comprehensive_research_report(
         lines.append("- No feasibility assessment recorded.")
     lines.append("")
     lines.append("- **Governing equations & verified constraints** (as encoded in "
-                 "the verification contracts and enforced by Z3 + sandbox):")
+                 "the verification contracts and checked by Z3 and the isolated kernel runner):")
     inv_count = 0
     for contract in bp.contracts:
         for inv in contract.invariants:
             inv_count += 1
-            lines.append(f"  - `{inv.variable_name}`: `{inv.assertion}` "
+            lines.append(f"  - `{inv.variable_name}`: `{ctx.readable(inv.assertion)}` "
                          f"(tolerance {inv.tolerance:g})")
     if inv_count == 0:
         lines.append("  - _No explicit invariants recorded._")
@@ -253,66 +541,26 @@ def generate_comprehensive_research_report(
 
     # -- 3. Literature ingest & parameter extraction -------------------------
     lines.append("## 3. Literature Ingest & Parameter Extraction")
-    lines.append("")
-    if search_history:
-        from .report import rank_literature_by_relevance
-        ranked_history = rank_literature_by_relevance(
-            search_history,
-            prompt=getattr(bp, "research_prompt", "") or "",
-            title=getattr(bp, "title", "") or "",
-            hypothesis=getattr(bp, "falsifiable_hypothesis", "") or "",
-        )
-        lines.append("| Source | Title | Year | URL |")
-        lines.append("| :--- | :--- | :--- | :--- |")
-        seen_rows = set()
-        for item in ranked_history:
-            title = str(item.get("title") or "untitled")
-            source = str(item.get("source") or "?")
-            # Collapse duplicate rows (multiple queries hitting the offline
-            # fallback_constants dictionary print one clean row, not four).
-            row_key = (source, title)
-            if row_key in seen_rows:
-                continue
-            seen_rows.add(row_key)
-            year = item.get("year") or "n/d"
-            url = str(item.get("url") or "")
-            lines.append(f"| {source} | {title} | {year} | {url} |")
-            if len(seen_rows) >= 12:
-                break
-        lines.append("")
-    else:
-        lines.append("_No literature hits retrieved (offline cache or no hits)._")
-        lines.append("")
-    # Parameters actually used: initial_state + named observables.
-    param_bits = []
-    for contract in bp.contracts:
-        if contract.initial_state:
-            param_bits.append(
-                f"`{contract.contract_id}` initial_state = "
-                f"[{', '.join(_fmt_value(float(v)) for v in contract.initial_state[:12])}"
-                f"{', …' if len(contract.initial_state) > 12 else ''}]")
-        param_bits.append(f"`{contract.contract_id}` dt = {contract.dt:g} s, "
-                          f"steps = {contract.steps}")
+    lines.extend(_literature_section(bp, search_history))
+    param_bits = ctx.parameter_lines(bp)
     if param_bits:
-        lines.append("- **Parameters used in the verified simulation:**")
+        lines.append("- **Parameters used in the sealed model:**")
         for bit in param_bits:
             lines.append(f"  - {bit}")
         lines.append("")
 
-    # -- 4. Computational implementation & accretion history -----------------
-    lines.append("## 4. Computational Implementation & Accretion History")
+    # -- 4. Computational implementation ---------------------------------------
+    lines.append("## 4. Computational Implementation")
     lines.append("")
-    backends = sorted({c.target_backend for c in bp.contracts})
-    lines.append(f"- **Target backend(s):** {', '.join(f'`{b}`' for b in backends) or 'n/a'}")
-    scheme = ", ".join(
-        f"`{c.contract_id}` (dt={c.dt:g}, steps={c.steps}, "
-        f"timeout={c.timeout_seconds:g}s, mem={c.max_memory_mb}MB)"
-        for c in bp.contracts)
-    lines.append(f"- **Numerical scheme / contracts:** {scheme or 'n/a'}")
-    module = bp.unified_module_code or ""
-    lines.append(f"- **Unified module:** {len(module)} chars, "
-                 f"{len(bp.verified_layers)} pinned verified layer(s), "
-                 f"{len(bp.evolution_history)} accretion step(s) recorded.")
+    lines.append(f"- **Execution engine:** {', '.join(f'`{e}`' for e in ctx.engines) or 'n/a'}")
+    lines.append(f"- **Model archetype:** `{ctx.archetype or 'n/a'}`"
+                 f" ({'time-integrated' if ctx.temporal else 'static algebraic evaluation, no time stepping'})")
+    scheme = "; ".join(ctx.contract_scheme(bp))
+    lines.append(f"- **Contracts:** {scheme or 'n/a'}")
+    module = bp.unified_module_code or bp.code_template or ""
+    lines.append(f"- **Kernel module:** {len(module)} chars.")
+    if bp.verified_layers or bp.evolution_history:
+        lines.append(f"- **Pinned layers:** {len(bp.verified_layers)}; recorded stages: {len(bp.evolution_history)}.")
     lines.append("")
     if bp.evolution_history:
         lines.append("| Stage | Status | Bundle hash | Note |")
@@ -328,17 +576,7 @@ def generate_comprehensive_research_report(
     lines.append("## 5. Formal Invariant Audit & Precision Shield")
     lines.append("")
     lines.append(f"- **Total invariants tested:** {inv_count}")
-    lines.append(f"- **SMT/Z3 consistency:** {'PASSED' if is_certified or results else 'n/a'}")
-    times = [r.execution_time_ms for r in results if r.execution_time_ms]
-    if times:
-        lines.append(f"- **Sandbox execution:** {len(results)} contract run(s), "
-                     f"total kernel time {sum(times):.1f} ms, "
-                     f"max single run {max(times):.1f} ms; "
-                     f"memory budget ≤ {max((c.max_memory_mb for c in bp.contracts), default=0)} MB per contract.")
-    else:
-        lines.append("- **Sandbox execution:** no contract runs recorded.")
-    lines.append(f"- **Run status:** `{status or 'n/a'}` "
-                 f"({len(bp.verified_layers)} stage(s) with invariants held of {bp.target_research_stages})")
+    lines.extend(_audit_lines(ctx, results, bp, status, is_certified))
     if checkpoint_path:
         lines.append(f"- **Checkpoint:** `{checkpoint_path}`")
     lines.append("")
@@ -363,8 +601,12 @@ def generate_comprehensive_research_report(
     lines.append("2. **Plan** — the natural-language compiler lowers the request to a sealed SciIR "
                  "blueprint; every claim keeps its verbatim prompt quote.")
     lines.append("3. **SMT** — Z3 consistency check of every contract invariant set before execution.")
-    lines.append("4. **Execute** — the candidate kernel passes an AST allow-list and runs in an "
-                 "isolated child process with a resource limit; it is never executed in-process.")
+    if ctx.mode.startswith("MODE1"):
+        lines.append("4. **Execute** — skipped as the deciding step: the deductive proof closed the claim. Any kernel "
+                     "evaluation passes an AST allow-list and runs in an isolated child process, never in-process.")
+    else:
+        lines.append("4. **Execute** — the candidate kernel passes an AST allow-list and runs in an "
+                     "isolated child process with a resource limit; it is never executed in-process.")
     lines.append("5. **Epistemic gates** — eight fail-closed gates decide the verdict; falsified or "
                  "diverged candidates are rolled back and only passing layers are pinned.")
     lines.append("")

@@ -538,7 +538,7 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
                 if feasibility is not None:
                     bp = bp.model_copy(update={"feasibility": feasibility})
                 manager.request_plan(bp, telemetry_session=ctx.telemetry_session, literature=ctx.literature,
-                                     literature_digest=ctx.literature_digest)
+                                     literature_digest=ctx.literature_digest, planner_result=pipeline.planner_result)
                 feas_dump = feasibility.model_dump() if feasibility else None
                 if not dispatch:
                     return {"status": "pending_approval", "state": "PENDING_APPROVAL", "run_uid": run_uid,

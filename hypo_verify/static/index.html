@@ -344,8 +344,8 @@ function activateStep(id) {
 function resetStepper() { STEPS.forEach((s) => setStep(s, '')); stepMax = -1; $('lit-count').textContent = '0 sources'; }
 function failActiveStep() { const a = document.querySelector('.step.active'); if (a) { a.classList.remove('active'); a.classList.add('failed'); } }
 function stepForStage(stage) {
-  return {FEASIBILITY: 'step-feasibility', PLAN: 'step-compile', INGEST: 'step-ingest', STAGE_1_EXEC: 'step-execute',
-          EXECUTE: 'step-execute', REPORT: 'step-report', VAULT: 'step-report'}[String(stage || '').toUpperCase()];
+  return {FEASIBILITY: 'step-feasibility', PLAN: 'step-compile', COMPILE: 'step-compile', SMT: 'step-compile', INGEST: 'step-ingest',
+          STAGE_1_EXEC: 'step-execute', EXECUTE: 'step-execute', AUDIT: 'step-execute', REPORT: 'step-report', VAULT: 'step-report'}[String(stage || '').toUpperCase()];
 }
 function newRunLog(title) {
   const card = el('<div class="msg"><h4></h4><div class="log" role="log"></div></div>');

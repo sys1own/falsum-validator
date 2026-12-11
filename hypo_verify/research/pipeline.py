@@ -540,10 +540,36 @@ class HypothesisPipeline:
             question, nl_caller=self.nl_caller, literature=literature,
             progress_cb=_progress, assume_feasible=assume_feasible)
         self.planner_result = planned
+        await self._emit_compile_summary(planned)
         return CompileStageResult(
             feasibility=planned.get("feasibility"), blueprint=planned.get("blueprint"),
             sealed_sciir=planned.get("sealed_sciir"), nl_report=planned.get("nl_report") or {},
             analyses=planned.get("equilibrium_analytics") or {})
+
+    async def _emit_compile_summary(self, planned: Dict[str, Any]) -> None:
+        """``[COMPILE]``: what the sealed SciIR contains (archetype, quantifier, symbol/equation counts, digest)."""
+        bp = planned.get("blueprint")
+        feasibility = planned.get("feasibility")
+        if feasibility is not None:
+            verdict = str(getattr(getattr(feasibility, "verdict", None), "value", getattr(feasibility, "verdict", "")) or "")
+            if verdict:
+                await self.emit_activity("FEASIBILITY", "feasibility_verdict", f"Feasibility verdict {verdict}.")
+        if bp is None:
+            return
+        view = bp.model_dump() if hasattr(bp, "model_dump") else dict(bp)
+        evidence = view.get("ihcg_evidence") or {}
+        inner = evidence.get("evidence") or {}
+        sci = planned.get("sci_ir") or {}
+        archetype = sci.get("archetype") or evidence.get("archetype") or "n/a"
+        quantifier = inner.get("quantifier_mode") or "n/a"
+        symbols = len(view.get("variable_map") or {})
+        equations = len(inner.get("equations") or {})
+        digest = str(view.get("sciir_commitment_blake3") or evidence.get("sciir_commitment_blake3") or "")[:16]
+        await self.emit_activity(
+            "COMPILE", "sciir_sealed",
+            f"Sealed SciIR: archetype {archetype}, quantifier {quantifier}, {symbols} symbols, {equations} equations"
+            + (f", digest {digest}" if digest else "") + ".",
+            telemetry={"archetype": archetype, "quantifier_mode": quantifier, "symbols": symbols, "equations": equations})
 
     async def plan_and_run(self, question: str):
         """Stages 1-5 from a natural-language question (legacy entry kept for the server/CLI)."""
@@ -673,6 +699,9 @@ class HypothesisPipeline:
             ingest_error = str(error)
         self.blueprint = blueprint
         state = ResearchRunState(blueprint=blueprint)
+        # Stage-1 hits reach the report whatever path the run takes (a deductive closure never re-ingests).
+        state.literature = [dict(h) for h in (self._preretrieved_literature if self._preretrieved_literature is not None
+                                              else self.retrieved_sources) if isinstance(h, dict)]
         self._runtime_purity = {}
         if ingest_error:
             return await self._conclude_unverified(state, f"FORMAL_INGEST_REJECTED: {ingest_error}")
@@ -682,14 +711,18 @@ class HypothesisPipeline:
             return await self._conclude_unverified(state, str(error))
         if state.ihcg is not None:
             await self._evaluate_epistemic(state, phase="deductive", code=blueprint.code_template)
+            await self._emit_smt_summary(state)
             if state.epistemic_verdict == "VERIFIED_FALSIFICATION":
                 state.status = state.epistemic_verdict
+                await self.emit_activity("EXECUTE", "execution_skipped",
+                                         "Numerical execution skipped: the deductive proof closed the claim with zero heals.")
                 await self._emit_report(state)
                 return state
         refusal = await self._feasibility_gate(state)
         if refusal:
             return state
         await self.emit_activity("FEASIBILITY", "gate_passed", "Feasibility gate passed; starting verified execution.")
+        await self.emit_activity("EXECUTE", "execution_started", self._execution_banner(state))
         try:
             await self._execute_stage(state)
             if not getattr(state, "_report_emitted", False):
@@ -702,6 +735,33 @@ class HypothesisPipeline:
                 self.bridge.cleanup_scratch()
             except Exception:  # noqa: BLE001
                 pass
+
+    async def _emit_smt_summary(self, state: ResearchRunState) -> None:
+        """``[SMT]``: model consistency, Z3 tier, and the Mode 1 deductive result when it was attempted."""
+        cert = state.meaningfulness_certificate
+        f = getattr(cert, "falsification_certificate", None)
+        if cert is None or not hasattr(cert, "contract_audit"):
+            return
+        tier = getattr(cert, "z3_tier_used", None) or getattr(cert.contract_audit, "z3_logic_tier", "n/a")
+        if f is None:
+            await self.emit_activity("SMT", "smt_checked", f"Z3 {tier}: contract audit {cert.contract_audit.classification}.")
+            return
+        mode = str(f.mode).split("_")[0]
+        result = "refuted (minimal UNSAT core, " + str(len(f.minimal_unsat_core or ())) + " constraints)" if f.passed \
+            else f"not closed ({f.failure_reason or 'inconclusive'})"
+        await self.emit_activity(
+            "SMT", "deductive_proof",
+            f"Z3 {tier}: model consistency {f.model_consistency_status or 'n/a'}; {mode} deductive proof {result}; "
+            f"{f.solver_calls} solver calls.",
+            telemetry={"z3_tier": str(tier), "solver_calls": f.solver_calls, "mode": f.mode})
+
+    def _execution_banner(self, state: ResearchRunState) -> str:
+        bp = state.blueprint
+        archetype = str((bp.ihcg_evidence or {}).get("archetype") or "") if isinstance(bp.ihcg_evidence, dict) else ""
+        temporal = archetype == "ODE_PDE"
+        engine = "isolated kernel runner (native Rust lowering when available, else isolated Python)"
+        detail = (f"{len(bp.contracts)} contract(s)" + (", time-integrated" if temporal else ", static evaluation"))
+        return f"Running {detail} on the {engine}."
 
     async def _conclude_unverified(self, state: ResearchRunState, reason: str) -> ResearchRunState:
         from .epistemic import incomplete_certificate
@@ -1061,6 +1121,28 @@ class HypothesisPipeline:
             quantities=tuple(quantities[:32]), claim_set_digest=_b3.blake3(b"claimless").hexdigest(),
             blake3_receipt="0" * 64))
 
+    async def _emit_audit_summary(self, state: ResearchRunState) -> None:
+        """``[AUDIT]``: the eight-gate epistemic summary (passed count, verdict, error bound where applicable)."""
+        cert = state.meaningfulness_certificate
+        if cert is None or not hasattr(cert, "ihcg_anchor"):
+            await self.emit_activity("AUDIT", "epistemic_audit", f"Epistemic verdict {state.epistemic_verdict}; no certificate gates evaluated.")
+            return
+        from .meaningfulness import meaningfulness_gates
+        gates = meaningfulness_gates(cert)
+        failed = [name for name, ok in gates.items() if not ok]
+        extras = []
+        fid = cert.fidelity_audit
+        if fid is not None and fid.epsilon_total:
+            extras.append(f"epsilon_total={fid.epsilon_total:.3g}")
+        if cert.convergence_reliability_ratio is not None:
+            extras.append(f"rho_conv={cert.convergence_reliability_ratio:.3g}")
+        await self.emit_activity(
+            "AUDIT", "epistemic_audit",
+            f"{sum(gates.values())}/{len(gates)} epistemic gates passed -> {state.epistemic_verdict}"
+            + (f" (failed: {', '.join(failed)})" if failed else "") + (f"; {', '.join(extras)}" if extras else "") + ".",
+            level="info" if not failed or state.epistemic_verdict.startswith("VERIFIED_") else "warning",
+            telemetry={"gates": gates})
+
     async def _emit_report(self, state: ResearchRunState, *, terminal_event: str = "research_completed",
                            extra: Optional[Dict[str, Any]] = None) -> None:
         """Synthesize, archive and stream the verdict-derived report (exactly once per run)."""
@@ -1094,13 +1176,16 @@ class HypothesisPipeline:
                     bp.blueprint_id, bp.falsifiable_hypothesis, "EXECUTED_ARCHIVE_DIGEST_MISMATCH")
         if state.ihcg is not None and state.status == "VERIFIED":
             state.status = state.epistemic_verdict
+        await self._emit_audit_summary(state)
         await self._emit("accelerator_log", "synthesizing_report", {"research_stage": 1, "status": state.status})
+        planned_sci_ir = (self.planner_result or {}).get("sci_ir") if isinstance(self.planner_result, dict) else None
         try:
             from .reporter import generate_comprehensive_research_report
             telemetry = dict(state.results[-1].telemetry) if state.results else {}
             state.report = generate_comprehensive_research_report(
                 state.blueprint, telemetry, state.literature, results=state.results, status=state.status,
-                checkpoint_path=state.checkpoint_path, epistemic_verdict=state.epistemic_verdict)
+                checkpoint_path=state.checkpoint_path, epistemic_verdict=state.epistemic_verdict,
+                certificate=state.meaningfulness_certificate, sci_ir=planned_sci_ir)
         except Exception as exc:  # noqa: BLE001 - report is best-effort
             state.report = f"(report synthesis failed: {str(exc)[:200]})"
         from .report import render_meaningfulness_certificate
@@ -1122,11 +1207,15 @@ class HypothesisPipeline:
                              ("total_calls", "llm_total_calls"), ("total_latency_s", "llm_total_latency_s")):
                 telemetry_all[dst] = float(llm_summary.get(src, 0) or 0)
             backend = next((str(telemetry_all[k]) for k in ("backend", "target_backend", "accelerator") if k in telemetry_all), "")
+            if not backend:
+                from .reporter import _ReportContext
+                backend = ",".join(_ReportContext.build(
+                    state.blueprint, certificate=state.meaningfulness_certificate, results=state.results).engines)
             planned = self.planner_result if isinstance(self.planner_result, dict) else {}
             meta = vault.register_run(
                 run_id=bp.blueprint_id, title=bp.title, blueprint=state.blueprint, report_md=state.report,
                 status=state.status, telemetry=telemetry_all, target_backend=backend,
-                literature_count=(self._literature_count() or len(state.literature)),
+                literature_count=(self._literature_count() or len(state.literature)), literature=state.literature,
                 meaningfulness_certificate=state.meaningfulness_certificate,
                 canonical_signature=state.canonical_signature, llm_telemetry=llm_summary,
                 sci_ir=planned.get("sci_ir"), intent_blueprint_jcs=planned.get("intent_blueprint_jcs"),

@@ -141,3 +141,22 @@ def test_positivity_declaration_covers_a_restated_sign_constraint():
     assert len(_sign_constraint_spans(prompt, declared)) == 2   # '>' and '>=' both satisfied by "positive"
     assert len(_sign_constraint_spans(prompt, nonneg)) == 1     # strict '>' is NOT implied by "nonnegative"
     assert _sign_constraint_spans(prompt, plain) == []          # undeclared sign constraints stay checked
+
+
+def test_product_scientific_notation_is_one_numeric_literal():
+    """Live regression: `\\sigma = 5.670374419 \\times 10^{-8}` was reported lost although the blueprint carried 5.670374419e-8."""
+    base = blueprint_from_wire(TRACE2, mode="research")
+
+    def with_constant(value: str):
+        extra = base.symbols[0].model_copy(update={"name": "sigma_sb", "value_expr": value, "domain_low": "", "domain_high": ""})
+        return base.model_copy(update={"symbols": [*base.symbols, extra]})
+
+    for tail in (r"\times 10^{-3}", r"× 10^-3", r"x 10^{-3}", r"\cdot 10^{-3}"):
+        prompt = TRACE2_PROMPT + f" The constant sigma = 7.5 {tail} applies."
+        lost = [d for d in check_fidelity(with_constant("7.5e-3"), user_prompt=prompt, mode="research").diagnostics
+                if d.error_code == "E_NUMERIC_LITERAL_LOST" and "7.5" in d.offending_id]
+        assert lost == [], (tail, lost)
+    prompt = TRACE2_PROMPT + r" The constant sigma = 7.5 \times 10^{-3} applies."
+    wrong = [d for d in check_fidelity(with_constant("7.5e-4"), user_prompt=prompt, mode="research").diagnostics
+             if d.error_code == "E_NUMERIC_LITERAL_LOST" and "7.5" in d.offending_id]
+    assert wrong, "a wrong exponent must still be reported as a lost literal"

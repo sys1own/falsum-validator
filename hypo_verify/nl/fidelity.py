@@ -33,6 +33,9 @@ _ATTACHED_NUM_RE = re.compile(
     r"|(?:([+\-]?(?:\d+(?:\.\d+)?|\.\d+)(?:[eE][+\-]?\d+)?)\s*(?:mM/s|mM|mol|mV|V|kJ/mol|kJ|J/mol|J|Hz|kHz|Pa|degC|°C|K|s\b|ms\b|min\b|steps\b|bits\b|m\^-2|m/s|kg/m\^3))"
 )
 
+# Scientific notation written as a product: backslash-times 10^{-8}, "× 10^-8", "x 10^8", "* 10^{8}"
+_SCI_TAIL_RE = re.compile(r"\s*(?:\\times|\\cdot|×|⋅|\*|x)\s*10\s*\^\s*\{?\s*([+\-−]?\d+)\s*\}?")
+
 # Interval phrases like `10 <= t < 30`, `for t < 10`, `for t >= 30`
 _CHAINED_INTERVAL_RE = re.compile(
     r"([+\-]?(?:\d+(?:\.\d+)?))\s*(<=|<)\s*([A-Za-z][A-Za-z0-9_]*)\s*(<=|<)\s*([+\-]?(?:\d+(?:\.\d+)?))"
@@ -340,6 +343,12 @@ def check_fidelity(
             if not raw_num:
                 continue
             frac = _to_fraction(raw_num)
+            if frac is not None:
+                # `5.670374419 \\times 10^{-8}` is one literal: compare the product, not its mantissa
+                sci = _SCI_TAIL_RE.match(prompt, m.end())
+                if sci is not None:
+                    frac = frac * Fraction(10) ** int(sci.group(1).replace("−", "-"))
+                    raw_num = f"{raw_num}e{sci.group(1)}"
             if frac is None or frac in bp_nums:
                 continue
             # Also ignore standalone index `0` in `A(0)` or `2-pool`

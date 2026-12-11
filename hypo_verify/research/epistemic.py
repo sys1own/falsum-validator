@@ -328,8 +328,11 @@ def evaluate_execution(blueprint, graph, evidence, *, executable_digest, vault, 
         cds_claim_hash=signature.claim_hash, cds_full_hash=signature.full_hash, vault_class=novel.vault_class,
         related_run_id=novel.related_run_id, reference_nontrivial=reference.passed,
         shbt_open_boundary_closure=reference.shbt_open_boundary_closure)
+    identifiability = evidence.identifiability
+    if proof and proof.passed and proof.mode == "MODE1_DEDUCTIVE_MUS":
+        identifiability = identifiability.model_copy(update={"status": "NOT_APPLICABLE_DEDUCTIVE_CLOSURE"})
     kwargs = dict(run_id=blueprint.blueprint_id, ihcg=graph, contract_audit=contract, nontriviality_audit=nontrivial,
-        purity_audit=evidence.purity, fidelity_audit=fidelity, identifiability_audit=evidence.identifiability,
+        purity_audit=evidence.purity, fidelity_audit=fidelity, identifiability_audit=identifiability,
         uniqueness_audit=uniqueness, significance_audit=significance, falsification_certificate=proof,
         boundary_certificate=boundary, uast_digest=executable_digest, preserved_vs_enforced=preserved)
     if evidence.comparison is not None and boundary is not None and boundary.passed:
