@@ -294,7 +294,32 @@ def _point(ihcg, point):
     return result
 
 
+def _pointwise_model_certified(ihcg, box):
+    """True when ``box`` is a concrete witness whose derived symbols are the sealed algebraic definitions evaluated there.
+
+    Every independent symbol is a single point and every other symbol is defined by an ALGEBRAIC equation whose outward-rounded
+    interval value overlaps that symbol's box (``_algebraic_witness_box`` builds the box exactly this way, so the exact value
+    lies inside it). The model constraints are then satisfied by construction, and each environmental assumption is checked
+    by rigorous interval truth. A generic solver cannot find such a point when the definitions are equalities over
+    transcendental terms (it needs derived == f(inputs) to the last bit), so it is certified directly instead."""
+    if not box or any(e.kind != "ALGEBRAIC" for e in ihcg.equations.values()): return False
+    algebraic = set(ihcg.equations)
+    if not algebraic <= box.keys(): return False
+    if any(lo != hi for name, (lo, hi) in box.items() if name not in algebraic): return False
+    try:
+        for name, equation in ihcg.equations.items():
+            node = m._parse(equation.expression)
+            if _is_formula(node): return False
+            value, (lo, hi) = m._iv(node, box), box[name]
+            if not (value.lo <= hi and value.hi >= lo): return False
+        assumptions = list(ihcg.environmental_assumptions)
+        return not assumptions or m._truth(m._parse(m._and(assumptions)), box) is True
+    except (ValueError, OverflowError, ZeroDivisionError, KeyError, m._DomainError):
+        return False
+
+
 def _model_feasibility(ihcg, box, deadline=None):
+    if _pointwise_model_certified(ihcg, box): return "SAT"
     constraints = [*_model_constraints(ihcg).values(), *ihcg.environmental_assumptions]
     return m.solve_query(m._and(constraints), box, witness=True, _deadline=deadline).status
 

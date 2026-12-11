@@ -486,3 +486,4 @@ def test_stage2_prompt_requires_declared_equation_targets_and_single_definitions
 
     text = (Path(prompts.__file__).parent / "stage2_project.txt").read_text(encoding="utf-8")
     assert "Every equation target" in text and "also a declared symbol" in text and "exactly one defining equation" in text
+    assert "boundary_threshold" in text and "never from the \"locate\" sentence" in text

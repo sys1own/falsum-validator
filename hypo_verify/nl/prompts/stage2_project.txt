@@ -32,6 +32,12 @@ RULES
    their unit before writing the equation that defines them. Each symbol has exactly one defining equation
    (or one guarded equation per regime). An equilibrium is a symbol defined by one implicit_residual with
    solve_for, never by two equations for the same symbol.
+11. "Locate / find the value of p at which a stated requirement stops holding" (a boundary question) has two parts. The
+   requirement itself, with its comparator and threshold, for example "S >= 0", is the HYPOTHESIS_CLAIM: quantifier
+   boundary_threshold, source_quote copied from the sentence that states the requirement (never from the "locate" sentence).
+   The swept quantity p is the one symbol with role parameter and its domain; the boundary value p is the answer the
+   compiler certifies, so it gets no equation and no claim of its own. Quantities to report at the boundary are
+   REQUESTED_QUANTITY items.
 
 EXAMPLE (shape only; never copy its content)
 {"schema_version":"invar.intent.v1","feasibility_verdict":"OPTIMAL_DIRECT","question_kind":"UNIVERSAL","scientific_domain":"PHYSICS_THERMO","problem_summary":"Decay of one state with a bound on its minimum.","independent_var":"t","horizon_low":"0","horizon_high":"5","symbols":[{"name":"t","role":"independent","unit":"s","value_expr":"0","domain_low":"","domain_high":"","positivity":"unspecified","discrete_values":[],"provenance":"user_explicit","description":"time"},{"name":"q","role":"state","unit":"mM","value_expr":"3.0","domain_low":"","domain_high":"","positivity":"nonnegative","discrete_values":[],"provenance":"user_explicit","description":"concentration"},{"name":"k","role":"constant","unit":"1/s","value_expr":"0.1","domain_low":"","domain_high":"","positivity":"positive","discrete_values":[],"provenance":"user_explicit","description":"rate"}],"equations":[{"id":"eq_q","form":"ode","lhs":"d(q)/dt","rhs":"-k * q","solve_for":"","regime_condition":"","provenance":"user_explicit"}],"families":[],"conservation_pools":[],"functionals":[{"id":"q_min","op":"min","target":"q","window_low":"","window_high":""}],"intent_items":[{"id":"claim_1","role":"HYPOTHESIS_CLAIM","predicate_expr":"q_min >= 1.0","quantifier":"forall_domain","time_scope":"always","unit":"mM","config_key":"none","provenance":"user_explicit","source_quote":"q stays at least 1.0 mM"}],"analyses":[],"assumptions_ledger":[],"clarification_needed":[]}

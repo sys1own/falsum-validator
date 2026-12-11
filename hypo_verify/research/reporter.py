@@ -140,6 +140,20 @@ def _get(obj: Any, key: str, default: Any = None) -> Any:
     return getattr(obj, key, default)
 
 
+def _bracket_edges(lo: float, hi: float) -> str:
+    """Both edges with just enough significant digits to tell them apart (a 1e-6 bracket must not print as [403.513, 403.513])."""
+    for digits in range(6, 18):
+        a, b = f"{lo:.{digits}g}", f"{hi:.{digits}g}"
+        if a != b or lo == hi:
+            return f"{a}, {b}"
+    return f"{lo!r}, {hi!r}"
+
+
+def _is_stepping_key(key: str) -> bool:
+    """Telemetry that only describes a time-stepped trajectory (step size, step counts, per-step purity bookkeeping)."""
+    return key in {"dt", "steps"} or (key.startswith("purity_") and key.endswith("_steps")) or key == "purity_enforcement_ratio"
+
+
 def _num(value: Any) -> str:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return str(value)
@@ -341,7 +355,7 @@ def _verdict_summary(ctx: _ReportContext, verdict_val: str) -> List[str]:
             lo, hi = valid.get(param), fals.get(param)
             if lo is not None and hi is not None:
                 lo, hi = sorted((float(lo), float(hi)))
-                out.append(f"**Critical boundary located** for `{param}` in the certified bracket [{_num(lo)}, {_num(hi)}] "
+                out.append(f"**Critical boundary located** for `{param}` in the certified bracket [{_bracket_edges(lo, hi)}] "
                            f"(width {_num(_get(b, 'bracket_width'))} ≤ tolerance {_num(_get(b, 'target_tolerance'))}).")
             out.append("")
             out.append(f"- **Valid-side witness:** {_theta(valid)} (margin ≥ {_num(_get(b, 'valid_margin_lower'))})")
@@ -472,18 +486,24 @@ def generate_comprehensive_research_report(
     lines.append("")
     lines.extend(_verdict_summary(ctx, verdict_val))
     if observables:
+        sealed_units = {str(row["name"]): str(row["unit"]).removeprefix("[").removesuffix("]") for row in ctx.symbols if str(row.get("unit") or "") not in ("", "n/a", "—")}
+        at_boundary = verdict_val in ("VERIFIED_BOUNDARY_DISCOVERY", "VERIFIED_DISCOVERY")
+        if at_boundary:
+            lines.append("*Values below are the nominal execution point of the sealed model, not the certified witnesses above.*")
+            lines.append("")
         lines.append("| Metric Name | Symbol | Computed Value | Unit | Evidence Status |")
         lines.append("| :--- | :--- | :--- | :--- | :--- |")
         for name in sorted(observables):
             obs = observables[name]
-            ev_status = compute_evidence_status(
+            ev_status = "NOMINAL_POINT" if at_boundary else compute_evidence_status(
                 verdict_val,
                 obs.get("value"),
                 violated=(str(obs.get("status") or "").upper() == "FALSIFIED"),
             )
+            unit = sealed_units.get(name) or _unit_for(name, blueprint=bp)
             lines.append(
                 f"| {_nice_metric(name)} | `{_symbol_for(name)}` | "
-                f"**{_fmt_value(obs['value'])}** | {_unit_for(name, blueprint=bp)} | `{ev_status}` |")
+                f"**{_fmt_value(obs['value'])}** | {unit} | `{ev_status}` |")
         lines.append("")
     elif ctx.symbols:
         lines.append("**Sealed model symbols** (from the compiled `variable_map`; no numerical trajectory was needed):")
@@ -508,7 +528,7 @@ def generate_comprehensive_research_report(
     elif telemetry:
         tel_bits = ", ".join(
             f"{k}={_fmt_value(v)}" for k, v in sorted(telemetry.items())
-            if isinstance(v, (int, float))
+            if isinstance(v, (int, float)) and (ctx.temporal or not _is_stepping_key(k))
         )
         if tel_bits:
             lines.append(f"**Final telemetry:** {tel_bits}")

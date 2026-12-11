@@ -366,3 +366,69 @@ def test_outer_relaxation_is_not_spuriously_unsat_for_pinned_decimal_constants()
     assert m.solve_query(expression, box, witness=True).status == "SAT"
     # the exact (non-outer) translation still reads the decimal the author wrote
     assert m.solve_query("x == 0.1 and x * 10 == 1", {"x": (0.0, 1.0)}).status == "SAT"
+
+
+def test_pointwise_certification_accepts_only_consistent_algebraic_witnesses():
+    from hypo_verify.research import falsification as f
+    from tests.test_falsification_uniqueness_core import graph
+
+    g = graph("y >= 0.5", mode="BOUNDARY", equations={"y": "2 * x"}, domain={"x": [0, 1], "y": [0, 2]},
+              roles={"x": "CONTROL_PARAM", "y": "DERIVED_OBSERVABLE"}, archetype="PARAM_SWEEP")
+    assert f._pointwise_model_certified(g, {"x": (0.5, 0.5), "y": (1.0, 1.0)})
+    assert not f._pointwise_model_certified(g, {"x": (0.5, 0.5), "y": (1.5, 1.5)}), "a derived value the definition cannot produce"
+    assert not f._pointwise_model_certified(g, {"x": (0.25, 0.75), "y": (1.0, 1.0)}), "a non-degenerate independent symbol needs the solver"
+    assert f._model_feasibility(g, {"x": (0.5, 0.5), "y": (1.5, 1.5)}) == "UNSAT"
+
+
+@pytest.mark.asyncio
+async def test_static_stability_boundary_of_thermal_runaway_matches_the_analytic_saddle_node(tmp_path):
+    """A stable equilibrium needs dP_out/dT - gamma*P_out > 0 (P_in' = gamma*P_in = gamma*P_out at equilibrium). The one-parameter
+    boundary in T is the saddle-node (403.513 K); the equilibrium current there is the critical current (14.2173 A)."""
+    import json
+
+    from hypo_verify.llm.structured import StructuredResult
+    from tests.fixtures.nl.golden_blueprints import asm, claim, doc, eq, sym
+
+    prompt = ("Equilibrium temperature T in [300, 550] K. P_out = (T - T_a)/R_th + eps*sigma*A*(T^4 - T_a^4) with T_a = 300 K, R_th = 6.0 K/W, "
+              "eps = 0.85, A = 0.02 m^2, sigma = 5.670374419e-8 W/(m^2*K^4), R0 = 0.05 ohm, gamma = 0.012 1/K. The equilibrium is locally stable "
+              "when the margin S exceeds zero, with S = dP_out/dT - gamma*P_out. Locate the temperature where S(T) > 0 stops holding and report "
+              "the squared equilibrium current I_eq_sq there.")
+    blueprint = doc(
+        "EXISTENTIAL", "PHYSICS_THERMO", "equilibrium stability boundary",
+        [sym("T", "parameter", "K", "", "300", "550"), sym("T_a", "constant", "K", "300"), sym("R0", "constant", "ohm", "0.05"),
+         sym("gamma", "constant", "1/K", "0.012"), sym("R_th", "constant", "K/W", "6.0"), sym("eps", "constant", "1", "0.85"),
+         sym("A_rad", "constant", "m^2", "0.02"), sym("sigma_SB", "constant", "W/(m^2*K^4)", "5.670374419e-8"),
+         sym("P_out", "auxiliary", "W", prov="derived"), sym("dP_out", "auxiliary", "W/K", prov="derived"),
+         sym("S", "output_metric", "W/K", prov="derived"), sym("I_eq_sq", "output_metric", "A^2", prov="derived")],
+        [eq("eq_pout", "algebraic_explicit", "P_out", "(T - T_a) / R_th + eps * sigma_SB * A_rad * (T^4 - T_a^4)", "derived"),
+         eq("eq_dpout", "algebraic_explicit", "dP_out", "1 / R_th + 4 * eps * sigma_SB * A_rad * T^3", "derived"),
+         eq("eq_S", "algebraic_explicit", "S", "dP_out - gamma * P_out", "derived"),
+         eq("eq_Ieq", "algebraic_explicit", "I_eq_sq", "P_out / (R0 * exp(gamma * (T - T_a)))", "derived")],
+        items=[claim("claim_1", "HYPOTHESIS_CLAIM", "S > 0", "S(T) > 0 stops holding", "boundary_threshold", "none", "W/K"),
+               claim("req_I", "REQUESTED_QUANTITY", "I_eq_sq", "report the squared equilibrium current", "none")],
+        ledger=[asm(f"asm_{n}", n, "derived quantity", "defined by equations")
+                for n in ("P_out", "dP_out", "S", "I_eq_sq", "eq_pout", "eq_dpout", "eq_S", "eq_Ieq")])
+
+    async def caller(stage, messages, schema):
+        if stage == "nl_stage1":
+            return StructuredResult(ok=True, raw_text="## 1. Problem Summary\nstub", tier_used="stub")
+        return StructuredResult(ok=True, raw_text=json.dumps(blueprint), parsed=blueprint, tier_used="stub")
+
+    result = await HypothesisPipeline(tmp_path, workspace_root=tmp_path, nl_caller=caller).plan_and_run(prompt)
+    assert result.epistemic_verdict == "VERIFIED_BOUNDARY_DISCOVERY", result.report[:600]
+    boundary = parse_run_certificate(result.meaningfulness_certificate).boundary_certificate
+    low, high = sorted((boundary.valid_witness_theta["T"], boundary.falsified_witness_theta["T"]))
+    gamma, ta, rth, k = 0.012, 300.0, 6.0, 0.85 * 5.670374419e-8 * 0.02
+    margin = lambda t: (1 / rth + 4 * k * t**3) - gamma * ((t - ta) / rth + k * (t**4 - ta**4))
+    a, b = 300.0, 550.0
+    for _ in range(80):  # bisection for the analytic saddle-node temperature
+        mid = (a + b) / 2
+        a, b = (mid, b) if margin(mid) > 0 else (a, mid)
+    assert low - 1e-6 <= a <= high + 1e-6 and boundary.bracket_width <= 1e-5, (a, low, high)
+    assert abs(math.sqrt(boundary.valid_witness_theta["I_eq_sq"]) - 14.2173) < 1e-3
+    # the report reads as a boundary result: distinguishable bracket edges, sealed units, no time-stepping leftovers
+    edges = re.search(r"certified bracket \[(\S+), (\S+)\]", result.report)
+    assert edges and edges.group(1) != edges.group(2) and 403.5134 <= float(edges.group(1)) <= float(edges.group(2)) <= 403.5135
+    assert "NOMINAL_POINT" in result.report and "not the certified witnesses" in result.report
+    assert "| `P_out` | **" in result.report and " | W | `NOMINAL_POINT`" in result.report
+    assert "dt=0.05" not in result.report and "steps=200" not in result.report and "purity_total_steps" not in result.report
