@@ -49,7 +49,7 @@ def _cmd_serve(args: argparse.Namespace) -> int:
     from .server import create_app
 
     app = create_app(workspace_root=args.workspace, provider=args.provider)
-    print(f"hypo-verify console on http://{args.host}:{args.port}/ (workspace: {app.state.hypo_state.workspace_root.name})")
+    print(f"Falsum console on http://{args.host}:{args.port}/ (workspace: {app.state.hypo_state.workspace_root.name})")
     uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     return EXIT_OK
 

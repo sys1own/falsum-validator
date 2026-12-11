@@ -2,7 +2,7 @@
 name = "hypo_verify_native"
 version = "0.1.0"
 edition = "2021"
-description = "PyO3 native core for hypo-verify: SciIR v2, sealing, solvers and epistemic certificates"
+description = "PyO3 native core for Falsum: SciIR v2, sealing, solvers and epistemic certificates"
 license = "MIT"
 
 [lib]

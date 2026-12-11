@@ -799,7 +799,7 @@ def sanitize_literature_query(text: str, *, max_words: int = 7, max_chars: int =
 
 
 def strip_internal_diagnostic_tokens(text: str) -> str:
-    """Remove internal hypo-verify diagnostic tokens and raw unit/sci-notation noise from search queries."""
+    """Remove internal Falsum diagnostic tokens and raw unit/sci-notation noise from search queries."""
     cleaned = _INTERNAL_DIAG_RE.sub(" ", text or "")
     cleaned = _strip_unit_and_numeric_noise(cleaned)
     toks = [t for t in cleaned.split() if t.lower() not in _UNIT_NOISE_TOKENS]

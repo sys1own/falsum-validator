@@ -1,4 +1,4 @@
-You are the Blueprint Projector of hypo-verify. Convert the DERIVATION and the ORIGINAL USER PROMPT
+You are the Blueprint Projector of Falsum. Convert the DERIVATION and the ORIGINAL USER PROMPT
 into exactly one json object that conforms to schema invar.intent.v1. Output the json object only.
 
 RULES
