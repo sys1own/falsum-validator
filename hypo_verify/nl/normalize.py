@@ -12,6 +12,7 @@ from hypo_verify.ir.provenance import (
     _TEMPORAL_SCOPE,
     bind_obligation_provenance,
 )
+from hypo_verify.nl.autodeclare import autodeclare_equation_targets
 from hypo_verify.nl.contracts import (
     IntentAssumption,
     IntentBlueprint,
@@ -221,6 +222,11 @@ def normalize_blueprint(
             existing_asm_ids.add(asm_id)
             existing_ledger_refs.add(s.name)
             ledger_notes.append(f"promoted_symbol_doc_ledger:{s.name}")
+
+    # An equation target the model never declared (P_in = ... with no symbol P_in) is declared from its own equation.
+    symbols, assumptions, autodeclared = autodeclare_equation_targets(
+        symbols, equations, assumptions, independent_var=blueprint.independent_var)
+    ledger_notes.extend(autodeclared)
 
     sym_roles = {s.name: s.role for s in symbols}
     state_names = {s.name for s in symbols if s.role == "state"}
