@@ -6,6 +6,7 @@ time-stepping metadata on static models, and binary64 drift in the proof."""
 from __future__ import annotations
 
 import json
+import math
 import re
 from types import SimpleNamespace
 
@@ -347,3 +348,21 @@ async def test_transcendental_boundary_claim_passes_planning_under_pinned_consta
     result = await HypothesisPipeline(tmp_path, workspace_root=tmp_path, nl_caller=caller).plan_and_run(prompt)
     codes = json.dumps(getattr(getattr(result, "meaningfulness_certificate", None), "diagnostics", {}) or {}, default=str)
     assert type(result).__name__ != "ResearchPlanningFailure" and "NONTRIVIALITY_UNDECIDED" not in codes, codes[:600]
+    # ...and the boundary is certified: the bracket straddles the analytic critical current sqrt((100/6)/(R0*exp(1.2)))
+    assert result.epistemic_verdict == "VERIFIED_BOUNDARY_DISCOVERY", result.report[:600]
+    boundary = parse_run_certificate(result.meaningfulness_certificate).boundary_certificate
+    critical = math.sqrt((100 / 6) / (0.05 * math.exp(1.2)))
+    low, high = sorted((boundary.valid_witness_theta["I"], boundary.falsified_witness_theta["I"]))
+    assert low <= critical <= high and boundary.bracket_width <= 1e-3, (critical, low, high)
+
+
+def test_outer_relaxation_is_not_spuriously_unsat_for_pinned_decimal_constants():
+    """Regression: the outer (McCormick) relaxation brackets binary64 arithmetic, so it must read literals as the same doubles.
+    Reading `0.05`/`0.012` as exact decimals made this satisfiable box UNSAT (a relaxation may never refute a feasible point)."""
+    I = 10.019912719726562
+    box = {"T": (400.0, 400.0), "T_a": (300.0, 300.0), "R_th": (6.0, 6.0), "R0": (0.05, 0.05), "gamma": (0.012, 0.012),
+           "I": (I, I), "Phi": (-1.0, 1.0)}
+    expression = "(Phi) == ((T - T_a) / R_th) - (((I ** 2) * R0) * exp(gamma * (T - T_a)))"
+    assert m.solve_query(expression, box, witness=True).status == "SAT"
+    # the exact (non-outer) translation still reads the decimal the author wrote
+    assert m.solve_query("x == 0.1 and x * 10 == 1", {"x": (0.0, 1.0)}).status == "SAT"

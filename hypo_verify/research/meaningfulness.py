@@ -1185,7 +1185,11 @@ class _Translator:
 
     def term(self, node):
         _check_query_deadline()
-        if isinstance(node, ast.Constant) and type(node.value) in (int, float): return _q(_exact_literal(node.value))
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            # The exact (non-outer) translation reads the decimal the author wrote. The outer relaxation brackets values
+            # computed in binary64 (its interval bounds are float arithmetic), so its literals must be the same doubles:
+            # mixing a decimal reading into float-derived McCormick bounds can make a satisfiable box spuriously UNSAT.
+            return _q(node.value) if self.outer else _q(_exact_literal(node.value))
         if isinstance(node, ast.Name): return self.vars[node.id]
         if isinstance(node, ast.UnaryOp):
             if not isinstance(node.op, (ast.USub, ast.UAdd)): raise _DomainError("boolean used as arithmetic")
@@ -1200,7 +1204,7 @@ class _Translator:
                 return self.product(a, b, _iv(node.left, self.box), _iv(node.right, self.box))
             if isinstance(node.op, ast.Div):
                 constant = _fraction(node.right)
-                if constant is not None and constant != 0: return a / _q(constant)
+                if constant is not None and constant != 0: return a / _q(Fraction(float(constant)) if self.outer else constant)
                 denominator = _iv(node.right,self.box)
                 if denominator.lo <= 0 <= denominator.hi: raise _DomainError("division domain crosses zero")
                 if not self.outer: return a/b
