@@ -9,8 +9,10 @@ from __future__ import annotations
 import re
 from typing import Any, Awaitable, Callable, Dict, Optional
 
+from ..ir.capabilities import get_manifest, render_manifest_for_prompt
 from ..llm.telemetry import llm_call_context
 from .feasibility import (
+    _active_nl_path,
     _assessment_from_llm,
     _extract_json,
     _heuristic_verdict,
@@ -24,27 +26,34 @@ _WHOLE_FENCE_RE = re.compile(r"^```[a-zA-Z]*\s*\n?(.*?)\n?```\s*$", re.S)
 
 EXPERT_PROMPT_PLANNER_PROMPT = """You are the Expert Research Prompt Planner of a mathematically verified
 computational research engine. Turn the user's request into an EXPERT RESEARCH PROMPT that a verifying
-pipeline will execute verbatim, and classify feasibility in the same pass.
+pipeline will execute verbatim, and classify feasibility in the same pass. The engine can verify ONLY what the
+capability contract lists; a brief that falls outside it cannot compile and wastes the user's run.
+
+{capabilities}
 
 ## Feasibility gate
 Choose EXACTLY ONE verdict:
-- OPTIMAL_DIRECT: a fully specified computable model.
-- REFORMULATED_SURROGATE: a real-world problem that becomes computable through a rigorous 0D/1D reduced-order model.
+- OPTIMAL_DIRECT: the request maps onto one supported target and every required input is present.
+- NEEDS_CLARIFICATION: it maps onto a supported target but a required input is missing and cannot be assumed.
+- REFORMULATED_SURROGATE: a real-world problem that becomes one supported target through a rigorous 0D reduced-order model.
 - REFUSED_IMPOSSIBLE: violates conservation laws or physical upper bounds (COP above the Carnot bound, perpetual motion).
-- REFUSED_UNSUITABLE: no falsifiable mathematical model exists (literary analysis, opinion).
-Never refuse a quantitative physics or engineering request merely because it needs a surrogate: reformulate it.
+- REFUSED_UNSUITABLE: an unsupported class, or no falsifiable mathematical model exists (literary analysis, opinion).
+Never refuse a quantitative request merely because it needs a reduction: reformulate it onto a supported target.
 
 ## Output: strict JSON only
-{{"feasibility": {{"verdict": ..., "rationale": ..., "violated_boundary": ..., "reformulation": ...}},
+{{"feasibility": {{"verdict": ..., "rationale": ..., "violated_boundary": ..., "reformulation": ...,
+"matched_target_id": ..., "missing_required_inputs": [...], "unsupported_class": ...}},
 "expert_prompt": "..."}}
-For a refusal set expert_prompt to "". Otherwise expert_prompt is an editable Markdown brief (at most about
-900 words) with EXACTLY these sections:
-1. **Objective & Quantitative Targets**: the exact quantities to compute, with units and thresholds.
-2. **Governing Physics Formulation**: equations, state variables, parameters with SI units, boundary and initial conditions.
+For a refusal or NEEDS_CLARIFICATION set expert_prompt to "". Otherwise expert_prompt is an editable Markdown brief (at most about
+900 words) whose first line is "Target: <TARGET_ID>" followed by EXACTLY these sections:
+1. **Objective & Quantitative Targets**: the exact quantities to compute, with units. Do not write any threshold or comparator here.
+2. **Governing Formulation**: equations, state variables, parameters with SI units, finite bounds of every searched quantity, initial conditions, horizon.
 3. **Literature Retrieval Directives**: the empirical constants and benchmark values to look up, as short keyword queries.
-4. **Verification Protocol**: quantifier (exists / for-all), horizon, tolerances, and what would falsify the claim.
+4. **Verification Protocol**: quantifier (exists / for-all), horizon, tolerances, then the ONE claim as a single plain sentence, then in words only (no number, no comparator symbol) what would falsify it.
+The claim's comparator and threshold appear exactly once in the whole brief: a second restatement is compiled as an uncovered claim and fails the run.
 Copy every numerical parameter of the request verbatim; mark each unknown constant as an assumption, never invent
-a measured value. The brief must not contain raw JSON blueprints or code. No fences, no <think> blocks.
+a measured value. Use only the allowed functions and functional ops. The brief must not contain raw JSON blueprints or code.
+No fences, no <think> blocks.
 
 ## User request
 {question}
@@ -83,6 +92,19 @@ def looks_like_failure_text(text: object) -> bool:
     return bool(_FAILURE_TEXT_RE.match(str(text or "")))
 
 
+_TARGET_LINE_RE = re.compile(r"(?im)^\W*target\s*:\s*`?([A-Z][A-Z_]+)`?")
+
+
+def _with_brief_target(feasibility: Any, brief: str) -> Any:
+    """Record the brief's ``Target:`` line on the assessment when the model did not set ``matched_target_id`` itself."""
+    if getattr(feasibility, "matched_target_id", None) or _is_refusal(feasibility) or not brief:
+        return feasibility
+    found = _TARGET_LINE_RE.search(brief)
+    if found and found.group(1) in get_manifest().target_ids:
+        return feasibility.model_copy(update={"matched_target_id": found.group(1)})
+    return feasibility
+
+
 async def _generate_expert_research_prompt(
     question: str,
     llm_complete: Optional[Callable[[str], Awaitable[Any]]] = None,
@@ -98,7 +120,7 @@ async def _generate_expert_research_prompt(
         if _is_refusal(heuristic):
             return {"feasibility": heuristic, "expert_prompt": "", "source": "heuristic_offline"}
         raise RuntimeError("expert prompt synthesis failed: no LLM planner configured")
-    prompt = _fill(EXPERT_PROMPT_PLANNER_PROMPT, question=question)
+    prompt = _fill(EXPERT_PROMPT_PLANNER_PROMPT, capabilities=render_manifest_for_prompt("planner", nl_path=_active_nl_path()), question=question)
     prompt += format_advisory_hint(heuristic)
     if extra_context:
         prompt += "\n\n" + extra_context
@@ -112,8 +134,9 @@ async def _generate_expert_research_prompt(
         return {"feasibility": heuristic, "expert_prompt": text[:8000], "source": "llm_text"}
     feasibility = _assessment_from_llm(data.get("feasibility") or {}) or heuristic
     expert_prompt = str(data.get("expert_prompt") or "").strip()
+    feasibility = _with_brief_target(feasibility, expert_prompt)
     if _is_refusal(feasibility):
-        if not is_computational_dynamical_benchmark(question):
+        if getattr(feasibility, "unsupported_class", None) or not is_computational_dynamical_benchmark(question):
             return {"feasibility": feasibility, "expert_prompt": "", "source": "llm"}
         feasibility = override_refusal_for_computational_benchmark(question, feasibility)
         if not expert_prompt:
@@ -127,6 +150,8 @@ async def _generate_expert_research_prompt(
                 expert_prompt = str(data2["expert_prompt"]).strip()
             elif text2:
                 expert_prompt = text2[:8000]
+    if not expert_prompt and str(getattr(feasibility.verdict, "value", feasibility.verdict)).upper() == "NEEDS_CLARIFICATION":
+        return {"feasibility": feasibility, "expert_prompt": "", "source": "llm"}
     if not expert_prompt:
         if not text:
             raise RuntimeError("expert prompt synthesis failed: empty expert_prompt")

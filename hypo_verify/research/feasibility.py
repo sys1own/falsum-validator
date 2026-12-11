@@ -20,32 +20,30 @@ import json
 import re
 from typing import Any, Callable, Dict, Optional
 
+from ..ir.capabilities import get_manifest, nearest_target_for, render_manifest_for_prompt
 from ..schemas.research import FeasibilityAssessment, FeasibilityVerdict
 
 FEASIBILITY_PROMPT = """You are the Epistemic Feasibility Gate of a deterministic computational
-research engine. The engine can ONLY: search scientific literature, synthesise
-numerical simulation modules in a restricted Python subset, and verify them with
-native Rust kernels, Z3 SMT and execution in an isolated child process
-(no network, no disk I/O, no imports beyond math helpers).
+research engine. The engine can ONLY verify the capability contract below: it compiles the request to a typed
+scientific IR, runs native Rust kernels / Z3 SMT / an isolated child process (no network, no disk I/O) and issues a
+certified verdict. Judge the request against that contract, not against general plausibility.
+
+{capabilities}
 
 Classify the research request into EXACTLY ONE verdict:
-- OPTIMAL_DIRECT: quantitative, mathematical, physical, chemical, biological,
-  epidemiological (SIR/SEIR), pharmacological (PK/PD/Hill), statistical/causal
-  inference (Monte Carlo/OLS/2SLS/IV/Cramer-Rao), game-theoretic/evolutionary
-  (replicator-mutator/Nash), climate/biogeochemical, dynamical or algorithmic
-  research that can be falsified by simulation.
-- REFORMULATED_SURROGATE: too large for full-scale local execution (e.g. 3D DNS
-  turbulence, ab-initio, macro-scale) but admits a rigorous reduced-order /
-  1D-2D asymptotic / scaling-law surrogate.
-- REFUSED_IMPOSSIBLE: mathematically, physically or logically impossible
-  (violates conservation laws while demanding gains, undecidable, or mutually
-  contradictory invariants).
-- REFUSED_UNSUITABLE: purely subjective, qualitative, historical, clinical or
-  literary research without falsifiable governing equations, or requires
-  forbidden sandbox operations.
+- OPTIMAL_DIRECT: maps onto one SUPPORTED TARGET and states every required input of it.
+- NEEDS_CLARIFICATION: maps onto a supported target but a required input is missing (domain bounds, initial state,
+  horizon, claim threshold, units). List exactly the missing items in missing_required_inputs.
+- REFORMULATED_SURROGATE: the request itself is outside the contract but a rigorous reduced-order model keeps the
+  scientific question and maps onto a supported target (set matched_target_id and describe the reduction).
+- REFUSED_IMPOSSIBLE: mathematically, physically or logically impossible (violates conservation laws while
+  demanding gains, undecidable, or mutually contradictory invariants).
+- REFUSED_UNSUITABLE: outside every supported target (set unsupported_class to its class id and name the nearest
+  supported target in reformulation) or purely subjective/qualitative with no falsifiable equations.
 
-Output strict JSON only: {"verdict": ..., "rationale": ..., "violated_boundary": ...,
-"reformulation": ...}. No markdown fences.
+Output strict JSON only: {"verdict": ..., "rationale": ..., "violated_boundary": ..., "reformulation": ...,
+"matched_target_id": ..., "missing_required_inputs": [...], "unsupported_class": ...}. Use null / [] when not
+applicable. No markdown fences.
 
 Research request: {question}
 """
@@ -170,6 +168,9 @@ def _heuristic_verdict(question: str) -> FeasibilityAssessment:
                                "(e.g. scaling laws, moment closures) and verify its "
                                "invariants instead of the full system."),
                 assessed_by="heuristic_offline")
+    unsupported = detect_unsupported_class(question)
+    if unsupported:
+        return unsupported_class_assessment(unsupported)
     return FeasibilityAssessment(
         verdict="OPTIMAL_DIRECT",
         rationale=("Quantitative research question compatible with literature "
@@ -177,11 +178,99 @@ def _heuristic_verdict(question: str) -> FeasibilityAssessment:
         assessed_by="heuristic_offline")
 
 
+# -- capability contract (ir.capabilities) -------------------------------------
+# Offline pre-check for the unsupported classes that are recognisable from vocabulary alone. It is deliberately
+# narrow: classes that need judgement (sampled claims, equilibrium value claims, unsupported functionals) are decided
+# by the LLM against the rendered manifest, never by keywords.
+_UNSUPPORTED_CLASS_PATTERNS = (
+    ("SPATIAL_PDE_FEM", re.compile(
+        r"navier[- ]stokes|\bcfd\b|finite[- ](?:element|volume)\b|\bfem\b|\bairfoil\b|\bnaca\s*\d{4}\b|"
+        r"\b[23]\s*-?\s*d(?:imensional)?\b[^.;]{0,40}\b(?:pde|unsteady|flow\s+field|heat\s+equation|wave\s+equation)\b", re.I)),
+    ("DISCRETE_RECURRENCE_MAP", re.compile(
+        r"\b(?:logistic|henon|h\u00e9non)\s+map\b|\biterated\s+map\b|\bcellular\s+automat\w*|"
+        r"\bdifference\s+equation\b|\brecurrence\s+(?:relation|map)\b|\b[a-z]\w*\[\s*n\s*[+-]\s*1\s*\]", re.I)),
+    ("EXTERNAL_DATASET_REQUIRED", re.compile(
+        r"\.csv\b|\bcsv\s+file\b|\.xlsx?\b|\bparquet\b|\bdownload\w*\b|\bscrap\w+\b|\bkaggle\b|"
+        r"\b(?:attached|uploaded)\s+(?:file|dataset|spreadsheet)\b", re.I)),
+)
+
+
+def _active_nl_path() -> str:
+    from ..nl.frontend_core import stage2_mode
+
+    return stage2_mode()
+
+
+def detect_unsupported_class(question: str) -> Optional[str]:
+    """Return the id of an unsupported class recognisable from vocabulary alone, else ``None``."""
+    text = str(question or "")
+    for class_id, pattern in _UNSUPPORTED_CLASS_PATTERNS:
+        if pattern.search(text):
+            return class_id
+    return None
+
+
+def unsupported_class_assessment(class_id: str, *, assessed_by: str = "heuristic_offline") -> FeasibilityAssessment:
+    spec = get_manifest().unsupported_class(class_id)
+    nearest = nearest_target_for(class_id)
+    guidance = spec.refusal_guidance if spec else "Outside the supported target classes."
+    return FeasibilityAssessment(
+        verdict="REFUSED_UNSUITABLE",
+        rationale=f"The request falls in the unsupported class {class_id} ({spec.title if spec else class_id}). {guidance}",
+        violated_boundary=f"unsupported target class {class_id}",
+        reformulation=guidance + (f" Nearest supported target: {nearest}." if nearest else ""),
+        unsupported_class=class_id, assessed_by=assessed_by)
+
+
+def _clean_ids(value: Any, allowed: tuple[str, ...]) -> Optional[str]:
+    text = str(value or "").strip().upper()
+    return text if text in allowed else None
+
+
+def apply_capability_routing(
+    verdict: FeasibilityVerdict, *, matched_target_id: Optional[str], unsupported_class: Optional[str],
+    missing: list[str], questions: list[str], reformulation: str, violated_boundary: Optional[str],
+) -> Dict[str, Any]:
+    """Deterministic routing of an LLM verdict against the contract (the model never overrides the manifest)."""
+    out: Dict[str, Any] = {
+        "verdict": verdict, "matched_target_id": matched_target_id, "unsupported_class": unsupported_class,
+        "missing_required_inputs": list(missing), "questions": list(questions), "reformulation": reformulation,
+        "violated_boundary": violated_boundary,
+    }
+    if unsupported_class:
+        spec = get_manifest().unsupported_class(unsupported_class)
+        nearest = nearest_target_for(unsupported_class)
+        if not str(verdict.value).startswith("REFUSED"):
+            out["verdict"] = FeasibilityVerdict.REFUSED_UNSUITABLE
+        out["matched_target_id"] = None
+        out["missing_required_inputs"] = []
+        out["violated_boundary"] = violated_boundary or f"unsupported target class {unsupported_class}"
+        text = reformulation or (spec.refusal_guidance if spec else "")
+        if nearest and nearest not in text:
+            text = f"{text} Nearest supported target: {nearest}.".strip()
+        out["reformulation"] = text
+        return out
+    if str(verdict.value).startswith("REFUSED"):
+        out["matched_target_id"] = None
+        out["missing_required_inputs"] = []
+        return out
+    if missing and verdict in (FeasibilityVerdict.OPTIMAL_DIRECT, FeasibilityVerdict.REFORMULATED_SURROGATE,
+                               FeasibilityVerdict.NEEDS_CLARIFICATION):
+        out["verdict"] = FeasibilityVerdict.NEEDS_CLARIFICATION
+        if not questions:
+            out["questions"] = [f"Please specify: {item}" for item in missing[:8]]
+    return out
+
+
 def format_advisory_hint(heuristic: FeasibilityAssessment) -> str:
     """Format an offline heuristic pre-check as a non-binding advisory hint for the LLM interpreter."""
     verdict = str(getattr(heuristic.verdict, "value", heuristic.verdict))
     if verdict == "OPTIMAL_DIRECT":
         return ""
+    if getattr(heuristic, "unsupported_class", None):
+        return (f"\n\nADVISORY CAPABILITY PRE-CHECK (non-binding): vocabulary suggests the unsupported class "
+                f"{heuristic.unsupported_class}. Confirm against the capability contract; if the request is really in that class, "
+                "refuse it with unsupported_class set.")
     return (
         "\n\nADVISORY HEURISTIC PRE-CHECK (non-binding hint; you are the interpreter): "
         f"offline keyword check suggested verdict={verdict} ({heuristic.rationale}). "
@@ -314,15 +403,25 @@ def _assessment_from_llm(data: Dict[str, Any]) -> Optional[FeasibilityAssessment
         smt_core = [str(x).strip() for x in smt_core if str(x).strip()] or None
     else:
         smt_core = None
+    manifest = get_manifest()
+    missing_inputs = [str(x).strip() for x in (data.get("missing_required_inputs") or []) if str(x).strip()][:12]
+    routed = apply_capability_routing(
+        verdict, matched_target_id=_clean_ids(data.get("matched_target_id"), manifest.target_ids),
+        unsupported_class=_clean_ids(data.get("unsupported_class"), manifest.unsupported_ids),
+        missing=missing_inputs, questions=questions[:8], reformulation=reformulation,
+        violated_boundary=str(data.get("violated_boundary") or "")[:400] or None)
     try:
         return FeasibilityAssessment(
-            verdict=verdict,
+            verdict=routed["verdict"],
             rationale=truncate_at_sentence(str(data.get("rationale") or ""), 1200) or "LLM assessment",
-            violated_boundary=str(data.get("violated_boundary") or "")[:400] or None,
-            reformulation=reformulation[:600] or None,
-            questions=questions[:8],
+            violated_boundary=routed["violated_boundary"],
+            reformulation=str(routed["reformulation"] or "")[:600] or None,
+            questions=routed["questions"][:8],
             missing_fields=missing_fields[:12],
             smt_unsat_core=smt_core,
+            matched_target_id=routed["matched_target_id"],
+            missing_required_inputs=routed["missing_required_inputs"],
+            unsupported_class=routed["unsupported_class"],
             assessed_by="llm")
     except Exception:  # noqa: BLE001
         return None
@@ -375,6 +474,8 @@ def override_refusal_for_computational_benchmark(
     ARCH-011: SHBT activation NEVER overrides or elevates a feasibility refusal.
     """
     verdict_str = str(getattr(assessment.verdict, "value", assessment.verdict) or "").upper()
+    if getattr(assessment, "unsupported_class", None):
+        return assessment  # a capability-contract refusal is final: the surrogate rescue never converts it
     if verdict_str == "REFUSED_IMPOSSIBLE" and not _SURROGATE_BENCHMARK_RESCUE_RE.search(str(question or "")):
         refusal_text = f"{assessment.violated_boundary or ''} {assessment.rationale or ''}"
         if _DIRECT_CONTRADICTION_RE.search(refusal_text):
@@ -468,7 +569,8 @@ async def evaluate_research_feasibility(
     heuristic = _heuristic_verdict(question)
     if llm_complete is not None and use_llm:
         try:
-            prompt = FEASIBILITY_PROMPT.replace("{question}", question) + format_advisory_hint(heuristic)
+            prompt = (FEASIBILITY_PROMPT.replace("{capabilities}", render_manifest_for_prompt("feasibility", nl_path=_active_nl_path()))
+                      .replace("{question}", question) + format_advisory_hint(heuristic))
             raw = await llm_complete(prompt)
             data = _extract_json(str(raw))
             if data is not None:

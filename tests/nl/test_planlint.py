@@ -13,7 +13,8 @@ def test_unbound_sweep_domain_flagged_and_cleared_by_a_bracket():
 
 def test_unsupported_functionals_are_reported_not_fabricated():
     assert "UNSUPPORTED_FUNCTIONAL" in codes("Report the settling time of the loop.")
-    assert "UNSUPPORTED_FUNCTIONAL" in codes("Compute P(X>2) using the error function.")
+    # erf is in the formal function set (P1-2): a Gaussian tail via the error function must NOT be reported as unsupported
+    assert "UNSUPPORTED_FUNCTIONAL" not in codes("Compute P(X>2) using the error function.")
     assert codes("Simple decay of q at rate 0.1 1/s.") == set()
 
 

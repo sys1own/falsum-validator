@@ -10,8 +10,8 @@ RULES
 2. quantities: one entry per symbol. unit is the human unit exactly as the user wrote it (never converted, never an
    exponent vector); "1" if dimensionless; "unknown" ONLY for an empirical coefficient the prompt gives no unit for.
    role: parameter = a fixed given value; sweep_param = the quantity the question searches over (value_expr "", and
-   domain_low / domain_high taken from the user's interval); state = integrated by an ode; independent_var = time or
-   the recurrence index; derived = defined by one equation; observable = a reported output; random_var = drawn from
+   domain_low / domain_high taken from the user's interval); state = integrated by an ode; independent_var = time;
+   derived = defined by one equation; observable = a reported output; random_var = drawn from
    `distribution`, written Normal(mu, sigma), LogNormal(mu, sigma), Uniform(a, b) or Exponential(rate); input_signal =
    a forcing function of the independent variable. origin: user_explicit when the prompt states it,
    literature_standard or assumed_default when YOU supplied it, derived when an equation defines it.

@@ -1,0 +1,351 @@
+"""Single source of truth for what Falsum can lower, execute and certify end to end (layer 1).
+
+Every front-end surface (feasibility gate, Plan Mode, NL Stage 1/2 prompts, `GET /api/v1/capabilities`, the UI and the
+README table) renders its capability statements from this module, so none of them can drift from the engine.
+
+Truthfulness rule: a target class is listed in :data:`SUPPORTED_TARGETS` only if `tests/test_capability_contract.py`
+drives a deterministic fixture of it through compile -> seal -> execute -> 8-gate verdict and reaches the expected
+non-error verdict (a false claim is certified `VERIFIED_FALSIFICATION`, a true claim is never falsified). Anything that
+lowers or executes but does not reach a certified verdict is an :class:`UnsupportedClassSpec`, not a target.
+
+This module imports only `ir.function_registry` (layer 1): no `nl`, `research`, `runtime` or `server` import.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from functools import lru_cache
+from typing import Any, Literal
+
+from .function_registry import FUNCTION_REGISTRY, prompt_function_vocabulary
+
+CAPABILITY_CONTRACT_VERSION = "1.0.0"
+
+Mode = Literal["planner", "feasibility", "compiler"]
+
+#: Archetypes a supported target may use (mirrors `ir.schema.Archetype`; parity is asserted by the contract tests).
+ARCHETYPES: tuple[str, ...] = ("ALGEBRAIC_CLOSURE", "PARAM_SWEEP", "FIXED_POINT", "ODE_PDE", "MONTE_CARLO")
+QUANTIFIER_MODES: tuple[str, ...] = ("EXISTS", "FORALL", "BOUNDARY", "COMPUTE_ONLY")
+
+#: Trajectory reductions the NL wire carries and the kernels execute (`nl.assemble._FUNCTIONAL_OP_MAP`, minus `period`).
+TRAJECTORY_FUNCTIONAL_OPS: tuple[str, ...] = ("max", "min", "final", "abs_max")
+#: Certified global extrema over a bounded parameter box (`nl.extrema.GLOBAL_OPS`, `_native/src/global_opt.rs`).
+GLOBAL_FUNCTIONAL_OPS: tuple[str, ...] = ("global_max", "global_min")
+#: Ops the core schema can spell but no lowering path carries; they fail closed with `E_UNSUPPORTED_FUNCTIONAL`.
+UNSUPPORTED_FUNCTIONAL_OPS: tuple[str, ...] = ("period", "argmax", "integral", "crossing_time", "eval_at", "prob_exceed")
+
+# Shared wording (kept short: the rendered blocks must stay token-frugal).
+_NUMERIC_CLAIM = "one claim with explicit comparator, threshold and unit"
+_UNITS = "units for every quantity"
+
+
+@dataclass(frozen=True)
+class SupportedTargetSpec:
+    target_id: str
+    archetype: str
+    quantifier_modes: tuple[str, ...]
+    summary: str
+    required_inputs: tuple[str, ...]
+    allowed_functional_ops: tuple[str, ...]
+    certifier_summary: str
+    example_prompt_pattern: str
+    expected_verdict_false_claim: str
+    #: Stage 2 compilers that can express the target. `legacy` (the default, `HYPO_NL_STAGE2` unset) cannot carry global extrema.
+    nl_paths: tuple[str, ...] = ("core", "legacy")
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "target_id": self.target_id, "archetype": self.archetype, "quantifier_modes": list(self.quantifier_modes),
+            "summary": self.summary, "required_inputs": list(self.required_inputs),
+            "allowed_functional_ops": list(self.allowed_functional_ops), "certifier_summary": self.certifier_summary,
+            "example_prompt_pattern": self.example_prompt_pattern, "nl_paths": list(self.nl_paths),
+        }
+
+
+@dataclass(frozen=True)
+class UnsupportedClassSpec:
+    class_id: str
+    title: str
+    triggers: str
+    refusal_guidance: str
+    nearest_supported_target_id: str | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "class_id": self.class_id, "title": self.title, "triggers": self.triggers,
+            "refusal_guidance": self.refusal_guidance, "nearest_supported_target_id": self.nearest_supported_target_id,
+        }
+
+
+SUPPORTED_TARGETS: tuple[SupportedTargetSpec, ...] = (
+    SupportedTargetSpec(
+        "PARAM_SWEEP_EXISTENCE", "PARAM_SWEEP", ("EXISTS",),
+        "Does any point of a bounded box of searched quantities satisfy an algebraic claim?",
+        ("algebraic definition of every output", "finite [low, high] for each searched quantity",
+         "fixed parameter values", _NUMERIC_CLAIM, _UNITS),
+        (), "Z3 QF_NRA deductive refutation (Mode 1 minimal unsat core) or exhaustive interval refutation (Mode 2B); "
+            "a true claim ends INCONCLUSIVE_UNVERIFIED and is never falsified",
+        "Does there exist x in [a, b] and z in [c, d] with f(x, z) >= threshold?", "VERIFIED_FALSIFICATION"),
+    SupportedTargetSpec(
+        "PARAM_SWEEP_UNIVERSAL", "PARAM_SWEEP", ("FORALL",),
+        "Does an algebraic claim hold for every point of a bounded box of searched quantities?",
+        ("algebraic definition of every output", "finite [low, high] for each searched quantity",
+         "fixed parameter values", _NUMERIC_CLAIM, _UNITS),
+        (), "Z3 QF_NRA counterexample search plus native sweep; certified counterexample gives VERIFIED_FALSIFICATION",
+        "For every x in [a, b], f(x) <= threshold.", "VERIFIED_FALSIFICATION"),
+    SupportedTargetSpec(
+        "PARAM_SWEEP_GLOBAL_EXTREMUM", "PARAM_SWEEP", ("EXISTS",),
+        "A claim that reads the certified global maximum or minimum of an output over a bounded parameter box.",
+        ("algebraic definition of the output", "finite [low, high] box for each searched quantity",
+         "the output whose max/min over the box the claim may reference (e.g. f >= 0.8 * f_max); no numeric extremum is needed", _NUMERIC_CLAIM, _UNITS),
+        GLOBAL_FUNCTIONAL_OPS,
+        "Interval branch-and-bound brackets the extremum; the claim-favourable end of the certified bracket is bound, so a "
+        "loose or uncertified bracket can never manufacture a falsification",
+        "Does a pair in the box reach g >= s while f >= 0.8 * (maximum of f over the box)?", "VERIFIED_FALSIFICATION",
+        nl_paths=("core",)),
+    SupportedTargetSpec(
+        "ODE_TRAJECTORY_CLAIM", "ODE_PDE", ("FORALL",),
+        "A claim about the min, max, peak magnitude or final value of a state of an autonomous ODE system, optionally in a window.",
+        ("explicit d(state)/dt equations", "initial value of every state", "time horizon [t0, t1]",
+         "fixed parameter values", "optional time window inside the horizon", _NUMERIC_CLAIM, _UNITS),
+        TRAJECTORY_FUNCTIONAL_OPS,
+        "Native adaptive integrator with certified trajectory reductions; falsification is checked by a second formal path",
+        "State y obeys d(y)/dt = f(y, p), y(0) = y0. Claim: min (or max, final, peak |y|) of y over [t0, t1] compares to a threshold.",
+        "VERIFIED_FALSIFICATION"),
+    SupportedTargetSpec(
+        "ODE_PARAM_THRESHOLD", "ODE_PDE", ("FORALL",),
+        "An ODE trajectory claim that must hold for every value of one or more bounded parameters.",
+        ("explicit d(state)/dt equations", "initial value of every state", "time horizon [t0, t1]",
+         "finite [low, high] for each searched parameter", _NUMERIC_CLAIM, _UNITS),
+        TRAJECTORY_FUNCTIONAL_OPS,
+        "Native integrator over the parameter box with a formal counterexample check",
+        "For every p in [a, b], the final value of y obeying d(y)/dt = f(y, p) compares to a threshold.", "VERIFIED_FALSIFICATION"),
+    SupportedTargetSpec(
+        "FIXED_POINT_BOUNDARY", "PARAM_SWEEP", ("BOUNDARY",),
+        "Where does a stable equilibrium stop existing as one control varies (fold, saddle-node, onset)?",
+        ("balance F(x, p) = 0 solvable for the control", "margin S(x) = dF/dx as explicit algebra",
+         "finite domain of the state or control", "the requirement 'S > 0' quoted as the claim", _UNITS),
+        (), "Algebraic equilibrium-family parametrisation; the boundary is located and certified, verdict VERIFIED_BOUNDARY_DISCOVERY",
+        "Locate the control value at which the stability margin of an equilibrium branch stops being positive.",
+        "VERIFIED_BOUNDARY_DISCOVERY"),
+    SupportedTargetSpec(
+        "COMPUTE_ONLY", "ALGEBRAIC_CLOSURE", ("COMPUTE_ONLY",),
+        "Evaluate requested quantities from explicit formulas; nothing is asserted.",
+        ("explicit formulas", "numeric value and unit of every input", "the quantities to report"),
+        (), "Native evaluation with dimensional checks; verdict COMPUTED_NO_CLAIM", "Compute y = f(x) for x = x0.",
+        "COMPUTED_NO_CLAIM"),
+)
+
+UNSUPPORTED_CLASSES: tuple[UnsupportedClassSpec, ...] = (
+    UnsupportedClassSpec(
+        "SPATIAL_PDE_FEM", "Spatial PDE / CFD / FEM fields",
+        "Navier-Stokes, finite element or finite volume, 2D/3D fields, airfoils, meshes, coupled pressure-velocity systems, "
+        "grid PDEs (lap/ddx)",
+        "No certified spatial-field solver exists. Reduce to a lumped ODE model of the quantity of interest.",
+        "ODE_TRAJECTORY_CLAIM"),
+    UnsupportedClassSpec(
+        "DISCRETE_RECURRENCE_MAP", "Discrete-time recurrence or iterated map",
+        "y[n+1] = f(y[n]), logistic map, difference equations, cellular automata, iterated maps",
+        "Research Mode refuses discrete recurrences. Use the continuous-time analogue.", "ODE_TRAJECTORY_CLAIM"),
+    UnsupportedClassSpec(
+        "EXTERNAL_DATASET_REQUIRED", "Needs an external dataset or file",
+        "fit or test against measured data, a CSV or a database, web lookups",
+        "The sandbox has no network or disk I/O. State the governing equations and constants explicitly.", None),
+    UnsupportedClassSpec(
+        "UNSPECIFIED_EMPIRICAL_MODEL", "No governing equations",
+        "'model the effect of X on Y' with no formulas, black-box or machine-learned relations",
+        "Give explicit governing equations or formulas with numeric parameters.", None),
+    UnsupportedClassSpec(
+        "UNSUPPORTED_SPECIAL_FUNCTIONS", "Function outside the registry",
+        "Bessel, gamma, elliptic, hypergeometric, Lambert W, or any function not in the allowed list",
+        "Rewrite with the allowed functions or an explicit series.", None),
+    UnsupportedClassSpec(
+        "UNSUPPORTED_FUNCTIONALS", "Functional outside max/min/final/abs_max",
+        "period, frequency, settling or rise time, overshoot, FWHM, bandwidth, argmax, integral over time, "
+        "crossing time, value at a time before the horizon end",
+        "Restate the claim with a max, min, peak magnitude or final value, optionally in a window.", "ODE_TRAJECTORY_CLAIM"),
+    UnsupportedClassSpec(
+        "STATISTICAL_MONTE_CARLO_CLAIM", "Probabilistic or sampled claim",
+        "probability, expectation or percentile over random inputs, Monte Carlo, stochastic simulation",
+        "Sampled claims execute but do not reach a certified verdict. Compute the closed-form probability with normal_cdf "
+        "as a requested quantity, or ask a worst-case question over a bounded interval.", "COMPUTE_ONLY"),
+    UnsupportedClassSpec(
+        "EQUILIBRIUM_VALUE_CLAIM", "Claim about the value of an equilibrium or implicit solution",
+        "steady-state value, root of an implicit equation, fixed point of a map compared to a threshold",
+        "Value claims over implicit solutions are not certified. Ask where the equilibrium stops existing or stops being stable.",
+        "FIXED_POINT_BOUNDARY"),
+    UnsupportedClassSpec(
+        "NON_QUANTITATIVE_OR_UNFALSIFIABLE", "Not a falsifiable quantitative claim",
+        "opinion, literary, historical or ethical questions; claims no number can refute",
+        "Recast as a measurable quantity with an explicit model.", None),
+)
+
+_TARGETS_BY_ID = {t.target_id: t for t in SUPPORTED_TARGETS}
+_UNSUPPORTED_BY_ID = {u.class_id: u for u in UNSUPPORTED_CLASSES}
+
+
+@dataclass(frozen=True)
+class CapabilityManifest:
+    version: str
+    targets: tuple[SupportedTargetSpec, ...]
+    unsupported: tuple[UnsupportedClassSpec, ...]
+    functions: tuple[str, ...]
+    trajectory_functional_ops: tuple[str, ...]
+    global_functional_ops: tuple[str, ...]
+    unsupported_functional_ops: tuple[str, ...]
+    constants: tuple[str, ...] = field(default=("pi", "e_euler"))
+
+    def target(self, target_id: str | None) -> SupportedTargetSpec | None:
+        return _TARGETS_BY_ID.get(str(target_id or ""))
+
+    def unsupported_class(self, class_id: str | None) -> UnsupportedClassSpec | None:
+        return _UNSUPPORTED_BY_ID.get(str(class_id or ""))
+
+    @property
+    def target_ids(self) -> tuple[str, ...]:
+        return tuple(t.target_id for t in self.targets)
+
+    @property
+    def unsupported_ids(self) -> tuple[str, ...]:
+        return tuple(u.class_id for u in self.unsupported)
+
+
+#: Registry names the parser rejects on purpose: a bare `log` has no base (`E_AMBIGUOUS_LOG_BASE`); use `ln` or `log10`.
+_AMBIGUOUS_FUNCTIONS = frozenset({"log"})
+
+
+def _declarative_functions() -> tuple[str, ...]:
+    """Registry functions a model may write in an equation. Stochastic draws (sampled claims are not a target) and names the
+    parser refuses as ambiguous are excluded."""
+    return tuple(n for n in prompt_function_vocabulary()
+                 if not FUNCTION_REGISTRY[n].is_stochastic and n not in _AMBIGUOUS_FUNCTIONS)
+
+
+@lru_cache(maxsize=1)
+def get_manifest() -> CapabilityManifest:
+    """The manifest. Functions come live from the registry that the lowerer, the formal gate and the kernels share."""
+    return CapabilityManifest(
+        version=CAPABILITY_CONTRACT_VERSION, targets=SUPPORTED_TARGETS, unsupported=UNSUPPORTED_CLASSES,
+        functions=_declarative_functions(), trajectory_functional_ops=TRAJECTORY_FUNCTIONAL_OPS,
+        global_functional_ops=GLOBAL_FUNCTIONAL_OPS, unsupported_functional_ops=UNSUPPORTED_FUNCTIONAL_OPS)
+
+
+def manifest_to_public_dict(nl_path: str | None = None) -> dict[str, Any]:
+    m = get_manifest()
+    return {
+        "version": m.version,
+        "active_nl_path": nl_path,
+        "available_target_ids": [t.target_id for t in m.targets if nl_path is None or nl_path in t.nl_paths],
+        "supported_targets": [t.to_public_dict() for t in m.targets],
+        "unsupported_classes": [u.to_public_dict() for u in m.unsupported],
+        "functions": list(m.functions),
+        "constants": list(m.constants),
+        "functional_ops": {"trajectory": list(m.trajectory_functional_ops), "global": list(m.global_functional_ops),
+                           "unsupported": list(m.unsupported_functional_ops)},
+        "archetypes": list(ARCHETYPES),
+        "quantifier_modes": list(QUANTIFIER_MODES),
+    }
+
+
+_COMMON_INPUTS = (_NUMERIC_CLAIM, _UNITS)
+
+
+def _own_inputs(t: SupportedTargetSpec) -> str:
+    return "; ".join(i for i in t.required_inputs if i not in _COMMON_INPUTS)
+
+
+def _short_triggers(u: UnsupportedClassSpec, limit: int = 4) -> str:
+    return ", ".join(u.triggers.split(", ")[:limit])
+
+
+def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = None, nl_path: str | None = None) -> str:
+    """Compact, deterministic capability block for an LLM prompt (feasibility/planner ~600 tokens, compiler ~250).
+
+    ``nl_path`` (``"core"`` or ``"legacy"``) restricts the block to what that Stage 2 compiler can express; ``None`` is the full contract.
+    """
+    m = get_manifest()
+    fns = ", ".join(m.functions)
+    available = [t for t in m.targets if nl_path is None or nl_path in t.nl_paths]
+    withheld = [t for t in m.targets if t not in available]
+    ops = ", ".join((*m.trajectory_functional_ops, *(m.global_functional_ops if not withheld else ())))
+    spec = m.target(target_id)
+    if mode == "compiler":
+        lines = ["CAPABILITY CONTRACT (generated from the engine; never exceed it)",
+                 f"Functions: {fns}. Constants: {', '.join(m.constants)}.",
+                 f"Functional ops: {ops}. Never emit {', '.join(m.unsupported_functional_ops)}.",
+                 "Out of scope (do not model): " + "; ".join(
+                     u.title for u in m.unsupported if u.class_id != "NON_QUANTITATIVE_OR_UNFALSIFIABLE") + "."]
+        if spec is not None:
+            lines.append(f"Target {spec.target_id} [{spec.archetype}; {'/'.join(spec.quantifier_modes)}]. Required inputs: "
+                         + "; ".join(spec.required_inputs) + ". Leave a missing required input empty so the compiler asks.")
+        else:
+            lines.append("Targets: " + ", ".join(t.target_id for t in available) + ".")
+        return "\n".join(lines)
+    lines = ["CAPABILITY CONTRACT (generated from the engine; the complete list of what can be verified)",
+             "SUPPORTED TARGETS (id [archetype; quantifier] ops: needs):"]
+    for t in available:
+        ops_t = f" ops={'/'.join(t.allowed_functional_ops)}" if t.allowed_functional_ops else ""
+        lines.append(f"- {t.target_id} [{t.archetype}; {'/'.join(t.quantifier_modes)}]{ops_t}: {_own_inputs(t)}")
+    for t in withheld:
+        lines.append(f"- {t.target_id}: NOT available in this configuration (needs the core compiler, HYPO_NL_STAGE2=core); "
+                     "state any extremum the claim compares against as a number instead.")
+    lines.append(f"Every claim target also needs: {_NUMERIC_CLAIM}; {_UNITS}.")
+    lines.append(f"Allowed functions: {fns}. Constants: {', '.join(m.constants)}. Functional ops: {ops}.")
+    lines.append("UNSUPPORTED CLASSES (refuse; name the class id):")
+    lines += [f"- {u.class_id}: {_short_triggers(u)}" + (f" -> {u.nearest_supported_target_id}" if u.nearest_supported_target_id else "")
+              for u in m.unsupported]
+    if mode == "feasibility":
+        lines.append("ROUTING: supported and complete -> OPTIMAL_DIRECT + matched_target_id. Supported but a required input is "
+                     "missing -> NEEDS_CLARIFICATION + missing_required_inputs. Outside every target -> REFUSED_UNSUITABLE "
+                     "(REFUSED_IMPOSSIBLE if physically impossible) + unsupported_class, naming the nearest target.")
+    else:
+        lines.append("PLANNING RULES: pick exactly one target_id and begin the brief with 'Target: <ID>'. Include every required "
+                     "input (explicit SI units, finite bounds for every searched quantity, initial values, horizon, one unambiguous "
+                     "claim). State the claim once as one plain sentence with comparators and numbers verbatim and no parenthetical "
+                     "annotations inside it; put units in the quantity definitions. Request only quantities the allowed ops compute: never ask to report an argmax, maximiser, witness point, "
+                     "time-to-threshold or period. If the request is in an unsupported class do NOT write an uncompilable brief: refuse with "
+                     "unsupported_class and, where scientifically valid, propose a reduced-order alternative for the nearest target. "
+                     "If a required input is missing and cannot be assumed, use NEEDS_CLARIFICATION + missing_required_inputs. "
+                     "Extra keys inside feasibility: matched_target_id, missing_required_inputs (list), unsupported_class.")
+    return "\n".join(lines)
+
+
+def infer_target_id(
+    *, archetype: str, has_claim: bool, quantifiers: tuple[str, ...] = (), functional_ops: tuple[str, ...] = (),
+    searched_params: int = 0, has_global_extremum: bool = False,
+) -> str | None:
+    """Deterministically map compiled structure to a supported target id (``None`` when it matches none).
+
+    ``quantifiers`` are claim quantifiers as the compiler spells them (``exists_domain``, ``forall_domain``, ...).
+    """
+    qs = set(quantifiers)
+    if not has_claim:
+        return "COMPUTE_ONLY" if archetype == "ALGEBRAIC_CLOSURE" else None
+    if "boundary_threshold" in qs and archetype in ("FIXED_POINT", "PARAM_SWEEP"):
+        return "FIXED_POINT_BOUNDARY"  # the equilibrium family is parametrised by its state, so it seals as a sweep
+    if archetype == "FIXED_POINT":
+        return None
+    if archetype == "ODE_PDE":
+        if searched_params > 0:
+            return "ODE_PARAM_THRESHOLD"
+        return "ODE_TRAJECTORY_CLAIM"
+    if archetype == "PARAM_SWEEP":
+        if has_global_extremum or any(op in GLOBAL_FUNCTIONAL_OPS for op in functional_ops):
+            return "PARAM_SWEEP_GLOBAL_EXTREMUM"
+        if "forall_domain" in qs:
+            return "PARAM_SWEEP_UNIVERSAL"
+        if "exists_domain" in qs:
+            return "PARAM_SWEEP_EXISTENCE"
+    return None
+
+
+def nearest_target_for(class_id: str | None) -> str | None:
+    spec = _UNSUPPORTED_BY_ID.get(str(class_id or ""))
+    return spec.nearest_supported_target_id if spec else None
+
+
+__all__ = [
+    "ARCHETYPES", "CAPABILITY_CONTRACT_VERSION", "CapabilityManifest", "GLOBAL_FUNCTIONAL_OPS", "QUANTIFIER_MODES",
+    "SUPPORTED_TARGETS", "SupportedTargetSpec", "TRAJECTORY_FUNCTIONAL_OPS", "UNSUPPORTED_CLASSES",
+    "UNSUPPORTED_FUNCTIONAL_OPS", "UnsupportedClassSpec", "get_manifest", "infer_target_id", "manifest_to_public_dict",
+    "nearest_target_for", "render_manifest_for_prompt",
+]

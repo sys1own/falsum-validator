@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import importlib.resources
+import re
 import inspect
 import unicodedata
 from typing import Any, Awaitable, Callable, Literal
@@ -38,6 +39,37 @@ NLCaller = Callable[
     StructuredResult | Awaitable[StructuredResult],
 ]
 ProgressCallback = Callable[[str, dict[str, Any]], None]
+
+
+def with_capability_contract(system_prompt: str, matched_target_id: str | None = None) -> str:
+    """Append the generated capability block (allowed functions, functional ops, target inputs) to a system prompt."""
+    from hypo_verify.ir.capabilities import render_manifest_for_prompt
+    from hypo_verify.nl.frontend_core import stage2_mode
+
+    return f"{system_prompt.rstrip()}\n\n{render_manifest_for_prompt('compiler', matched_target_id, stage2_mode())}\n"
+
+
+_STAGE1_CLASS_RE = re.compile(r"(?im)^[\s>*_-]*unsupported\s+class\s*:?\**\s*`?([A-Z][A-Z_]+)`?")
+_STAGE1_TARGET_RE = re.compile(r"(?im)^[\s>*_-]*matched\s+target\s*:?\**\s*`?([A-Z][A-Z_]+)`?")
+_STAGE1_REFUSED_RE = re.compile(r"(?im)^\W*(?:feasibility\W+)?(?:verdict\W*)?(REFUSED_(?:UNSUITABLE|IMPOSSIBLE))\b|\b(REFUSED_(?:UNSUITABLE|IMPOSSIBLE))\b")
+
+
+def _parse_stage1_capability(markdown: str) -> tuple[str | None, str | None, str | None]:
+    """``(refusal_verdict, unsupported_class, matched_target_id)`` read from Stage 1 section 6; ids are validated against the manifest.
+
+    A refusal verdict is returned only together with a manifest-valid unsupported class: free-text refusals stay with Stage 2.
+    """
+    from hypo_verify.ir.capabilities import get_manifest
+
+    manifest = get_manifest()
+    section = markdown.split("## 6.", 1)[1] if "## 6." in markdown else markdown[-1500:]
+    cls = _STAGE1_CLASS_RE.search(section)
+    cls_id = cls.group(1) if cls and cls.group(1) in manifest.unsupported_ids else None
+    tgt = _STAGE1_TARGET_RE.search(section)
+    tgt_id = tgt.group(1) if tgt and tgt.group(1) in manifest.target_ids else None
+    refused = _STAGE1_REFUSED_RE.search(section)
+    verdict = (refused.group(1) or refused.group(2)) if refused else None
+    return (verdict if (verdict and cls_id) else None, cls_id, tgt_id)
 
 
 def load_prompt_text(filename: str) -> str:
@@ -112,6 +144,9 @@ class FrontendResult:
     # One entry per deterministic compile attempt: pass, diagnostics, fingerprint, repair outcome (see `_record_attempt`).
     attempt_log: tuple[dict[str, Any], ...] = ()
     halt_reason: str = ""
+    # Capability contract (ir.capabilities): set when Stage 1 judged the request against the manifest.
+    matched_target_id: str | None = None
+    unsupported_class: str | None = None
     # Token / draw / repair accounting for the audit harness (empty on the legacy path).
     telemetry: dict[str, Any] = field(default_factory=dict)
 
@@ -138,6 +173,8 @@ class FrontendResult:
             "recovery_steps": list(self.recovery_steps),
             "attempt_log": [dict(a) for a in self.attempt_log],
             "halt_reason": self.halt_reason,
+            "matched_target_id": self.matched_target_id,
+            "unsupported_class": self.unsupported_class,
             "telemetry": dict(self.telemetry),
         }
 
@@ -208,6 +245,8 @@ async def run_frontend(
     locked_equation_ids: frozenset[str] = frozenset(),
     skip_stage1: bool = False,
     progress_cb: ProgressCallback | None = None,
+    matched_target_id: str | None = None,
+    allow_capability_refusal: bool = True,
 ) -> FrontendResult:
     """Execute Stage 1 (free Markdown) -> Stage 2 (invar.intent.v1) -> deterministic compile -> Line 3 repair."""
     prompt_nfc = unicodedata.normalize("NFC", prompt or "")
@@ -219,7 +258,7 @@ async def run_frontend(
     # ---- Stage 1: Free-form scientific / architecture derivation ----
     if not skip_stage1:
         _emit(progress_cb, "nl_stage1_dispatch", {"mode": mode})
-        s1_sys = load_prompt_text("stage1_research.txt")
+        s1_sys = with_capability_contract(load_prompt_text("stage1_research.txt"), matched_target_id)
         s1_ev = "\n\n".join(p for p in (evidence_bundle.strip(), literature.strip()) if p)
         s1_user = _build_block_b(prompt=prompt_nfc, evidence_bundle=s1_ev)
         s1_res = await _invoke(
@@ -240,6 +279,16 @@ async def run_frontend(
         stage1_tokens = (int(getattr(s1_res, "input_tokens", 0) or 0), int(getattr(s1_res, "output_tokens", 0) or 0))
         if s1_res.ok:
             derivation = s1_res.raw_text
+            refusal, unsupported, stage1_target = _parse_stage1_capability(derivation)
+            if stage1_target and not matched_target_id:
+                matched_target_id = stage1_target
+            if refusal and unsupported and allow_capability_refusal:
+                # The model refused against a manifest-valid class: stop here, with no Stage 2 draw and no repair call.
+                _emit(progress_cb, "nl_capability_refusal", {"unsupported_class": unsupported})
+                return FrontendResult(
+                    ok=True, mode=mode, early_verdict=refusal, unsupported_class=unsupported, stage1_markdown=derivation,
+                    refusal_reason=f"Unsupported target class {unsupported}: see the capability contract.",
+                    tier_used=s1_res.tier_used, telemetry={"stage1_tokens": list(stage1_tokens), "capability_refusal": unsupported})
 
     # ---- Stage 2, minimal-core mode: IntentCore draws -> assemble -> adaptive Best-of-N -> typed repair ----
     from hypo_verify.nl.frontend_core import run_core_stage2, stage2_mode
@@ -247,11 +296,12 @@ async def run_frontend(
     if stage2_mode() == "core":
         return await run_core_stage2(
             prompt_nfc=prompt_nfc, derivation=derivation, llm_caller=llm_caller, locked_symbols=locked_symbols,
-            locked_equation_ids=locked_equation_ids, progress_cb=progress_cb, stage1_tokens=stage1_tokens)
+            locked_equation_ids=locked_equation_ids, progress_cb=progress_cb, stage1_tokens=stage1_tokens,
+            matched_target_id=matched_target_id)
 
     # ---- Stage 2: Constrained blueprint projection (+ at most 1 schema re-ask) ----
     wire_schema = to_portable_wire_schema(IntentBlueprint)
-    s2_sys = load_prompt_text("stage2_project.txt")
+    s2_sys = with_capability_contract(load_prompt_text("stage2_project.txt"), matched_target_id)
     # Never pass literature into Stage 2 (Section 3.4); only original prompt, evidence bundle, and derivation
     s2_user = _build_block_b(
         prompt=prompt_nfc,

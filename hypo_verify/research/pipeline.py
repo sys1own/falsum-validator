@@ -543,7 +543,8 @@ class HypothesisPipeline:
             telemetry={"source_breakdown": by_source})
 
     # -- Stage 2: compile + seal ---------------------------------------------------------------------
-    async def compile_stage(self, question: str, literature: str = "", *, assume_feasible: bool = False) -> CompileStageResult:
+    async def compile_stage(self, question: str, literature: str = "", *, assume_feasible: bool = False,
+                            matched_target_id: Optional[str] = None) -> CompileStageResult:
         from .nl_plan import plan_with_nl_frontend
 
         async def _progress(event: str, payload: Dict[str, Any]) -> None:
@@ -563,7 +564,7 @@ class HypothesisPipeline:
         try:
             planned = await plan_with_nl_frontend(
                 question, nl_caller=self.nl_caller, literature=literature,
-                progress_cb=_progress, assume_feasible=assume_feasible)
+                progress_cb=_progress, assume_feasible=assume_feasible, matched_target_id=matched_target_id)
         except FormalizationError as exc:
             # Per-attempt progress events are scheduled as tasks by the synchronous planner bridge; let them land
             # (in order) before the terminal line so the stream reads attempt 1, 2, 3, then the failure.
@@ -590,7 +591,11 @@ class HypothesisPipeline:
         if feasibility is not None:
             verdict = str(getattr(getattr(feasibility, "verdict", None), "value", getattr(feasibility, "verdict", "")) or "")
             if verdict:
-                await self.emit_activity("FEASIBILITY", "feasibility_verdict", f"Feasibility verdict {verdict}.")
+                target = str(getattr(feasibility, "matched_target_id", "") or "")
+                await self.emit_activity(
+                    "FEASIBILITY", "feasibility_verdict",
+                    f"Feasibility verdict {verdict}" + (f" (target {target})" if target else "") + ".",
+                    telemetry={"matched_target_id": target} if target else None)
         if bp is None:
             return
         view = bp.model_dump() if hasattr(bp, "model_dump") else dict(bp)

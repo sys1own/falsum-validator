@@ -416,8 +416,13 @@ def _audit_lines(ctx: _ReportContext, results: List[Any], bp: ResearchBlueprint,
                        f"{max((c.max_memory_mb for c in bp.contracts), default=0)} MB per contract.")
         else:
             out.append("- **Kernel execution:** no contract runs recorded.")
-    stages = f"{len(bp.verified_layers)} pinned layer(s)" if bp.verified_layers else "no pinned layers"
-    out.append(f"- **Run status:** `{status or 'n/a'}` ({stages})")
+    if bp.verified_layers:
+        detail = f" ({len(bp.verified_layers)} pinned layer(s))"
+    elif ctx.mode.startswith("MODE1"):
+        detail = " (deductively closed)"
+    else:
+        detail = ""
+    out.append(f"- **Run status:** `{status or 'n/a'}`{detail}")
     return out
 
 

@@ -233,9 +233,13 @@ def render_meaningfulness_certificate(certificate, preserved=None) -> str:
                       + (f"; dead parameters: {', '.join(ident.dead_parameters)}" if ident.dead_parameters else "")]
     audits = preserved or getattr(certificate, "preserved_vs_enforced", {})
     archetype = str(getattr(getattr(certificate, "ihcg_anchor", None), "archetype", "") or "")
+    deductive = str(getattr(getattr(certificate, "falsification_certificate", None), "mode", "") or "").startswith("MODE1")
     if audits and archetype and archetype != "ODE_PDE":
         lines += ["", "_Purity audit of the kernel evaluations (static model: repeated algebraic evaluations, "
                   "no time-stepped trajectory; \"steps\" counts evaluations)._"]
+    if audits and deductive:
+        lines += ["", "_The deductive (Mode 1) proof closed the claim without a kernel trajectory: these counts are evaluations of "
+                  "the preliminary kernel smoke execution that precedes the proof and do not enter the verdict._"]
     if audits:
         lines += ["", "| Stage/domain | Total | Preserved | Projected | Stabilized | Enforcement ratio |", "|---|---:|---:|---:|---:|---:|"]
         for domain, audit in sorted(audits.items()):

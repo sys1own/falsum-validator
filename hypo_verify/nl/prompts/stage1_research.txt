@@ -23,8 +23,9 @@ The prompt may contain LaTeX (\ge, \Omega, $...$); read it as mathematics and ke
 ## 3. Governing Equations
 One relation per line, in ASCII:
 - ODE: d(X)/dt = ...          - algebraic definition: Y = ...
-- implicit residual: 0 = ...  - fixed-point map: x = T(x)      - recurrence: y[n] = ... y[n-1] ...
-- PDE on a grid: give d(u)/dt using lap(u), ddx(u), plus grid size and boundary condition per side.
+- implicit residual: 0 = ...  - fixed-point map: x = T(x)
+Spatial fields (PDE, CFD, FEM) and discrete recurrences y[n] = ... are outside the capability contract: reduce to a lumped
+ODE model when the question allows it, otherwise refuse in section 6.
 Natural log is ln(x). Base-10 log is log10(x). Never write a bare log. Write every multiplication with *.
 For piecewise inputs, write one line per regime with its guard, for example: u = 2.4 for 10 <= t and t < 30.
 Cover the whole horizon with no gap and no overlap.
@@ -58,7 +59,9 @@ Every value or mechanism the user did not supply, with its scientific basis.
 ## 6. Feasibility
 One of OPTIMAL_DIRECT, REFORMULATED_SURROGATE, REFUSED_IMPOSSIBLE, REFUSED_UNSUITABLE,
 NEEDS_CLARIFICATION, with one sentence of justification. If clarification is needed, list at most
-three precise questions.
+three precise questions. Judge against the CAPABILITY CONTRACT appended below. End the section with exactly these lines:
+Matched target: <a supported target id, or NONE>
+Unsupported class: <an unsupported class id, or NONE>
 
 Good partition: "ATP stays at or above 4.0 mM for all t" is a HYPOTHESIS_CLAIM. "Use at least 2000
 steps" is SIMULATION_CONFIG. "T_K = T_C + 273.15" is a DEFINITIONAL_IDENTITY.

@@ -23,6 +23,7 @@ from hypo_verify.nl.frontend import (
     _emit,
     _invoke,
     load_prompt_text,
+    with_capability_contract,
 )
 from hypo_verify.nl.planlint import lint_plan, render_findings
 from hypo_verify.nl.repair2 import Repair2Result, repair_blueprint, severity
@@ -85,9 +86,10 @@ async def run_core_stage2(
     locked_equation_ids: frozenset[str],
     progress_cb: ProgressCallback | None,
     stage1_tokens: tuple[int, int] = (0, 0),
+    matched_target_id: str | None = None,
 ) -> FrontendResult:
     mode = "research"
-    s2_sys = load_prompt_text("stage2_core.txt")
+    s2_sys = with_capability_contract(load_prompt_text("stage2_core.txt"), matched_target_id)
     plan_findings = lint_plan(prompt_nfc, derivation)
     s2_user = _build_block_b(prompt=prompt_nfc, evidence_bundle="", derivation=derivation) + render_findings(plan_findings)
     wire_schema = to_portable_wire_schema(IntentCore)

@@ -69,6 +69,43 @@ including provider failures and aborts, produces a typed receipt with an absorbi
 | `novel` | The result is not a renamed or rescaled duplicate of an earlier run. |
 | `nontrivial` | The result is not trivially true of any model of this shape. |
 
+## Supported targets and capability contract
+
+`hypo_verify/ir/capabilities.py` is the single source of truth for what Falsum can lower, execute and certify end to end. The
+feasibility gate, Plan Mode, the Stage 1 and Stage 2 prompts, `GET /api/v1/capabilities` and the console's "Supported targets" panel
+all render from it, and `tests/test_capability_contract.py` drives one fixture per target through compile, seal, execute and the
+eight gates (a false claim must reach its certified verdict; a true claim must never be falsified). A class that lowers but does not
+reach a certified verdict is listed as unsupported rather than advertised.
+
+| Target id | Archetype | Quantifier | Functional ops | Certified outcome |
+|---|---|---|---|---|
+| `PARAM_SWEEP_EXISTENCE` | PARAM_SWEEP | EXISTS | none | VERIFIED_FALSIFICATION |
+| `PARAM_SWEEP_UNIVERSAL` | PARAM_SWEEP | FORALL | none | VERIFIED_FALSIFICATION |
+| `PARAM_SWEEP_GLOBAL_EXTREMUM` | PARAM_SWEEP | EXISTS | global_max, global_min | VERIFIED_FALSIFICATION |
+| `ODE_TRAJECTORY_CLAIM` | ODE_PDE | FORALL | max, min, final, abs_max | VERIFIED_FALSIFICATION |
+| `ODE_PARAM_THRESHOLD` | ODE_PDE | FORALL | max, min, final, abs_max | VERIFIED_FALSIFICATION |
+| `FIXED_POINT_BOUNDARY` | PARAM_SWEEP | BOUNDARY | none | VERIFIED_BOUNDARY_DISCOVERY |
+| `COMPUTE_ONLY` | ALGEBRAIC_CLOSURE | COMPUTE_ONLY | none | COMPUTED_NO_CLAIM |
+
+Allowed functions (live from the registry): `abs`, `clamp`, `cos`, `cosh`, `erf`, `erfc`, `exp`, `hill_eq`, `kl_term`, `ln`, `log10`, `logistic_sigmoid`, `max`, `michaelis_menten`, `min`, `norm_cdf`, `normal_cdf`, `pow`, `sin`, `sinh`, `sqrt`, `step`, `tan`, `tanh`. Constants: `pi`, `e_euler`.
+Every claim target also needs one claim with an explicit comparator, threshold and unit, and units for every quantity.
+A true claim ends `INCONCLUSIVE_UNVERIFIED` (no counterexample), never a verification.
+`PARAM_SWEEP_GLOBAL_EXTREMUM` is available only with the core compiler (`HYPO_NL_STAGE2=core`); under the default legacy compiler it is withheld from prompts and `/api/v1/capabilities` marks it unavailable.
+
+A request outside these targets is refused up front, naming the class and the nearest supported target:
+
+| Class id | Typical of | Nearest supported target |
+|---|---|---|
+| `SPATIAL_PDE_FEM` | Navier-Stokes, finite element or finite volume, 2D/3D fields, airfoils, meshes, coupled pressure-velocity systems, grid PDEs (lap/ddx) | `ODE_TRAJECTORY_CLAIM` |
+| `DISCRETE_RECURRENCE_MAP` | y[n+1] = f(y[n]), logistic map, difference equations, cellular automata, iterated maps | `ODE_TRAJECTORY_CLAIM` |
+| `EXTERNAL_DATASET_REQUIRED` | fit or test against measured data, a CSV or a database, web lookups | none |
+| `UNSPECIFIED_EMPIRICAL_MODEL` | 'model the effect of X on Y' with no formulas, black-box or machine-learned relations | none |
+| `UNSUPPORTED_SPECIAL_FUNCTIONS` | Bessel, gamma, elliptic, hypergeometric, Lambert W, or any function not in the allowed list | none |
+| `UNSUPPORTED_FUNCTIONALS` | period, frequency, settling or rise time, overshoot, FWHM, bandwidth, argmax, integral over time, crossing time, value at a time before the horizon end | `ODE_TRAJECTORY_CLAIM` |
+| `STATISTICAL_MONTE_CARLO_CLAIM` | probability, expectation or percentile over random inputs, Monte Carlo, stochastic simulation | `COMPUTE_ONLY` |
+| `EQUILIBRIUM_VALUE_CLAIM` | steady-state value, root of an implicit equation, fixed point of a map compared to a threshold | `FIXED_POINT_BOUNDARY` |
+| `NON_QUANTITATIVE_OR_UNFALSIFIABLE` | opinion, literary, historical or ethical questions; claims no number can refute | none |
+
 ## Layout
 
 ```
@@ -76,14 +113,14 @@ hypo_verify/
   _native/        Rust crate (PyO3 0.22): expression parser, SI scope checker, interval and e-graph checks,
                   JCS + BLAKE3 sealing, ODE / Monte Carlo / fixed-point / sweep solvers
   config.py, redact.py, latex_normalizer.py, algorithms/, schemas/
-  ir/             SciIR v2 schema, unit algebra, typechecker, lowering          (leaf layer)
+  ir/             SciIR v2 schema, unit algebra, typechecker, lowering, capability manifest (leaf layer)
   llm/            provider clients, retry and error taxonomy, structured calls  (independent leaf)
   nl/             natural-language compiler: stages, normalization, fidelity, repair
   runtime/        isolated kernel runner, Z3 actor, killable workers, OS limits
   verification/   SMT solver bridge
   compiler/       hole verifier
   research/       literature, gates, falsification, uniqueness, vault, pipeline, broadcaster
-  server.py       FastAPI app (19 routes plus one alias) and SSE stream
+  server.py       FastAPI app (20 routes plus one alias) and SSE stream
   cli.py          hypo-verify serve | run | vault
   static/         offline single-page console (vendored KaTeX and marked, no CDN, no terminal emulator)
 tests/            offline, property, fuzz and trap tests; live tests are opt-in
@@ -141,7 +178,7 @@ is `<workspace>/.hypo/research_vault/<run_id>/`. Configuration is stored in `~/.
 
 | Method | Route |
 |---|---|
-| GET | `/`, `/static/{path}`, `/api/status`, `/api/research/literature/health` |
+| GET | `/`, `/static/{path}`, `/api/status`, `/api/v1/capabilities`, `/api/research/literature/health` |
 | POST | `/api/config`, `/api/llm/test` |
 | POST | `/api/v1/research/plan`, `/plan-prompt`, `/run`, `/action` |
 | GET | `/api/v1/research/status`, `/stream` (Server-Sent Events v2.0, resumable with `Last-Event-ID`) |

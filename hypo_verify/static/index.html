@@ -108,6 +108,7 @@
   </div>
   <span class="spacer"></span>
   <span id="run-status" class="pill hidden"></span>
+  <button onclick="openCaps()" title="What the engine can verify end to end">Supported targets</button>
   <button onclick="openSettings()">Settings</button>
 </header>
 
@@ -162,6 +163,11 @@
     </div>
     <div id="viewer-body"></div>
   </div>
+</dialog>
+
+<dialog id="caps">
+  <div class="dlg-head"><strong>Supported targets</strong><span style="flex:1"></span><button onclick="document.getElementById('caps').close()">Close</button></div>
+  <div class="dlg-body"><div id="caps-body" class="msg system">Loading</div></div>
 </dialog>
 
 <dialog id="settings">
@@ -397,6 +403,7 @@ async function planResearch(text) {
   const data = await api('/api/v1/research/plan-prompt', {method: 'POST', headers: {'Content-Type': 'application/json'},
     body: JSON.stringify({question: text, attached_research_ids: attached})});
   if (data.status === 'refused') { renderRefusal(data.feasibility); resetStepper(); setBusy(false); return; }
+  if (data.status === 'needs_clarification') { renderClarification(data.questions, data.feasibility); resetStepper(); setBusy(false); return; }
   if (data.status !== 'ok' || !isRunnablePrompt(data.expert_prompt)) {
     throw new Error('the planner returned no usable expert prompt' + (data.error ? ': ' + data.error : ''));
   }
@@ -405,7 +412,8 @@ async function planResearch(text) {
     '<div class="row"><button class="primary">Approve and run</button><button>Discard</button></div></div>');
   const f = data.feasibility || {};
   const kv = card.querySelector('#plan-feas');
-  [['Feasibility', f.verdict], ['Rationale', f.rationale]].forEach(([k, v]) => {
+  [['Feasibility', f.verdict], ['Target', f.matched_target_id], ['Rationale', f.rationale]].forEach(([k, v]) => {
+    if (k === 'Target' && !v) return;
     const a = document.createElement('div'); a.textContent = k; const b = document.createElement('div'); b.textContent = v || 'n/a'; kv.append(a, b);
   });
   const ta = card.querySelector('textarea'); ta.value = data.expert_prompt;
@@ -425,6 +433,8 @@ async function runResearch(text, feasibility) {
   if (feasibility) body.prior_feasibility = feasibility;
   const data = await api('/api/v1/research/run', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
   activeRunUid = data.run_uid; newRunLog('Execution log');
+  const tid = (feasibility && feasibility.matched_target_id) || data.matched_target_id;
+  if (tid) { const m = addMsg('system', ''); m.appendChild(targetPill(tid)); }
   openStream(activeRunUid);
 }
 async function abortRun() {
@@ -437,8 +447,38 @@ function renderRefusal(f) {
   const card = el('<div class="msg"><h4></h4><div></div></div>');
   card.querySelector('h4').innerHTML = badge(f.verdict || 'REFUSED') + ' Request not accepted';
   card.lastElementChild.textContent = (f.rationale || '') + (f.violated_boundary ? ' Boundary: ' + f.violated_boundary : '');
+  if (f.unsupported_class || f.reformulation) {
+    const p = document.createElement('p');
+    p.textContent = (f.unsupported_class ? 'Unsupported class: ' + f.unsupported_class + '. ' : '') + (f.reformulation || '');
+    card.appendChild(p);
+  }
   feed.appendChild(card); scrollFeed(true);
 }
+let capsCache = null;
+async function openCaps() {
+  const body = $('caps-body'); $('caps').showModal();
+  try {
+    capsCache = capsCache || await api('/api/v1/capabilities');
+  } catch (e) { body.textContent = 'Could not load the capability contract: ' + e.message; return; }
+  body.textContent = '';
+  const add = (parent, tag, text, cls) => { const n = document.createElement(tag); n.textContent = text; if (cls) n.className = cls; parent.appendChild(n); return n; };
+  add(body, 'p', 'Contract version ' + capsCache.version + '. Functions: ' + capsCache.functions.join(', ') + '. Functional ops: ' +
+    capsCache.functional_ops.trajectory.concat(capsCache.functional_ops.global).join(', ') + '.');
+  add(body, 'h4', 'Verifiable targets');
+  capsCache.supported_targets.forEach((t) => {
+    const d = document.createElement('details'); const sm = add(d, 'summary', t.target_id + ' (' + t.archetype + '; ' + t.quantifier_modes.join('/') + ')');
+    sm.style.cursor = 'pointer';
+    add(d, 'p', t.summary); add(d, 'p', 'Needs: ' + t.required_inputs.join('; ')); add(d, 'p', 'Certifier: ' + t.certifier_summary);
+    add(d, 'p', 'Pattern: ' + t.example_prompt_pattern); body.appendChild(d);
+  });
+  add(body, 'h4', 'Not supported (refused up front)');
+  capsCache.unsupported_classes.forEach((u) => {
+    const d = document.createElement('details'); const sm = add(d, 'summary', u.class_id + ': ' + u.title); sm.style.cursor = 'pointer';
+    add(d, 'p', 'Typical of: ' + u.triggers); add(d, 'p', u.refusal_guidance + (u.nearest_supported_target_id ? ' Nearest supported target: ' + u.nearest_supported_target_id + '.' : ''));
+    body.appendChild(d);
+  });
+}
+function targetPill(id) { const s = document.createElement('span'); s.className = 'pill ok'; s.textContent = 'Target: ' + id; return s; }
 function renderClarification(questions, f) {
   const card = el('<div class="msg"><h4>Clarification needed</h4><ul></ul></div>');
   const qs = (questions && questions.length) ? questions : (f && f.questions) || [];

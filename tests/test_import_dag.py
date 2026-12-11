@@ -21,7 +21,7 @@ LEGACY_PKG = "invar" + "_agent"  # the pre-extraction package name; must never r
 
 IR_LEAF_MODULES = (
     "units", "unit_algebra", "constants", "forcing", "provenance", "expr_ast", "function_registry",
-    "schema", "ihcg_bridge", "typechecker", "state_family", "json_recovery",
+    "schema", "ihcg_bridge", "typechecker", "state_family", "json_recovery", "capabilities",
 )
 
 FORBIDDEN_FOR_IR_LEAVES = (f"{PKG}.research", f"{PKG}.nl", f"{PKG}.runtime", f"{PKG}.server")

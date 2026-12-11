@@ -114,6 +114,10 @@ class FeasibilityAssessment(BaseModel):
     smt_unsat_core_items: List[Dict[str, Any]] = Field(default_factory=list)
     advisories: List[str] = Field(default_factory=list)
     assessed_by: Literal["heuristic", "heuristic_offline", "llm", "deterministic_smt"] = "heuristic_offline"
+    # Capability contract (hypo_verify.ir.capabilities): all optional, so every earlier payload still validates.
+    matched_target_id: Optional[str] = None
+    missing_required_inputs: List[str] = Field(default_factory=list)
+    unsupported_class: Optional[str] = None
 
     @field_validator("verdict", mode="before")
     @classmethod

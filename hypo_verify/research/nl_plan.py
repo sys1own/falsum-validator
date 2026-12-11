@@ -7,6 +7,7 @@ import json
 import re
 from typing import Any, Callable, Optional
 
+from hypo_verify.ir.capabilities import infer_target_id
 from hypo_verify.ir.lower import sciir_to_research_blueprint
 from hypo_verify.nl.contracts import IntentBlueprint
 from hypo_verify.nl.frontend import FrontendResult, NLCaller, run_frontend
@@ -80,7 +81,10 @@ def _build_claim_set(blueprint: IntentBlueprint, prompt: str) -> ClaimSet:
     )
 
 
-def _make_feasibility(verdict_str: str, summary: str, clarification: tuple[str, ...] = ()) -> FeasibilityAssessment:
+def _make_feasibility(
+    verdict_str: str, summary: str, clarification: tuple[str, ...] = (), *,
+    matched_target_id: str | None = None, unsupported_class: str | None = None, advisories: tuple[str, ...] = (),
+) -> FeasibilityAssessment:
     try:
         v = FeasibilityVerdict(verdict_str)
     except ValueError:
@@ -90,8 +94,25 @@ def _make_feasibility(verdict_str: str, summary: str, clarification: tuple[str, 
         rationale=summary or verdict_str,
         violated_boundary=summary if verdict_str.startswith("REFUSED") else None,
         questions=list(clarification),
+        advisories=list(advisories),
+        matched_target_id=None if verdict_str.startswith("REFUSED") else matched_target_id,
+        unsupported_class=unsupported_class,
         assessed_by="llm",
     )
+
+
+def _target_id_for_compiled(blueprint: IntentBlueprint, sciir: dict[str, Any]) -> str | None:
+    """Deterministic target id of a compiled model: derived from what was sealed, never from a model's say-so."""
+    claims = [i for i in blueprint.intent_items if i.role == "HYPOTHESIS_CLAIM"]
+    searched = sum(
+        1 for s in blueprint.symbols
+        if s.role == "parameter" and s.domain_low.strip() and s.domain_high.strip() and s.domain_low.strip() != s.domain_high.strip())
+    ops = tuple(f.op for f in blueprint.functionals)
+    global_ext = any(a.justification == "certified_global_extremum" for a in blueprint.assumptions_ledger)
+    return infer_target_id(
+        archetype=str(sciir.get("archetype") or ""), has_claim=bool(claims),
+        quantifiers=tuple(c.quantifier for c in claims), functional_ops=ops, searched_params=searched,
+        has_global_extremum=global_ext)
 
 
 def _compute_analyses_if_requested(blueprint: IntentBlueprint, analyses: tuple[dict[str, Any], ...]) -> dict[str, Any]:
@@ -142,6 +163,7 @@ async def plan_with_nl_frontend(
     progress_cb: Optional[Callable[[str, dict[str, Any]], Any]] = None,
     assume_feasible: bool = False,
     parse_blueprint_fn: Optional[Callable[..., dict[str, Any]]] = None,
+    matched_target_id: Optional[str] = None,
 ) -> dict[str, Any]:
     """Full Research Mode planning via `hypo_verify/nl/` (unified v2 NL compiler).
 
@@ -164,6 +186,19 @@ async def plan_with_nl_frontend(
         except Exception:
             pass
 
+    if not assume_feasible:
+        # Vocabulary-level capability pre-check: a request in an unsupported class never spends a Stage 1/2 or repair call.
+        from hypo_verify.research.feasibility import detect_unsupported_class, unsupported_class_assessment
+
+        class_id = detect_unsupported_class(question)
+        if class_id:
+            return {
+                "feasibility": unsupported_class_assessment(class_id),
+                "blueprint": None,
+                "source": "capability_precheck",
+                "nl_report": {"early_verdict": "REFUSED_UNSUITABLE", "unsupported_class": class_id, "llm_calls": 0},
+            }
+
     fe: FrontendResult = await run_frontend(
         question,
         mode="research",
@@ -171,6 +206,8 @@ async def plan_with_nl_frontend(
         evidence_bundle=extra_context,
         literature=literature,
         progress_cb=_sync_progress,
+        matched_target_id=matched_target_id,
+        allow_capability_refusal=not assume_feasible,
     )
     nl_report = fe.to_report_dict()
 
@@ -180,6 +217,7 @@ async def plan_with_nl_frontend(
             fe.early_verdict,
             fe.refusal_reason or (fe.compile_result.blueprint.problem_summary if fe.compile_result and fe.compile_result.blueprint else fe.early_verdict),
             fe.clarification_questions,
+            matched_target_id=fe.matched_target_id or matched_target_id, unsupported_class=fe.unsupported_class,
         )
         return {
             "feasibility": feas,
@@ -222,7 +260,13 @@ async def plan_with_nl_frontend(
             "nl_report": {**nl_report, "smt_contradiction": contradiction},
         }
 
-    feas = _make_feasibility(bp.feasibility_verdict, bp.problem_summary)
+    sciir_doc = json.loads(sealed.canonical_sciir_jcs)
+    compiled_target = _target_id_for_compiled(bp, sciir_doc)
+    feas = _make_feasibility(
+        bp.feasibility_verdict, bp.problem_summary, matched_target_id=compiled_target,
+        advisories=() if compiled_target else (
+            "Capability contract: this model compiled but matches no certified target class "
+            "(see GET /api/v1/capabilities); a certified verdict is not expected.",))
 
     sciir_bp_dict = await asyncio.to_thread(
         sciir_to_research_blueprint,
@@ -251,7 +295,8 @@ async def plan_with_nl_frontend(
             "compile_repair_count": fe.compile_repair_count,
             "equilibrium_analytics": analyses_res,
             "sealed_sciir": sealed,
-            "sci_ir": json.loads(sealed.canonical_sciir_jcs),
+            "sci_ir": sciir_doc,
+            "matched_target_id": compiled_target,
         },
     )
     if finalized is None:

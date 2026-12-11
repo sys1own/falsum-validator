@@ -347,6 +347,14 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
             "workspace_root": ".",
         }
 
+    @app.get("/api/v1/capabilities")
+    def api_capabilities() -> dict[str, Any]:
+        """The code-derived capability contract: supported target classes, unsupported classes, functions and functional ops."""
+        from .ir.capabilities import manifest_to_public_dict
+        from .nl.frontend_core import stage2_mode
+
+        return manifest_to_public_dict(stage2_mode())
+
     @app.post("/api/config")
     def api_config(req: ConfigRequest) -> dict[str, Any]:
         provider_name = (req.provider or "gemini").lower()
@@ -431,7 +439,7 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
         write_vault_manifest(directory, run_id=run_uid, epistemic_verdict=outcome, status=outcome, llm_telemetry=telemetry)
 
     async def _plan(question: str, attached: list[str], run_uid: str, *, assume_feasible: bool = False,
-                    dispatch: bool = False) -> dict[str, Any]:
+                    dispatch: bool = False, matched_target_id: Optional[str] = None) -> dict[str, Any]:
         """Stage 1 (literature) + Stage 2 (compile and seal); optionally start Stages 3-5 on approval."""
         from .llm.telemetry import run_context_scope
         from .research.formalization import (
@@ -444,11 +452,13 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
         manager = state.ensure_research_manager()
         broadcaster = state.research_broadcaster
 
-        if manager.nl_caller is None:
-            # No LLM configured: only the offline heuristic gate can answer, and nothing is ever invented.
-            from .research.feasibility import _heuristic_verdict
+        from .research.feasibility import _heuristic_verdict
 
-            heuristic = _heuristic_verdict(question)
+        heuristic = _heuristic_verdict(question)
+        # A request in an unsupported capability class is refused before literature search or any LLM call.
+        capability_refusal = bool(heuristic.unsupported_class) and not assume_feasible
+        if manager.nl_caller is None or capability_refusal:
+            # No LLM configured: only the offline heuristic gate can answer, and nothing is ever invented.
             hv = str(getattr(heuristic.verdict, "value", heuristic.verdict)).upper()
             if hv.startswith("REFUSED") and not assume_feasible:
                 dump = heuristic.model_dump()
@@ -456,7 +466,8 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
                 broadcaster.publish_terminal(run_uid, status=hv, epistemic_verdict=hv, stage="Feasibility",
                                              extra={"feasibility": dump})
                 return {"state": hv, "status": "refused", "started": False, "blueprint": None, "run_uid": run_uid,
-                        "feasibility": dump, "refusal": dump, "diagnostics_summary": dump.get("rationale", "")}
+                        "feasibility": dump, "refusal": dump, "unsupported_class": dump.get("unsupported_class"),
+                        "diagnostics_summary": dump.get("rationale", "")}
             msg = "no LLM provider is configured: add an API key in Settings (or set HYPO_API_KEY)"
             # Nothing was attempted, so no vault run is written for a missing provider.
             broadcaster.publish_terminal(run_uid, status="FAILED", epistemic_verdict="INCONCLUSIVE_UNVERIFIED",
@@ -482,7 +493,8 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
                     ctx.literature, ctx.literature_digest = list(literature.items), literature.digest
                     context = _vault_context(state, attached)
                     digest = _format_literature(literature.items) + (("\n\n" + context) if context else "")
-                    planned = await pipeline.compile_stage(question, digest, assume_feasible=assume_feasible)
+                    hint = {"matched_target_id": matched_target_id} if matched_target_id else {}
+                    planned = await pipeline.compile_stage(question, digest, assume_feasible=assume_feasible, **hint)
                     if pipeline._provider_failure is not None:
                         raise pipeline._provider_failure
                 except (FormalizationError, ValueError) as exc:
@@ -529,7 +541,8 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
                     broadcaster.publish_terminal(run_uid, status=verdict, epistemic_verdict=verdict, stage="Feasibility",
                                                  extra={"feasibility": dump})
                     return {"state": verdict, "status": "refused", "started": False, "blueprint": None, "run_uid": run_uid,
-                            "feasibility": dump, "refusal": dump, "diagnostics_summary": dump.get("rationale", "")}
+                            "feasibility": dump, "refusal": dump, "unsupported_class": dump.get("unsupported_class"),
+                        "diagnostics_summary": dump.get("rationale", "")}
                 if planned.blueprint is None:
                     msg = "research plan synthesis returned no blueprint"
                     _persist_planning_terminal(run_uid, question, "INCONCLUSIVE_UNVERIFIED", detail={"error": msg}, feasibility=feasibility)
@@ -545,14 +558,16 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
                 feas_dump = feasibility.model_dump() if feasibility else None
                 if not dispatch:
                     return {"status": "pending_approval", "state": "PENDING_APPROVAL", "run_uid": run_uid,
-                            "blueprint": bp.model_dump(), "source": "nl_v2", "feasibility": feas_dump}
+                            "blueprint": bp.model_dump(), "source": "nl_v2", "feasibility": feas_dump,
+                            "matched_target_id": (feas_dump or {}).get("matched_target_id")}
                 if not manager.approve(run_uid=run_uid):
                     broadcaster.publish_terminal(run_uid, status="FAILED", epistemic_verdict="INCONCLUSIVE_UNVERIFIED",
                                                  stage="Approval", error="could not start research run")
                     return {"state": "INCONCLUSIVE_UNVERIFIED", "status": "inconclusive", "started": False,
                             "run_uid": run_uid, "diagnostics_summary": "could not start research run"}
                 return {"state": "RUNNING", "status": "running", "started": True, "blueprint_id": bp.blueprint_id,
-                        "run_uid": run_uid, "source": "nl_v2", "feasibility": feas_dump}
+                        "run_uid": run_uid, "source": "nl_v2", "feasibility": feas_dump,
+                        "matched_target_id": (feas_dump or {}).get("matched_target_id")}
         finally:
             _FORMALIZATION_ATTEMPT_SINK.reset(token)
             if attempt_sink and diag_dir is None:
@@ -620,10 +635,16 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
             raise _structured_error(502, "EXPERT_PROMPT_FAILED", _prefixed(_error_detail(exc), "expert prompt synthesis failed"),
                                     retryable=True) from exc
         feasibility = result["feasibility"]
-        if str(feasibility.verdict.value if hasattr(feasibility.verdict, "value") else feasibility.verdict).upper().startswith("REFUSED"):
-            return {"status": "refused", "feasibility": feasibility.model_dump()}
-        return {"status": "ok", "feasibility": feasibility.model_dump(), "expert_prompt": result["expert_prompt"],
-                "source": result.get("source")}
+        dump = feasibility.model_dump()
+        capability = {"matched_target_id": dump.get("matched_target_id"), "unsupported_class": dump.get("unsupported_class"),
+                      "missing_required_inputs": dump.get("missing_required_inputs") or []}
+        verdict = str(feasibility.verdict.value if hasattr(feasibility.verdict, "value") else feasibility.verdict).upper()
+        if verdict.startswith("REFUSED"):
+            return {"status": "refused", "feasibility": dump, **capability}
+        if verdict == "NEEDS_CLARIFICATION" and not str(result.get("expert_prompt") or "").strip():
+            return {"status": "needs_clarification", "feasibility": dump, "questions": list(dump.get("questions") or []), **capability}
+        return {"status": "ok", "feasibility": dump, "expert_prompt": result["expert_prompt"],
+                "source": result.get("source"), **capability}
 
     @app.post("/api/v1/research/run")
     async def api_research_run(req: ResearchRunRequest):
@@ -640,12 +661,17 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
             return {"state": "RUNNING", "status": "running", "started": True, "blueprint_id": bp.blueprint_id, "run_uid": run_uid}
         prior = str((req.prior_feasibility or {}).get("verdict") or "")
         assume = prior in ("OPTIMAL_DIRECT", "REFORMULATED_SURROGATE")
+        from .ir.capabilities import get_manifest
+        target = str((req.prior_feasibility or {}).get("matched_target_id") or "").upper()
+        target = target if target in get_manifest().target_ids else None
         # Direct mode is task-scoped and stateless: only explicitly attached research ids reach the planner.
         if req.async_plan:
             return _spawn_background(
-                lambda: _plan(req.question, req.attached_research_ids, run_uid, assume_feasible=assume, dispatch=True), run_uid)
+                lambda: _plan(req.question, req.attached_research_ids, run_uid, assume_feasible=assume, dispatch=True,
+                              matched_target_id=target), run_uid)
         try:
-            return _require_llm(await _plan(req.question, req.attached_research_ids, run_uid, assume_feasible=assume, dispatch=True))
+            return _require_llm(await _plan(req.question, req.attached_research_ids, run_uid, assume_feasible=assume, dispatch=True,
+                                            matched_target_id=target))
         except HTTPException:
             raise
         except Exception as exc:  # noqa: BLE001

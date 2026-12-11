@@ -19,8 +19,6 @@ _BRACKET = re.compile(rf"\[\s*{_NUM}\s*,\s*{_NUM}\s*\]|\bbetween\s+{_NUM}\b[^.]{
 _UNSUPPORTED = (
     (re.compile(r"\b(settling time|rise time|overshoot|full width at half|fwhm|bandwidth)\b", re.I),
      "time-window / crossing functionals (settling time, rise time, overshoot, FWHM, bandwidth) are not certifiable yet"),
-    (re.compile(r"\b(error function|erfc?\b|gaussian cdf|normal cdf)", re.I),
-     "analytic Gaussian tail probabilities (erf family) are not in the formal function set; use a Monte Carlo estimand"),
 )
 _ASSIGN = re.compile(rf"\b([A-Za-z][A-Za-z0-9_]*)\s*=\s*({_NUM})\s*([A-Za-z°µμΩ][A-Za-z0-9_°µμΩ/^*\-]*)")
 
