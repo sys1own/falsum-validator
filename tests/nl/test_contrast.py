@@ -124,3 +124,13 @@ def test_estimand_indicators_are_accepted_by_the_certified_contrast_and_match_th
     assert counts["Ihi"] == counts["Gt"] and counts["Ihi"] > 0.9 * n and counts["Ilo"] < 0.01 * n
     assert certify_native_contrast(ir, "Ihi", "Ilo", 0.5).status == "SEPARATED_ABOVE"
     assert certify_native_contrast(ir, "Ihi", "Ilo", 0.999).status == "SEPARATED_BELOW"
+
+
+@pytest.mark.parametrize("text", ["(1.0 if x >= 0.0 else 0.0)", "1.0 - (1.0 if x >= 0.0 else 0.0)",
+                                  "(1.0 if x >= 0.0 else 0.0) + y", "1 - step(0 - (C2 - C1))"])
+def test_a_parenthesised_conditional_normalises(text):
+    """`step()` lowers to `(1.0 if c else 0.0)`; the claim-fidelity front end must accept it, or every indicator estimand is rejected
+    at preflight with a misleading UNCLOSED_PAREN."""
+    from hypo_verify.research.expr_frontend import normalize_expression
+
+    assert normalize_expression(text).ok

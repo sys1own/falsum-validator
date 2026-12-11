@@ -1070,7 +1070,7 @@ class _Parser:
         if self._match_op("("):
             self.depth += 1
             try:
-                inner = self._parse_implies()
+                inner = self._parse_ternary()  # a parenthesised conditional `(a if c else b)` is ordinary Python
                 if not self._match_op(")"):
                     raise _ParseError(
                         "UNCLOSED_PAREN",

@@ -51,6 +51,20 @@ four open items below are closed and a matrix fixture reaches a certified verdic
    therefore either (a) lower the contrast into the IHCG `MC_SAMPLE` + `bernoulli_indicators` form that the significance gate already
    understands, or (b) add a native-SciIR evidence derivation that feeds `mc_contrast.certify_native_contrast` to the gates. Choose
    (b) first: it reuses the exact interval already tested and needs no symbolic population-moment binding.
+   **Item 2 probe (offline, zero LLM): where a sealed 16-comparator contrast actually stops.** An authored core with two
+   `rand_binomial` arms, the estimand indicators and `Gap = Ihi - Ilo` was driven through the pipeline:
+   - Fixed here: `expr_frontend` rejected the parenthesised conditional `(1.0 if c else 0.0)` that `step()` lowers to
+     (`UNCLOSED_PAREN` at preflight), so no indicator estimand could ever compile. The parenthesised branch now parses a ternary.
+   - Next blocker, unfixed: the sealed kernel carries the dict-backed `_SPLITMIX_STATE` prelude from `ir/lower.py`, and `PreWrite_Guard`
+     rejects it (`forbidden construct: Dict; forbidden attribute owner: _SPLITMIX_STATE.get`). **No NL-compiled Monte Carlo
+     model can execute through the pipeline today**, independent of this feature. The only draws the certified path trusts are
+     the stateless `invar_splitmix64_stateless` / `invar_rand_u01` intrinsics keyed by a SEED slot.
+   - Behind that: `_mc_ensemble` is a difference-of-means design (it needs `mc_difference_bounds`, `mechanism_parameters` and a
+     synthesised null baseline) and certifies one margin, not a probability contrast; a claim over a single sampled observable is
+     refused by the nontriviality gate (item 3).
+   So item 2 is three pieces, in order: (i) lower `MONTE_CARLO` SciIR to a stateless-intrinsic kernel (SEED slot + counter, including
+   `rand_binomial` as an unrolled stateless Bernoulli sum) that the guard accepts; (ii) a replicate runner that feeds
+   `mc_contrast.certify_native_contrast`; (iii) the contrast verdict inside the 8 gates. None is started.
 3. **Nontriviality over a sampled quantity.** The gate cannot decide a claim over a random quantity and refuses it
    (`NONTRIVIALITY_UNDECIDED`). It needs a statistical form: the claim must be refutable and satisfiable on the certified interval,
    not on a single draw.
