@@ -1,11 +1,11 @@
-# hypo-verify
+# Falsum: Automated Hypothesis Validator and Computational Research Tool
 
 A physics and technology hypothesis falsifier and verifier. You state a hypothesis in natural language; the
 pipeline decides whether it is a well-posed computational question, retrieves literature, compiles the claim into a
 sealed typed model, executes it in an isolated process, and reports a verdict that is derived only from its own
 evidence. Nothing is labelled "verified" unless the cryptographic certificate says so.
 
-hypo-verify is a lean extraction of the research engine of a larger code-generation agent. It keeps the
+Falsum (Falsum Validator) is a lean extraction of the research engine of a larger code-generation agent. It keeps the
 natural-language compiler, the Rust verification core, the eight-gate epistemic engine, the Research Vault and a small
 web console, and drops everything related to building, healing or transpiling software.
 

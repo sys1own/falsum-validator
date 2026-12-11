@@ -216,7 +216,7 @@ class IntentBlueprint(_Wire):
 def blueprint_from_wire(payload: dict[str, Any], *, mode: Literal["research"] = "research") -> IntentBlueprint:
     """Validate a wire payload as an ``IntentBlueprint`` (research is the only mode)."""
     if mode != "research":
-        raise ValueError(f"unsupported compile mode {mode!r}: hypo-verify is research-only")
+        raise ValueError(f"unsupported compile mode {mode!r}: Falsum is research-only")
     data = {k: v for k, v in payload.items() if k != "builder_overlay"}
     return IntentBlueprint.model_validate(data)
 

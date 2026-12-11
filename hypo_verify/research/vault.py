@@ -1207,11 +1207,11 @@ def _select_upload_kernel(python_sources: List[str], constants: Dict[str, float]
         except SyntaxError:
             continue
         header = (f'"""Verified kernel uploaded by the user (title: {title})."""\n\n'
-                  "# hypo-verify: preserved verbatim from uploaded_sources.\n\n")
+                  "# Falsum: preserved verbatim from uploaded_sources.\n\n")
         return header + src.strip() + "\n"
 
     lines = [
-        '"""Baseline unified module synthesized by hypo-verify from user-uploaded research."""',
+        '"""Baseline unified module synthesized by Falsum from user-uploaded research."""',
         "",
         "# Extracted SI constants (normalized by the zero-token extractor; use verbatim).",
     ]

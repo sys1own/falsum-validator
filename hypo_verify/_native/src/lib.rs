@@ -1,4 +1,4 @@
-//! PyO3 bindings for the hypo-verify native core.
+//! PyO3 bindings for the Falsum native core.
 //!
 //! Exposes the SciIR v2 toolchain (parser, scope/SI checker, RFC 8785 JCS + domain-separated
 //! BLAKE3 sealing), the native ODE / Monte-Carlo / fixed-point / sweep solvers, the

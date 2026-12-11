@@ -1,4 +1,4 @@
-"""FastAPI web console for hypo-verify: a research/vault workspace over HTTP + SSE v2.0.
+"""FastAPI web console for Falsum: a research/vault workspace over HTTP + SSE v2.0.
 
 Nineteen routes: the static UI, status/config/LLM probe, the plan -> run -> action loop, the run
 stream, the literature health probe and the Research Vault (list, search, detail, delete, export,
@@ -298,7 +298,7 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
             if not await asyncio.to_thread(shutdown_z3_executor):
                 logger.warning("Z3 executor did not stop within the shutdown deadline")
 
-    app = FastAPI(title="hypo-verify Web Console", version=VERSION, lifespan=lifespan)
+    app = FastAPI(title="Falsum Web Console", version=VERSION, lifespan=lifespan)
     app.state.hypo_state = state
 
     @app.middleware("http")

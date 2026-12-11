@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>hypo-verify</title>
+<title>Falsum</title>
 <link rel="icon" type="image/png" href="/static/assets/logo.png">
 <script src="/static/vendor/marked.min.js"></script>
 <link rel="stylesheet" href="/static/vendor/katex/katex.min.css">
@@ -15,8 +15,9 @@
   body { margin:0; height:100vh; display:flex; flex-direction:column; background:var(--bg); color:var(--text);
          font:14px/1.55 "Segoe UI", system-ui, sans-serif; }
   header { display:flex; align-items:center; gap:12px; padding:8px 16px; border-bottom:1px solid var(--border); background:var(--panel); flex-wrap:wrap; }
-  header .logo { height:32px; width:32px; border-radius:6px; }
-  header .brand { font-weight:700; letter-spacing:.2px; }
+  header .brand-lockup { display:flex; align-items:center; gap:10px; margin-right:4px; }
+  header .logo { height:36px; width:36px; object-fit:contain; display:block; }
+  header .wordmark { height:15px; width:auto; display:block; }
   header .spacer { flex:1; }
   button { background:#242c3d; color:#e2e8f0; border:1px solid #3b475d; border-radius:6px; padding:6px 12px; cursor:pointer; font:inherit; font-size:13px; }
   button:hover:not(:disabled) { background:#303b50; border-color:#64748b; }
@@ -95,8 +96,10 @@
 </head>
 <body>
 <header>
-  <img class="logo" src="/static/assets/logo.png" alt="">
-  <span class="brand">hypo-verify</span>
+  <div class="brand-lockup" aria-label="Falsum">
+    <img class="logo" src="/static/assets/logo.png" alt="Falsum logo">
+    <img class="wordmark" src="/static/assets/wordmark.png" alt="Falsum">
+  </div>
   <span class="pill" id="llm-pill">LLM: checking</span>
   <span class="pill" id="lit-pill">literature</span>
   <div class="seg" id="mode-seg" role="group" aria-label="Execution mode">
