@@ -2429,7 +2429,7 @@ def synthesize_null_baseline(uast: Mapping[str, Any], ihcg: IhcgGraph, stage_idx
         if not foundation or foundation.get("ihcg_digest") != ihcg.parent_ihcg_digest or not ihcg.parent_ihcg_digest:
             raise ValueError("a pinned foundation matching the parent IHCG is required")
         return NullBaselineUast(uast=copy.deepcopy(foundation["uast"]), parameter_overrides={}, description="Pinned prior-stage foundation", stage_idx=stage_idx, foundation_digest=ihcg.parent_ihcg_digest)
-    if not ihcg.mechanism_parameters: raise ValueError("no declared mechanism is available for a deterministic null intervention")
+    if not ihcg.mechanism_parameters: raise ValueError("no declared mechanism is available for a deterministic null intervention (every control is pinned to a single value; a null intervention needs a swept mechanism parameter with a non-degenerate interval, and a claim that holds at the pinned point cannot be established as universal)")
     return NullBaselineUast(uast=copy.deepcopy(dict(uast)), parameter_overrides={k: 0.0 for k in ihcg.mechanism_parameters},
                             description="Zero declared mechanism controls; preserve all other parameters and random streams", stage_idx=stage_idx)
 

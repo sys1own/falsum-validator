@@ -969,7 +969,9 @@ pub(crate) fn canonical_system(
     // coordinate form, which is strictly finer than the reduced one (it can only split classes, never merge them), and
     // only when the colour refinement already separates every symbol, so no symmetry search is needed.
     if best.is_none()
-        && last_err.as_deref().map_or(false, |e| e.contains("positive repeating quantities"))
+        && last_err
+            .as_deref()
+            .map_or(false, |e| e.contains("positive repeating quantities") || e.contains("positive free quantity"))
         && final_colors.values().collect::<std::collections::BTreeSet<_>>().len() == final_colors.len()
     {
         let variables = symbols

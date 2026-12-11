@@ -75,18 +75,20 @@ def _run(v0: str):
 
 
 @pytest.mark.serial
-def test_the_pipeline_clears_lowering_nontriviality_and_the_executable_check() -> None:
-    """P1-1c closed: the claim is no longer `NONTRIVIALITY_UNDECIDED` (a nonlinear query is settled by a certified witness) and
-    the verification integrator emits the algebraic chain E -> E_ratio -> E_max_ratio in dependency order, so the executable
-    value check (`ALGEBRAIC_EXECUTABLE_VALUE_MISMATCH`) passes.
+def test_the_energy_ratio_claim_is_decided_end_to_end() -> None:
+    """P1-1c / P1-1e. Independent reference (RK45, rtol 1e-10): E(8)/E(0) = 0.175 at v0 = 0.3 and 5.0e-3 at v0 = 3.0.
 
-    PINNED: the run still ends fail-closed `INCONCLUSIVE_UNVERIFIED` at the next, independent formal-evidence gates
-    (`FORMAL_EVIDENCE_UNVERIFIED`: Buckingham-Pi needs a free positive quantity; a null intervention needs a declared mechanism
-    parameter). No false verdict is possible; see docs/audit/nl_architecture_assessment.md, P1-1e."""
-    for v0 in ("0.3", "3.0"):
-        result = _run(v0)
-        text = str(result.meaningfulness_certificate)
-        assert str(result.epistemic_verdict).endswith("INCONCLUSIVE_UNVERIFIED")
-        for gone in ("NONTRIVIALITY_UNDECIDED", "ALGEBRAIC_EXECUTABLE_VALUE_MISMATCH", "E_UNSUPPORTED_FUNCTIONAL"):
-            assert gone not in text, (v0, gone)
-        assert "FORMAL_EVIDENCE_UNVERIFIED" in text
+    * v0 = 0.3: the claim `<= 0.15` is false; the pipeline reaches VERIFIED_FALSIFICATION (it compiles, passes nontriviality,
+      the algebraic chain E -> E_ratio -> E_max_ratio executes in dependency order, and the canonical signature falls back to the
+      finer dimensioned form because the Pi group needs a rational power of a sign-indefinite quantity).
+    * v0 = 3.0: the claim is true, but a universal claim over an ODE with every control pinned cannot be verified (no swept
+      mechanism parameter for a null intervention), so the run stays fail-closed INCONCLUSIVE_UNVERIFIED. It is NEVER falsified.
+    """
+    false_claim = _run("0.3")
+    assert str(false_claim.epistemic_verdict).endswith("VERIFIED_FALSIFICATION")
+    true_claim = _run("3.0")
+    text = str(true_claim.meaningfulness_certificate)
+    assert str(true_claim.epistemic_verdict).endswith("INCONCLUSIVE_UNVERIFIED")
+    for gone in ("NONTRIVIALITY_UNDECIDED", "ALGEBRAIC_EXECUTABLE_VALUE_MISMATCH", "E_UNSUPPORTED_FUNCTIONAL", "Pi groups"):
+        assert gone not in text, gone
+    assert "no declared mechanism" in text
