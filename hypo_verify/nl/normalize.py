@@ -702,6 +702,14 @@ def normalize_blueprint(
         if has_boundary_claim and s_.role in ("auxiliary", "output_metric") and not s_.value_expr.strip()
         and s_.name not in touched
     } if has_boundary_claim else set()
+    # Without a boundary claim only a symbol that NOTHING mentions (not even a requested quantity) is dropped: it cannot affect
+    # any equation, claim or report, and keeping it only turns an unused declaration into E_UNDERDETERMINED_SYSTEM.
+    requested_names = {n for i in new_items if i.role == "REQUESTED_QUANTITY" for n in _IDENT_SCAN_RE.findall(i.predicate_expr)}
+    orphans |= {
+        s_.name for s_ in symbols
+        if s_.role in ("auxiliary", "output_metric") and not s_.value_expr.strip()
+        and s_.name not in touched and s_.name not in requested_names
+    }
     if orphans:
         symbols = [s_ for s_ in symbols if s_.name not in orphans]
         new_items = [i for i in new_items if not (i.role == "REQUESTED_QUANTITY"

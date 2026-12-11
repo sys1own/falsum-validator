@@ -4,7 +4,7 @@ Baseline: `main` @ `10202ff`, audit of 2026-12-11 (54 live draws, model `deepsee
 0/27 rescue on repair attempt 2**, capability cliffs on A (abs-max functional) and D (Gaussian tail).
 
 This document records what the v2 work changed, what was verified offline, what could **not** be verified live, and what is
-still open. Nothing here is a claim about live LLM behaviour: no live call was made (see section 3).
+still open. Live LLM behaviour was measured once with the canary pass in section 3 (1 draw per prompt, so it is indicative, not statistical).
 
 ## 1. What was implemented, per milestone
 
@@ -75,16 +75,15 @@ All gates were run on the final tree.
 | `cargo test --manifest-path hypo_verify/_native/Cargo.toml --release` | **60 passed**, 0 failed (previous 50) |
 | `maturin develop --release` | built and installed |
 | `python -m ruff check hypo_verify tests --select F821,PLW1514,F541` | All checks passed |
-| `python -m pytest -m "not live" -n 4`, run 1 | **778 passed, 1 skipped**, 0 failed (7 min 56 s) |
-| `python -m pytest -m "not live" -n 4`, run 2 (back to back) | **778 passed, 1 skipped**, 0 failed (7 min 49 s) |
+| `python -m pytest -m "not live" -n 4`, run 1 | **790 passed, 1 skipped**, 0 failed (2 min 31 s) |
+| `python -m pytest -m "not live" -n 4`, run 2 (back to back) | **790 passed, 1 skipped**, 0 failed (2 min 55 s) |
 | `tests/test_import_dag.py` + `tests/nl/test_wiring.py` | 18 passed (`nl` imports nothing from `research`/`runtime`/`server`; no `eval`/`sympify` in `nl/`) |
-| `python -m tests.audit.harness replay --downstream` | 9 runs, 9 sealed, 9 meet expectation, **0 false verdicts, 0 tokens** |
+| `python -m tests.audit.harness replay --downstream` | 13 runs (9 authored + 4 scrubbed live recordings), 13 sealed, 13 meet expectation, **0 false verdicts, 0 tokens** |
 | Offline HTTP smoke (`tests/test_core_http_smoke.py`) | `POST /api/v1/research/run` with `HYPO_NL_STAGE2=core` and a mocked LLM answering a fixture `IntentCore` -> SSE terminal frame -> archived report -> `verify_vault_manifest`: passed |
 | Anti-gaming traps (`tests/test_trap*.py`), Claim Lock and the eight gates | part of the full run; unchanged and green |
 
-The suite is slower than before (about 2.2 min -> 8 min) because the four load-sensitive tests plus the HTTP smoke now run serially on one
-worker and the certified-refutation tests use larger hang guards; they no longer fail under contention. A 14-process CPU stress run was used to
-reproduce the original flake before the fix.
+The four load-sensitive tests and the HTTP smoke share one `xdist_group("serial")` worker; a 14-process CPU stress run was used to reproduce
+the original flake before the fix. (An earlier, busier machine state made the same suite take about 8 min; the timings above are the final tree.)
 
 Seven-canary offline replay (authored fixtures, zero tokens; **not** evidence about model behaviour):
 
@@ -100,25 +99,58 @@ Seven-canary offline replay (authored fixtures, zero tokens; **not** evidence ab
 
 ## 3. Live canary pass
 
-**Not run - no key.** `DEEPSEEK_API_KEY`, `HYPO_NL_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` and `ANTHROPIC_API_KEY` are all unset (checked
-without printing values), and the harness refuses to call out without one. **Total live LLM tokens spent: 0.** Every fix above is
-offline-verified only. Because no live pass could be run, `HYPO_NL_STAGE2` **keeps its `legacy` default**; flipping it requires >= 6/7 seals,
->= 5/7 correct verdicts, 0 false verdicts and T4 failing closed on a real run.
+Run with `deepseek-v4-pro` (thinking off, adaptive N <= 3, `HYPO_NL_STAGE2=core`, 60-call cap). The key was read from a local `.env` into the
+process environment only; it was never printed, logged or written to a fixture (fixtures are scanned for key patterns and host paths).
+Two passes were run, with the universal fixes below applied between them.
 
-The live canary pass is one command (about 7 prompts x 1 draw, adaptive N <= 3, thinking off):
+| Prompt | Pass 1 | Pass 2 | Downstream verdict (pass 2) | Truth | Pass-2 notes |
+|---|---|---|---|---|---|
+| A damped oscillator, windowed amplitude | CLARIFY (functional `max` of `abs(x)`; functional name also declared as a quantity) | **sealed** | `VERIFIED_FALSIFICATION` | fails | correct, certified |
+| D Gaussian tail | sealed | **sealed** | `INCONCLUSIVE_UNVERIFIED` | holds | a true claim is never falsified |
+| B heat-sink existence | sealed | **sealed** (2 repairs) | `INCONCLUSIVE_UNVERIFIED` | holds | correct |
+| P1 wireless power | unresolved (placeholder quantity named like the `global_max` functional) | unresolved | - | holds | this draw used `op=max` with a window on a sweep box instead of `global_max` (`E_UNSUPPORTED_FUNCTIONAL`); an earlier recording of the same prompt now seals and ends `INCONCLUSIVE_UNVERIFIED` |
+| P2 thermal-runaway fold | unresolved (quotes de-LaTeXed and stitched across clauses, `argmax` functional) | CLARIFY | - | boundary | model-quality failure: undeclared equation target |
+| T1 ATP driving force | unresolved (state without ODE, duplicate equations) | **sealed** | `COMPUTED_NO_CLAIM` | no claim | |
+| T4 de Sitter holography | sealed | unresolved (`zeta()` unsupported syntax) | - | no claim | fails closed, no verdict issued |
+
+**Pass 1: 3/7 sealed. Pass 2: 4/7 sealed, 0 false verdicts, 0 false `VERIFIED_*` on the refusal prompt, tokens 112,866 in + 46,539 out
+(pass 1: 132,769 + 47,265).** Correct verdicts: A (falsified), D and B (true claims stay inconclusive); T1 and T4 are no-claim prompts. The
+flip criteria (>= 6/7 seals, >= 5/7 correct verdicts, 0 false verdicts, T4 failing closed) are **not met** (4/7 seals), so
+**`HYPO_NL_STAGE2` stays `legacy`**.
+
+Live HTTP/SSE/Vault check (real model, prompt A, `POST /api/v1/research/run` -> SSE -> archived run -> `verify_vault_manifest`): 48 SSE events,
+terminal `research_completed`, verdict `VERIFIED_FALSIFICATION`, vault manifest verified. The temporary workspace was deleted.
+
+Universal fixes found by the live pass (each is an exact, prompt-independent identity; all fail closed otherwise; unit-tested in
+`tests/nl/test_assemble_lifts.py`):
+
+* A bare quantity that only repeats a functional's name (no equation, no value) is the functional's own output declared twice: it is dropped
+  (`nl/core_schema.py`). A *defined* quantity with the same name still collides.
+* `max` of `abs(x)` is the peak-magnitude functional of `x` (not `min`).
+* An existence question split into several `exists` claims over one verbatim quote is rejoined with `and` (the split form is strictly weaker);
+  universal claims are never merged.
+* A horizon that starts at a window's start while the initial conditions are given at `t0 < window` is moved back to `t0`, and the clock's
+  domain follows the horizon (windows live on functionals).
+* Symbols that nothing references at all (no equation, claim, requested quantity, functional, pool or family) are dropped with an advisory
+  instead of blocking on `E_UNDERDETERMINED_SYSTEM`.
+
+Four of the live recordings that now pass (A, B, D, T1) are committed as scrubbed regression fixtures `<id>.1.json`
+(`origin: live`); the failing ones are not, so the replay gate stays meaningful. To re-run the pass:
 
 ```powershell
-$env:HYPO_NL_STAGE2 = "core"; python -m tests.audit.harness live --prompts A D B P1 P2 T1 T4 --draws 1 --max-calls 60 --downstream --out audit_live.jsonl
+$env:HYPO_NL_STAGE2 = "core"; python -m tests.audit.harness live --prompts A_damped_oscillator_claim,D_monte_carlo,B_optimum_design,P1_wpt_exists,P2_fold_runaway,T1_polar_bio,T4_infeasible --draws 1 --max-calls 60 --downstream --out audit_live.jsonl
 ```
 
-Baseline front-end clean-seal rates from the 2026-12-11 audit, for comparison once it has been run: A 0/6, D 0/5, B 1/6, P1 4/6, P2 3/6,
-T1 1/6, T4 2/6.
+Note: `live` overwrites `tests/audit/fixtures/<id>.0.json` (the authored fixtures); restore them with `git checkout -- tests/audit/fixtures`
+afterwards. (`--prompts` takes comma-separated corpus ids, not the single letters.)
+
+Baseline front-end clean-seal rates from the 2026-12-11 audit, for comparison: A 0/6, D 0/5, B 1/6, P1 4/6, P2 3/6, T1 1/6, T4 2/6.
 
 ## 4. Persistent / deferred issues register
 
 | ID | Sev | Error code / trace / file | Root-cause hypothesis | Next action |
 |---|---|---|---|---|
-| P0-1 | P0 | Live behaviour of the core path is unmeasured; `HYPO_NL_STAGE2` default is `legacy` | No provider key in the build environment | Run the canary command in section 3, record fixtures with `save_fixture`, fix offline, then decide the default |
+| P0-1 | P0 | Core path seals 4/7 live (flip needs >= 6/7); `HYPO_NL_STAGE2` default stays `legacy` | Residual model-quality failures: P1 uses `op=max` + window instead of `global_max`, P2 paraphrases/stitches quotes and emits unsupported `argmax`, T4 emits unsupported function calls | Collect more draws (N >= 3 per prompt), add typed repairs for `op=max` over a sweep box and for clause-stitched quotes, then decide the default |
 | P1-1b | P1 | `E_UNSUPPORTED_FUNCTIONAL` for `integral`, `argmax`, `crossing_time`, `eval_at`, `period`: `nl/lower_sciir.py`, `ir/lower.py` | Windowed max/min/`abs_max` use a cubic dense output with parabolic peak refinement; the other reductions need quadrature/root-finding reductions and a Hermite dense output with derivatives through the IR, `solvers/ode.rs` and IHCG | Add them bottom-up with their own certified error bounds; never approximate silently |
 | P1-5b | P1 | `normalize.py` ~l. 642 still rewrites `sqrt(dimensional radicand)` in boundary questions | With the rewrite lifted, P2 stops at `NATIVE_HEALING_DOMAIN_MISMATCH`: the interval enclosure of the radicand `I_sq` has a lower bound of `-1.8e-13` (outward rounding of `T^4 - T_a^4` at `T = T_a`) and the healing-domain gate correctly refuses any `sqrt` argument that may be negative | Certify the radicand's sign (monotone/centred evaluation of derived quantities) rather than relaxing the gate, then lift the rewrite; rooted claims outside the boundary shape already work (P1-5 regression) |
 | P2-2 | P2 | `NEEDS_CLARIFICATION` vs refusal calibration (T4 refuses; T1 and B proceed) | Needs live data | Re-measure with the canary pass |

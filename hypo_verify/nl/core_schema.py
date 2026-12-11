@@ -123,6 +123,20 @@ class IntentCore(_Wire):
     analyses: list[IntentAnalysis]
     clarification_needed: list[str]
 
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_functional_placeholders(cls, data: Any) -> Any:
+        """A bare quantity that only repeats a functional's name (no equation, no value) is the functional's own output
+        declared twice: the functional is its definition, so the empty duplicate is dropped. Anything else still collides."""
+        if not isinstance(data, dict) or not isinstance(data.get("functionals"), list) or not isinstance(data.get("quantities"), list):
+            return data
+        fnames = {f.get("name") for f in data["functionals"] if isinstance(f, dict)}
+        defined = {str(e.get("lhs", "")).strip() for e in data.get("equations", []) if isinstance(e, dict)}
+        kept = [q for q in data["quantities"] if not (
+            isinstance(q, dict) and q.get("name") in fnames and q.get("name") not in defined
+            and not str(q.get("value_expr", "")).strip() and q.get("role") in ("observable", "derived", "output_metric"))]
+        return data if len(kept) == len(data["quantities"]) else {**data, "quantities": kept}
+
     @model_validator(mode="after")
     def _unique_names(self) -> "IntentCore":
         for label, names in (

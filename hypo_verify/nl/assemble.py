@@ -14,6 +14,7 @@ about the claim. Soundness rules enforced here:
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 import re
 
 from pydantic import ValidationError
@@ -60,6 +61,9 @@ class AssemblyResult:
     notes: tuple[str, ...] = ()
     alias_rewrites: tuple[tuple[str, str, str], ...] = ()  # (item, before, after)
     unresolved_symbols: tuple[tuple[str, str], ...] = ()  # (item, name): left for the compiler / typed repair
+
+
+_ABS_TARGET = re.compile(r"^\s*(?:abs|fabs)\(\s*([A-Za-z_]\w*)\s*\)\s*$")
 
 
 def _ident(raw: str, fallback: str) -> str:
@@ -154,6 +158,29 @@ def _rewrite_word(text: str, before: str, after: str) -> str:
     return re.sub(rf"(?<![A-Za-z0-9_.\\]){re.escape(before)}(?![A-Za-z0-9_])", after, text)
 
 
+def _merge_split_existence(claims, notes: list[str]) -> list:
+    """`exists x: A(x) and B(x)` split into two `exists` claims over ONE quoted sentence is strictly weaker than the question
+    (each could be witnessed by a different x). Claims that share a verbatim quote, quantifier and scope are rejoined with `and`."""
+    out: list = []
+    groups: dict[tuple[str, str, str], int] = {}
+    for c in claims:
+        key = (c.source_quote.strip(), c.quantifier, c.time_scope)
+        if c.role != "HYPOTHESIS_CLAIM" or c.quantifier != "exists_domain" or not key[0] or c.config_key != "none":
+            out.append(c)
+            continue
+        text = f"{c.lhs.strip()} {c.op} {c.rhs.strip()}".strip() if c.op else c.lhs.strip()
+        if key in groups:
+            prev = out[groups[key]]
+            prev_text = prev.lhs
+            unit = prev.claim_unit if prev.claim_unit == c.claim_unit else "1"
+            out[groups[key]] = prev.model_copy(update={"lhs": f"({prev_text}) and ({text})", "op": "", "rhs": "", "claim_unit": unit})
+            notes.append(f"existence_claims_rejoined:{prev.name}+{c.name}")
+        else:
+            groups[key] = len(out)
+            out.append(c.model_copy(update={"lhs": text, "op": "", "rhs": ""}))
+    return out
+
+
 def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyResult:
     """Lift `core` into a validated `IntentBlueprint`. Deterministic; raises `AssemblyError` only on structural impossibility."""
     notes: list[str] = []
@@ -169,6 +196,18 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
         asm_id = _unique(_ident(f"asm_{ref}", "asm"), used_asm)
         ledger.append(IntentAssumption(id=asm_id, symbol_or_eq_ref=ref, assumption_text=text, justification=why))
 
+    horizon_low, horizon_high = core.horizon_low.strip(), core.horizon_high.strip()
+    t0 = next((q.value_expr.strip() for q in core.quantities if q.role == "independent_var" and q.value_expr.strip()), "")
+    try:
+        starts_late = bool(t0 and horizon_low and Fraction(t0) < Fraction(horizon_low))
+    except (ValueError, ZeroDivisionError):
+        starts_late = False
+    if starts_late and any(f.window_low.strip() or f.window_high.strip() for f in core.functionals):
+        # The initial conditions are given at t0, so integration starts there; a horizon that begins at the window start is the
+        # window written on the horizon. The window itself stays on the functional.
+        notes.append(f"horizon_low_reset_to_initial_time:{horizon_low}->{t0}")
+        horizon_low = t0
+
     declared: dict[str, CoreQuantity] = {}
     sampler_equations: list[IntentEquation] = []
     used_eq_ids: set[str] = set()
@@ -176,9 +215,16 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
         declared[q.name] = q
         unit = q.unit.strip() or "1"
         positivity = q.sign if q.sign != "unspecified" else _sign_metadata(q)
+        domain_low, domain_high = q.domain_low.strip(), q.domain_high.strip()
+        if (q.role == "independent_var" and horizon_low and horizon_high
+                and (domain_low, domain_high) != (horizon_low, horizon_high) and (domain_low or domain_high)):
+            # The horizon is the integration interval. A narrower independent-variable domain is a reporting WINDOW that was
+            # written on the clock; it would move the initial time off the stated initial conditions. Windows live on functionals.
+            notes.append(f"independent_var_domain_reset_to_horizon:{q.name}")
+            domain_low, domain_high = horizon_low, horizon_high
         symbols.append(IntentSymbol(
             name=q.name, role=_ROLE_MAP[q.role], unit=unit, value_expr=q.value_expr.strip(),
-            domain_low=q.domain_low.strip(), domain_high=q.domain_high.strip(), positivity=positivity,
+            domain_low=domain_low, domain_high=domain_high, positivity=positivity,
             discrete_values=[], provenance=q.origin, description=q.description))
         if q.origin in ("literature_standard", "assumed_default"):
             add_ledger(q.name, f"{q.name} = {q.value_expr or 'unspecified'} [{unit}] is a {q.origin.replace('_', ' ')} quantity "
@@ -248,6 +294,11 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
         if op is None:
             raise AssemblyError(f"functional {f.name!r} op {f.op!r} is not carried by invar.intent.v1 yet")
         target = resolve_alias(f"functionals:{f.name}", f.target, allow_rewrite=True)
+        folded = _ABS_TARGET.match(target.strip())
+        if folded and f.op == "max":
+            # max_t |x(t)| is exactly the peak-magnitude functional of x (an exact identity, so no semantics change)
+            op, target = _FUNCTIONAL_OP_MAP["abs_max"], folded.group(1)
+            notes.append(f"abs_target_folded:{f.name}")
         functionals.append(IntentFunctional(
             id=f.name, op=op, target=target.strip(), window_low=f.window_low.strip(), window_high=f.window_high.strip()))
 
@@ -273,7 +324,8 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
     # ---- claims (verbatim: the Claim Lock depends only on these fields) ----
     claims: list[IntentClaim] = []
     used_claim_ids: set[str] = set()
-    for c in core.claims:
+    core_claims = _merge_split_existence(core.claims, notes)
+    for c in core_claims:
         predicate = f"{c.lhs.strip()} {c.op} {c.rhs.strip()}".strip() if c.op else c.lhs.strip()
         for name in sorted(referenced_names(predicate)):
             if name not in declared_names:
@@ -288,7 +340,7 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
             schema_version="invar.intent.v1", feasibility_verdict=core.feasibility_verdict,
             question_kind=core.question_kind, scientific_domain=core.scientific_domain,
             problem_summary=core.problem_summary, independent_var=core.independent_var,
-            horizon_low=core.horizon_low, horizon_high=core.horizon_high, symbols=symbols, equations=equations,
+            horizon_low=horizon_low, horizon_high=horizon_high, symbols=symbols, equations=equations,
             families=list(core.families), conservation_pools=list(core.conservation_pools), functionals=functionals,
             intent_items=claims, analyses=list(core.analyses), assumptions_ledger=ledger,
             clarification_needed=list(core.clarification_needed))
