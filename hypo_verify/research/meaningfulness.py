@@ -1657,9 +1657,40 @@ def solve_claim_query(expression, domain, *, timeout_ms=800, _deadline=None, aud
                 audit["translation_error"] = str(exc) or type(exc).__name__
         finally:
             _QUERY_DEADLINE.reset(token)
-        return QueryResult(status="UNKNOWN", z3_tier_used="UNKNOWN", reason="UNBOUNDED_CLAIM_QUERY_UNDECIDED")
+        return _certified_witness_or_unknown(node, domain, names, audit)
 
     return run_on_z3_thread(exact)
+
+
+# Search region for symbols the claim does not bound. It only chooses WHERE to look for a witness; it never restricts or
+# asserts anything about the model, and a witness is accepted only if the interval-certified truth of the whole query holds
+# at that exact point.
+_UNBOUNDED_WITNESS_RADIUS = 1.0e3
+_WITNESS_BUDGET_S = 0.6
+
+
+def _certified_witness_or_unknown(node, domain, names, audit) -> QueryResult:
+    """Z3 could not decide (nonlinear arithmetic over unbounded variables exhausts its budget). A *satisfiable* query is
+    still settled soundly by a point at which the query is certified true (outward-rounded interval evaluation of every
+    sub-expression, as in `_witness_probe`). A found point is a genuine model of the query, so SAT is never wrong; failing
+    to find one leaves the answer UNKNOWN (an UNSAT is never inferred from a failed search)."""
+    box = {s: tuple(domain[s]) if s in domain else (-_UNBOUNDED_WITNESS_RADIUS, _UNBOUNDED_WITNESS_RADIUS) for s in sorted(names)}
+    try:
+        found, probes = _witness_probe(node, box, time.monotonic() + _WITNESS_BUDGET_S)
+    except Exception:
+        found, probes = None, 0
+    if found is not None:
+        point = {s: (v, v) for s, v in found.items()}
+        try:
+            certified = _truth(node, point) is True
+        except Exception:
+            certified = False
+        if certified:
+            if audit is not None:
+                audit["witness_probe"] = {"probes": probes, "point": {s: float(v) for s, v in found.items()}}
+            return QueryResult(status="SAT", z3_tier_used="WITNESS_PROBE", witness={s: float(v) for s, v in found.items()},
+                               probes_evaluated=probes)
+    return QueryResult(status="UNKNOWN", z3_tier_used="UNKNOWN", reason="UNBOUNDED_CLAIM_QUERY_UNDECIDED")
 
 
 def _worst_tier(results: Sequence[QueryResult]) -> Tier:

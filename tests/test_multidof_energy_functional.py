@@ -75,14 +75,18 @@ def _run(v0: str):
 
 
 @pytest.mark.serial
-def test_the_pipeline_now_gets_past_lowering_and_stops_at_the_next_typed_gate() -> None:
-    """PINNED LIMITATION (docs/audit/v2_migration_status.md, P1-1c): the claim reaches the nontriviality prover, which cannot
-    decide a quartic energy quotient over unbounded states within its Z3 budget (`NONTRIVIALITY_UNDECIDED`). The run therefore
-    ends fail-closed INCONCLUSIVE_UNVERIFIED with that typed reason; it must NEVER be `E_UNSUPPORTED_FUNCTIONAL` again, and it
-    must never be a (false) verdict. When P1-1c lands this test flips to the reference verdicts: v0 = 0.3 -> falsified
-    (E(8)/E(0) = 0.175 > 0.15), v0 = 3.0 -> not falsified (5.0e-3)."""
+def test_the_pipeline_clears_lowering_nontriviality_and_the_executable_check() -> None:
+    """P1-1c closed: the claim is no longer `NONTRIVIALITY_UNDECIDED` (a nonlinear query is settled by a certified witness) and
+    the verification integrator emits the algebraic chain E -> E_ratio -> E_max_ratio in dependency order, so the executable
+    value check (`ALGEBRAIC_EXECUTABLE_VALUE_MISMATCH`) passes.
+
+    PINNED: the run still ends fail-closed `INCONCLUSIVE_UNVERIFIED` at the next, independent formal-evidence gates
+    (`FORMAL_EVIDENCE_UNVERIFIED`: Buckingham-Pi needs a free positive quantity; a null intervention needs a declared mechanism
+    parameter). No false verdict is possible; see docs/audit/nl_architecture_assessment.md, P1-1e."""
     for v0 in ("0.3", "3.0"):
         result = _run(v0)
         text = str(result.meaningfulness_certificate)
         assert str(result.epistemic_verdict).endswith("INCONCLUSIVE_UNVERIFIED")
-        assert "NONTRIVIALITY_UNDECIDED" in text and "E_UNSUPPORTED_FUNCTIONAL" not in text and "VERIFIED_" not in str(result.epistemic_verdict)
+        for gone in ("NONTRIVIALITY_UNDECIDED", "ALGEBRAIC_EXECUTABLE_VALUE_MISMATCH", "E_UNSUPPORTED_FUNCTIONAL"):
+            assert gone not in text, (v0, gone)
+        assert "FORMAL_EVIDENCE_UNVERIFIED" in text

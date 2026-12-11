@@ -852,7 +852,16 @@ class _Kernel:
             update = f"dt*(_k1_{name}+_k2_{name})/2" if scheme == "HEUN" else f"dt*(_k1_{name}+2*_k2_{name}+2*_k3_{name}+_k4_{name})/6"
             lines.append(f"    {name} = {name}+{update}")
             lines.append(f"    buf.data[{self.slots[name]}] = {name}")
-        for name,equation in self.outputs.items():
+        # An algebraic output may read another (E -> E_ratio = E / E0 -> E_max_ratio = E_ratio): emit definitions before uses,
+        # never in dictionary order (a use emitted first would read the previous step's value).
+        pending, ordered = dict(self.outputs), []
+        while pending:
+            ready = sorted(n for n, e in pending.items() if not (m._variables(m._parse(e.expression)) & pending.keys() - {n}))
+            if not ready:
+                raise UnsupportedVerification("ALGEBRAIC_OUTPUT_CYCLE")
+            for n in ready:
+                ordered.append((n, pending.pop(n)))
+        for name,equation in ordered:
             lines.append(f"    {name} = {equation.expression}")
             lines.append(f"    buf.data[{self.slots[name]}] = {name}")
         for name,equation in self.temporal.items():
