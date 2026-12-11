@@ -207,6 +207,9 @@ def _covered_spans(prompt: str, bp: IntentBlueprint) -> list[tuple[int, int]]:
             spans.append((m.start(), m.end()))
     for m in re.finditer(r"\bover\s+[A-Za-z]\s+in\s*\[[^\]]+\]", prompt):
         spans.append((m.start(), m.end()))
+    # "over the box x in [0, 2]" / "over the search region z in [1, 3]": the same quantification domain with a noun phrase.
+    for m in re.finditer(r"\bover\s+(?:the|a|an)\s+(?:[A-Za-z-]+\s+){0,3}?[A-Za-z][A-Za-z0-9_]*\s+(?:in|∈)\s*\[[^\]]+\]", prompt):
+        spans.append((m.start(), m.end()))
     # "... maximum power over $R_L > 0$": a quantification domain written as a math relation after "over".
     # (A threshold such as "over $100$" starts with a digit and is deliberately not matched.)
     for m in re.finditer(r"\bover\s+\$(?!\s*[-+−]?\s*\d)[^$]*\$", prompt):

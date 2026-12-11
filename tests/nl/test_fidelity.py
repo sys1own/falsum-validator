@@ -160,3 +160,19 @@ def test_product_scientific_notation_is_one_numeric_literal():
     wrong = [d for d in check_fidelity(with_constant("7.5e-4"), user_prompt=prompt, mode="research").diagnostics
              if d.error_code == "E_NUMERIC_LITERAL_LOST" and "7.5" in d.offending_id]
     assert wrong, "a wrong exponent must still be reported as a lost literal"
+
+
+def test_quantification_domain_noun_phrase_is_not_a_testable_clause() -> None:
+    """'over the box x in [0, 2]' is a search domain, not a claim: it must not demand a bound HYPOTHESIS_CLAIM."""
+    from hypo_verify.ir.provenance import scan_quantitative_clauses
+    from hypo_verify.nl.fidelity import _CLAIM, _covered_spans, _span_overlaps_any
+
+    prompt = ("Compute y, defined algebraically as y = x*z/(1+x), over the box x in [0, 2] and z in [1, 3]. "
+              "Claim: y is greater than or equal to 5.")
+    bp = blueprint_from_wire(TRACE2, mode="research")
+    spans = _covered_spans(prompt, bp)
+    testable = [c for c in scan_quantitative_clauses(prompt)
+                if not _span_overlaps_any(c.start, c.end, spans) and _CLAIM.search(c.quote)]
+    quotes = " | ".join(c.quote for c in testable)
+    assert "over the box" not in quotes
+    assert any("5" in c.number_text for c in testable)  # the real threshold clause is still testable

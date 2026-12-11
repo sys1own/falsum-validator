@@ -301,8 +301,8 @@ def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = N
         lines.append("PLANNING RULES: pick exactly one target_id and begin the brief with 'Target: <ID>'. Include every required "
                      "input (explicit SI units, finite bounds for every searched quantity, initial values, horizon, one unambiguous "
                      "claim). State the claim once as one plain sentence with comparators and numbers verbatim and no parenthetical "
-                     "annotations inside it; put units in the quantity definitions. Request only quantities the allowed ops compute: never ask to report an argmax, maximiser, witness point, "
-                     "time-to-threshold or period. If the request is in an unsupported class do NOT write an uncompilable brief: refuse with "
+                     "annotations inside it; put units in the quantity definitions. Never ask for an argmax, witness point, "
+                     "time-to-threshold or period. Unless the target is PARAM_SWEEP_GLOBAL_EXTREMUM, never ask to report a maximum or minimum value or state a precomputed result. If the request is in an unsupported class do NOT write an uncompilable brief: refuse with "
                      "unsupported_class and, where scientifically valid, propose a reduced-order alternative for the nearest target. "
                      "If a required input is missing and cannot be assumed, use NEEDS_CLARIFICATION + missing_required_inputs. "
                      "Extra keys inside feasibility: matched_target_id, missing_required_inputs (list), unsupported_class.")

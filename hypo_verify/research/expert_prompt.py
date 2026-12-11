@@ -45,11 +45,11 @@ Never refuse a quantitative request merely because it needs a reduction: reformu
 "matched_target_id": ..., "missing_required_inputs": [...], "unsupported_class": ...}},
 "expert_prompt": "..."}}
 For a refusal or NEEDS_CLARIFICATION set expert_prompt to "". Otherwise expert_prompt is an editable Markdown brief (at most about
-900 words) whose first line is "Target: <TARGET_ID>" followed by EXACTLY these sections:
-1. **Objective & Quantitative Targets**: the exact quantities to compute, with units. Do not write any threshold or comparator here.
-2. **Governing Formulation**: equations, state variables, parameters with SI units, finite bounds of every searched quantity, initial conditions, horizon.
-3. **Literature Retrieval Directives**: the empirical constants and benchmark values to look up, as short keyword queries.
-4. **Verification Protocol**: quantifier (exists / for-all), horizon, tolerances, then the ONE claim as a single plain sentence, then in words only (no number, no comparator symbol) what would falsify it.
+900 words) whose first line is "Target: <TARGET_ID>" followed by EXACTLY these four sections, each with an unnumbered "##" heading (never number headings or list items: a digit next to a word like "below" is read as a quantitative clause):
+## Objective & Quantitative Targets: the exact quantities to compute, with units. Do not write any threshold or comparator here.
+## Governing Formulation: equations, state variables, parameters with SI units, finite bounds of every searched quantity, initial conditions, horizon.
+## Literature Retrieval Directives: the empirical constants and benchmark values to look up, as short keyword queries.
+## Verification Protocol: quantifier (exists / for-all), horizon, tolerances, then the ONE claim as a single plain sentence, then in words only (no number, no comparator symbol) what would falsify it.
 The claim's comparator and threshold appear exactly once in the whole brief: a second restatement is compiled as an uncovered claim and fails the run.
 Copy every numerical parameter of the request verbatim; mark each unknown constant as an assumption, never invent
 a measured value. Use only the allowed functions and functional ops. The brief must not contain raw JSON blueprints or code.
