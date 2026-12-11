@@ -26,6 +26,6 @@ def test_fail_closed_on_unsupported_constructs():
     with pytest.raises(ValueError):
         certified_global_extremum("x ** 0.5", {"x": (0.0, 1.0)})
     with pytest.raises(ValueError):
-        certified_global_extremum("erf(x)", {"x": (0.0, 1.0)})
+        certified_global_extremum("gamma(x)", {"x": (0.5, 1.0)})
     with pytest.raises(ValueError):
         certified_global_extremum("x + 1", {"x": (0.0, 1.0), "y": (0.0, 1.0)})

@@ -119,6 +119,17 @@ pub const NATIVE_FUNCTIONS: &[NativeFunctionSpec] = &[
         formal_supported: true,
     },
     NativeFunctionSpec {
+        parse_name: "erf",
+        min_arity: 1,
+        max_arity: Some(1),
+        dim_rule: DimRule::Dimensionless,
+        py_name: "math.erf",
+        cpp_name: "std::erf",
+        rust_name: "crate::special::erf",
+        csel_name: Some("erf"),
+        formal_supported: true,
+    },
+    NativeFunctionSpec {
         parse_name: "sinh",
         min_arity: 1,
         max_arity: Some(1),

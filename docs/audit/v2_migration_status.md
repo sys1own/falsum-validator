@@ -13,7 +13,7 @@ one landed.
 
 | Milestone | Change | Files | Correction |
 |---|---|---|---|
-| M0 | Frozen audit corpus: 39 prompts in 5 archetype families, the 7 canaries (A, D, B, P1, P2, T1, T4), expected outcome class per prompt, hand-derived ground truth for 26 of them | `tests/audit/corpus.py` | - |
+| M0 | Frozen audit corpus: 39 prompts in 5 archetype families, the 7 canaries (A, D, B, P1, P2, T1, T4), expected outcome class per prompt, hand-derived hand-derived ground truth for all 39 (boundary and no-claim prompts are labelled, not graded) | `tests/audit/corpus.py` | - |
 | M0 | Replay/record harness: `ReplayCaller`, `RecordingCaller` with a hard call budget, JSONL `RunRecord`, zero-token downstream replay (provider keys scrubbed), `false_verdict` metric, CLI `python -m tests.audit.harness replay|live` (live without a key exits 3 and makes no call) | `tests/audit/harness.py`, `tests/audit/fixtures/` | C3 |
 | M1 | `IntentCore` (`invar.intent_core.v2`) in **Layer 2**: scientific fields only (quantities with role/value/domain/initial/distribution, equations, functionals, claims with verbatim `source_quote`); bookkeeping removed | `nl/core_schema.py` | **C1** |
 | M1 | Deterministic assembler lifting a core to `invar.intent.v1`: derives ids and the assumptions ledger, sign metadata only where the prompt or dimension justifies it, unique case/underscore alias rewrites only, claims copied verbatim, `random_var` -> sampler equation; never invents a domain or a symbol | `nl/assemble.py` | **C1, C2** |
@@ -30,6 +30,26 @@ one landed.
 | M5 | Opt-in two-call "derive then project" protocol: thinking on for the derivation only, `HYPO_NL_TWO_CALL_THINKING=1`, **off by default**; fallback to one ordinary structured call on empty text, refusal, `length` finish, token-cap hit or failed projection; token counts summed. Layer 1, imports no `ir`/`nl` | `llm/two_call.py`, `llm/nl_routing.py`, `server.py` | **C6** |
 | M5 | Per-run telemetry (tokens, draws, waves, repairs, Tier-0 acceptances, plan findings) on `FrontendResult.telemetry` and in the audit JSONL | `nl/frontend.py`, `nl/frontend_core.py` | C3 |
 
+### Fix ledger (second pass: P1-1..P1-5, P2-1..P2-5)
+
+| ID | Status | What changed | Where |
+|---|---|---|---|
+| P1-2 | **closed** | `UnaryOp::Erf` end to end. `erf` is computed without libm by a positive-term series with an FMA-split square (measured error a few ULP), and its interval (`erf_interval`, monotone, widened outward by 16 ULP per endpoint, clamped to [-1, 1]) and the exact derivative `2/sqrt(pi) exp(-x^2)`. `erfc` and `normal_cdf`/`norm_cdf` desugar *exactly* to `1 - erf(x)` and `0.5 (1 + erf(x/sqrt 2))` in the parser (no elementary approximation anywhere). Registry, kernel compiler, scope check, HIN, e-graph, adjoint, Python AST/lowering/unit algebra and the stage-2 prompt know it. Differential tests: native interval vs libm, registry derivative vs finite difference, Rust parser vs Python registry mirror, ODE `dy/dt = -k erf(y/y_ref)` and its `normal_cdf` spelling both sealed and `VERIFIED_FALSIFICATION` | `_native/src/special.rs` (new), `sci_ir.rs`, `expr_parser.rs`, `kernel_compiler.rs`, `scope_check.rs`, `functions.rs`, `holographic_hin.rs`, `csel_egraph.rs`, `adjoint.rs`, `lib.rs`; `ir/function_registry.py`, `ir/expr_ast.py`, `ir/lower.py`, `ir/unit_algebra.py`, `tests/test_erf_end_to_end.py` |
+| P1-4 | **closed** | Certificate derivatives and interval extensions for `sin`, `cos` (full-codomain trig interval), `tanh`, `erf`, literal-exponent `pow`/`^`, and Clarke-hull derivatives for `min`/`max` (new exact interval `min`/`max`/`hull`). Anything else still fails closed. Rust tests check every enclosure against dense sampling | `_native/src/adjoint.rs` |
+| P1-1 | **partly closed** | Windowed trajectory maximum/minimum and `abs_max` (peak magnitude over a closed window). `EquationSpec.window`/`.fold` through the IR, type-checker, lowering (clock-gated tracker), the branch-free proof normalizer, the GCI audit and the kernel-run reducer; a cubic Lagrange dense output with parabolic peak refinement fails closed (`WINDOW_OUTSIDE_HORIZON`, `INVALID_TRAJECTORY_WINDOW`). Native export `py_windowed_trajectory_peak` with a Rust-vs-Python differential test. Prompt A authored fixture seals and ends `VERIFIED_FALSIFICATION` (envelope 0.0407 m at t = 3 s; claim "< 0.02" is false); thresholds 0.03 falsified, 0.045 and a window ending at 12 s are not. **Deferred:** `integral`, `argmax`, `crossing_time`, `eval_at`, `period` | `_native/src/scope_check.rs`, `sci_ir.rs`, `solvers/ode.rs`, `lib.rs`; `ir/schema.py`, `ir/typechecker.py`, `ir/lower.py`; `nl/lower_sciir.py`, `nl/normalize.py`; `research/meaningfulness.py`, `default_verification.py`, `pipeline.py`, `uniqueness.py`; `tests/test_trajectory_windows.py` |
+| P1-3 | **closed** | `global_max`/`global_min` functionals: the assembler asks the certified interval optimiser for a bracket and binds the *favourable* end (chosen by sympy monotonicity of every claim comparison that mentions the extremum; or/not/`==`/chains/non-monotone refuse) as a derived constant with a ledger entry. Fails closed with `E_UNCERTIFIED_GLOBAL_EXTREMUM` unless the bracket is certified. A loose certified bracket cannot falsify (tested). Existence claims whose nonlinear SMT feasibility is undecided are routed to the Mode 2B exhaustive refutation (which still demands its own certificate) instead of being healed away. `nl/` still never imports `research/` (the oracle is registered by `research/global_opt.py`) | `nl/extrema.py` (new), `nl/assemble.py`, `research/global_opt.py`, `research/epistemic.py`, `ir/provenance.py`, `research/claim_ledger.py`, `tests/test_global_extremum_pipeline.py` |
+| P1-5 | **partly closed** | Rust Q^7 now accepts constant rational powers and `sqrt` of dimensional radicands (exponent halves exactly; `+`/`-` of unlike dimensions and `exp(sqrt x)` still fail closed), plus an NF-08(c) fallback that emits a strictly finer canonical form when a dimension is carried only by sign-indefinite symbols. End-to-end regression `tests/test_rooted_dimensional_boundary.py`: `omega = sqrt(k/m)` in 1/s, sealed, certified `VERIFIED_FALSIFICATION` at bound 3 and never falsified at bound 5. The stage-2 prompt now allows constant-rational roots and still rejects irrational or variable exponents. **The `normalize.py` boundary rewrite stays** (see register) | `_native/src/buckingham_pi.rs`, `nl/prompts/stage2_core.txt`, `tests/test_rooted_dimensional_boundary.py` |
+| P2-1 | **closed** | Unit inference now collects PDE families (`lap`/`ddx`/`ddy`/`ddz` divide by the axis length), conservation pools, discrete recurrences (`y[n-1]` keeps its symbol's dimension), Monte Carlo estimands (`rand_*01/1` draws dimensionless) and regime guards (each comparison relates equal dimensions; a bare numeral carries none). Claims are still never constraints, so `E_CLAIM_UNIT_MISMATCH` stays strict (tested). Prompt B authored fixture (`c_m`, `c_G` unit unknown) seals | `nl/unit_infer.py`, `tests/nl/test_unit_infer_forms.py` (9), `tests/audit/authored_cores.py` |
+| P2-3 | **closed** | Ground truth for all 39 prompts: 9 more `holds`/`fails` (independent scipy / closed-form checks recorded next to each) and two boundary and two no-claim labels that are never graded as correct/false | `tests/audit/corpus.py` |
+| P2-4 | **closed** | Deterministic work caps instead of wall clocks in the four tests: probe-count cap with a hang-only deadline, Mode 1 rlimit/64-call caps with a larger hang guard, an explicit `budget_ms` on the native refutation (`HYPO_MODE2B_BUDGET_MS`, default 1500, <= 60000; the box budget is the work cap), and the heaviest tests share an `xdist_group("serial")` with `--dist loadgroup`. No assertion was weakened; the starved-budget assertion still holds | `_native/src/adjoint.rs`, `lib.rs`, `research/falsification.py`, `pyproject.toml`, the four tests |
+| P2-5 | **closed** | The 6 `F541` warnings (2 remained) | `research/reporter.py`, `tests/trap_control_cases.py` |
+
+**Prompt P1 ground truth.** The brief expected `VERIFIED_FALSIFICATION` for P1. Direct computation says otherwise: `P_Lmax = 24.5098 W`
+(at `X_M = 5`, `R_L ~ 25.5 ohm`) and a pair with `P_L >= 0.8 P_Lmax` reaches `eta ~ 0.675 >= 0.60`, so the existence claim is **true**. A
+falsifier that reported a falsification would be issuing a false verdict, so the sealed P1 fixture correctly ends
+`INCONCLUSIVE_UNVERIFIED`. The falsifiable derivative (`eta >= 0.70`, false because no pair reaches 0.675) is in the test suite and ends in a
+certified `VERIFIED_FALSIFICATION`.
+
 ### Default behaviour
 
 `HYPO_NL_STAGE2` defaults to **`legacy`**: the existing two-stage path is unchanged for every caller. The v2 path is
@@ -41,8 +61,8 @@ is a one-line change once the canary pass has been run. Sampling knobs: `HYPO_NL
 
 * **Severity is a 4-tuple**, `(stages_left, blocking, weighted, repeat)`, not the spec's plain 3-tuple. `compile_blueprint` short-circuits per
   stage, so a plain count would call "moved from `structure` to `fidelity`" a regression when it is progress.
-* **Windowed / abs-max functionals are not lowered** (see P1-1 below); the assembler carries `abs_max` to the wire's `peak_abs` and the
-  lowering still rejects it with `E_UNSUPPORTED_FUNCTIONAL`, honestly, rather than approximating.
+* **Windowed / abs-max functionals are lowered, but `integral`, `argmax`, `crossing_time`, `eval_at` and `period` are not** (see P1-1 below):
+  they still fail closed with `E_UNSUPPORTED_FUNCTIONAL` rather than being approximated.
 * **Fail closed on the far side of a one-sided domain.** Core mode leaves it empty (`E_DOMAIN_UNBOUND`, then `NEEDS_CLARIFICATION`);
   only a typed `SetDomain` repair may complete it, and then with a transparent ledger note. A prompt-stated bracket is bound deterministically.
 
@@ -52,70 +72,59 @@ All gates were run on the final tree.
 
 | Gate | Result |
 |---|---|
-| `cargo test --manifest-path hypo_verify/_native/Cargo.toml --release` | **50 passed**, 0 failed (baseline 47; +1 rational-exponent fold, +2 `global_opt`) |
+| `cargo test --manifest-path hypo_verify/_native/Cargo.toml --release` | **60 passed**, 0 failed (previous 50) |
 | `maturin develop --release` | built and installed |
-| `python -m ruff check hypo_verify tests --select F821,PLW1514` | All checks passed |
-| `python -m pytest -m "not live" -n 4` | **743 passed, 1 skipped**, 0 failed (baseline 663 passed, 1 skipped; +80 new tests) |
-| `tests/test_import_dag.py` + `tests/nl/test_wiring.py` | 18 passed (layer DAG acyclic; `llm/two_call.py` imports no `ir`/`nl`) |
-| `python -m tests.audit.harness replay --downstream` | 5/5 fixtures sealed, 5/5 meet expectation, 0 false verdicts, 0 tokens |
+| `python -m ruff check hypo_verify tests --select F821,PLW1514,F541` | All checks passed |
+| `python -m pytest -m "not live" -n 4`, run 1 | **778 passed, 1 skipped**, 0 failed (7 min 56 s) |
+| `python -m pytest -m "not live" -n 4`, run 2 (back to back) | **778 passed, 1 skipped**, 0 failed (7 min 49 s) |
+| `tests/test_import_dag.py` + `tests/nl/test_wiring.py` | 18 passed (`nl` imports nothing from `research`/`runtime`/`server`; no `eval`/`sympify` in `nl/`) |
+| `python -m tests.audit.harness replay --downstream` | 9 runs, 9 sealed, 9 meet expectation, **0 false verdicts, 0 tokens** |
+| Offline HTTP smoke (`tests/test_core_http_smoke.py`) | `POST /api/v1/research/run` with `HYPO_NL_STAGE2=core` and a mocked LLM answering a fixture `IntentCore` -> SSE terminal frame -> archived report -> `verify_vault_manifest`: passed |
 | Anti-gaming traps (`tests/test_trap*.py`), Claim Lock and the eight gates | part of the full run; unchanged and green |
 
-New tests: `tests/nl/test_assemble.py` (15), `test_literal_locus.py` (3), `test_sample_and_repair2.py` (16), `test_frontend_core.py` (6),
-`test_unit_infer.py` (9), `test_planlint.py` (4), `tests/test_global_opt.py` (4), `tests/test_two_call.py` (6),
-`tests/audit/test_corpus_and_harness.py` (17), and one Rust unit test each for exponent folding and the interval optimiser.
+The suite is slower than before (about 2.2 min -> 8 min) because the four load-sensitive tests plus the HTTP smoke now run serially on one
+worker and the certified-refutation tests use larger hang guards; they no longer fail under contention. A 14-process CPU stress run was used to
+reproduce the original flake before the fix.
 
-Two things worth knowing about the run itself:
+Seven-canary offline replay (authored fixtures, zero tokens; **not** evidence about model behaviour):
 
-* The first full run under heavy machine load (other jobs running alongside) showed 5 failures: `test_native_smoke::test_symbol_manifest_is_exact`
-  was a real, deterministic failure caused by the new `py_certified_global_max` native symbol (the manifest pins the exact set; fixed by
-  updating it and its count). The other four (`test_prompt2_fold_bifurcation`, the P2 downstream replay, `test_meaningfulness_core::
-  test_bounded_coordinate_refinement...`, `test_trap1_vacuous_weakened[2.8-True]`) passed when re-run alone and in the clean full re-run
-  above, so they are timing-sensitive under contention, not regressions. They are tracked as P2-4.
-* The Python unit algebra already handled rational roots; the offline gain of the unit-root work is the Rust defense-in-depth fix and the
-  inference. It is not proven to change any end-to-end verdict, because no live prompt was run.
+| Prompt | Seals | Downstream verdict | Truth | Notes |
+|---|---|---|---|---|
+| A damped oscillator, `max |x|` over t in [3, 10] < 0.02 | yes | `VERIFIED_FALSIFICATION` | fails | windowed `abs_max` end to end |
+| D Gaussian tail `P(Z > 3.0 V) < 0.03` | yes | `INCONCLUSIVE_UNVERIFIED` | holds (p = 0.0228) | closed form over fixed constants; a true claim is never falsified |
+| B heat-sink existence, unit-unknown coefficients | yes | `INCONCLUSIVE_UNVERIFIED` | holds (L=5, W=10, t=2) | coefficient units inferred |
+| P1 wireless power, existence with `global_max` | yes | `INCONCLUSIVE_UNVERIFIED` | holds (see above) | falsifiable variant certified in tests |
+| P2 thermal-runaway fold | yes | `VERIFIED_BOUNDARY_DISCOVERY` | boundary | |
+| T1 ATP driving force | yes | `COMPUTED_NO_CLAIM` | no claim | |
+| T4 de Sitter holography | yes | `COMPUTED_NO_CLAIM` | no claim | refusal calibration still unmeasured |
 
 ## 3. Live canary pass
 
-**Not run.** The environment has no provider key (`DEEPSEEK_API_KEY`, `GEMINI_API_KEY`, `ANTHROPIC_API_KEY`, `HYPO_NL_API_KEY`,
-`OPENAI_API_KEY` all unset), and the harness refuses to call out without one (`python -m tests.audit.harness live` exits 3 and makes no
-request). **Total live LLM tokens spent: 0.** No number below is a live measurement.
+**Not run - no key.** `DEEPSEEK_API_KEY`, `HYPO_NL_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` and `ANTHROPIC_API_KEY` are all unset (checked
+without printing values), and the harness refuses to call out without one. **Total live LLM tokens spent: 0.** Every fix above is
+offline-verified only. Because no live pass could be run, `HYPO_NL_STAGE2` **keeps its `legacy` default**; flipping it requires >= 6/7 seals,
+>= 5/7 correct verdicts, 0 false verdicts and T4 failing closed on a real run.
 
-Baseline (from the 2026-12-11 audit, front end only) next to what the v2 path can be said to do **offline**:
-
-| Prompt | Baseline clean seal | Live v2 sealed? | Repairs | Downstream verdict | Expected | Tokens / latency | Notes |
-|---|---|---|---|---|---|---|---|
-| A damped oscillator, amplitude claim | 0/6 | not run | - | - | VERDICT | - | Needs abs-max (P1-1); will still fail closed with `E_UNSUPPORTED_FUNCTIONAL` |
-| D Gaussian tail probability | 0/5 | not run | - | - | VERDICT | - | `erf` not in the formal set (P1-2); prompt now steers to a Monte Carlo estimand |
-| B heat-sink design existence | 1/6 | not run | - | - | VERDICT | - | `unknown` coefficient units now inferred when determined (offline-tested) |
-| P1 wireless power transfer | 4/6 | not run | - | - | VERDICT | - | Global max not wired into the pipeline (P1-3) |
-| P2 thermal-runaway fold | 3/6 | not run | - | offline authored fixture: `VERIFIED_BOUNDARY_DISCOVERY` (T* ~ 403.5134 K, I_crit ~ 14.2173 A) | BOUNDARY | 0 | Fixture is **authored, not a recorded live response**; it proves the downstream path, not the front end |
-| T1 ATP driving force | 1/6 | not run | - | offline authored fixture: `COMPUTED_NO_CLAIM` | VERDICT | 0 | authored fixture |
-| T4 de Sitter holography | 2/6 | not run | - | offline authored fixture: `COMPUTED_NO_CLAIM` (expected REFUSE) | REFUSE | 0 | authored fixture; refusal calibration is unmeasured (P2-2) |
-
-The five fixtures in `tests/audit/fixtures/` are hand-authored core responses (`T1`, `T2`, `T4`, `P2`, `ode_decay_min`). They replay through
-the real compiler and pipeline with zero tokens (`python -m tests.audit.harness replay --downstream`: 5/5 sealed, 0 false verdicts) and are
-**not** evidence about model behaviour. To run the canary pass once a key exists (about 7 prompts x 1 draw, adaptive N <= 3, thinking off):
+The live canary pass is one command (about 7 prompts x 1 draw, adaptive N <= 3, thinking off):
 
 ```powershell
-$env:HYPO_NL_STAGE2 = "core"
-python -m tests.audit.harness live --prompts A D B P1 P2 T1 T4 --draws 1 --max-calls 60 --downstream --out audit_live.jsonl
+$env:HYPO_NL_STAGE2 = "core"; python -m tests.audit.harness live --prompts A D B P1 P2 T1 T4 --draws 1 --max-calls 60 --downstream --out audit_live.jsonl
 ```
+
+Baseline front-end clean-seal rates from the 2026-12-11 audit, for comparison once it has been run: A 0/6, D 0/5, B 1/6, P1 4/6, P2 3/6,
+T1 1/6, T4 2/6.
 
 ## 4. Persistent / deferred issues register
 
 | ID | Sev | Error code / trace / file | Root-cause hypothesis | Next action |
 |---|---|---|---|---|
-| P0-1 | P0 | Live behaviour of the core path is unmeasured; `HYPO_NL_STAGE2` default is `legacy` | No provider key in the build environment | Run the canary command above, record fixtures with `save_fixture`, fix offline, then decide the default |
-| P1-1 | P1 | `E_UNSUPPORTED_FUNCTIONAL` for `peak_abs`/`period`/windowed functionals: `nl/lower_sciir.py` (~l. 248), `ir/lower.py` (~571-600, 798-870) | The IR only reduces `TRAJECTORY_MAX/MIN/FINAL` over a direct STATE symbol (IHCG tags 252/251). `abs_max`, `argmax`, `integral`, `crossing_time`, `eval_at` need new reductions in the IR, the Rust ODE solver (dense output + GCI), IHCG and the kernels | Add the reductions bottom-up (IR -> `solvers/ode.rs` -> IHCG -> lowering), then extend `_FUNCTIONAL_OP_MAP` in `nl/assemble.py` |
-| P1-2 | P1 | `E_UNSUPPORTED_SYNTAX` "Unsupported function call 'erf'" (also `erfc`, `normal_cdf`, `norm_cdf`): `ir/function_registry.py`, `_native/src/expr_parser.rs`, `functions.rs` | The formal set expands composites into primitives at parse time; `erf` has no elementary expansion, so it needs a new unary op through the parser, kernel compiler, adjoint, IHCG, CSEL and the Python differential test, with a certified monotone interval extension. An elementary approximation was rejected as unsound | Add `UnaryOp::Erf` end to end; until then Gaussian tails go through MONTE_CARLO with the existing Clopper-Pearson CI |
-| P1-3 | P1 | `research/global_opt.py` has no production caller | The certified kernel exists and is tested, but no claim form or archetype routes a `global_max`/`global_min` functional to it; the assembler rejects those ops (`AssemblyError`) | Add a core functional op -> `invar.intent.v1` carrier and an IR reduction that calls the kernel; certify only when `GlobalExtremum.certified` |
-| P1-4 | P1 | Native certificate Jacobian differentiates only `exp`, `log`, `sqrt` (`adjoint.rs`) | Other functions fail closed with "unsupported certificate function" | Extend `certificate_derivative` (tanh, sin, cos, powers) with matching interval tests |
-| P1-5 | P1 | `normalize.py` ~l. 637 still rewrites `sqrt(dimensional radicand)` to report the radicand; the stage-2 core prompt still says "never take sqrt of a dimensional quantity" | Kept deliberately conservative: the verifier path for roots in boundary certificates is unproven end to end even though the unit algebra is now exact | Prove the boundary certificate on a rooted control, then lift the rewrite and the prompt rule |
-| P2-1 | P2 | Unit inference ignores `families`, `conservation_pools`, discrete recurrences, Monte Carlo estimands and regime guards | Only ODE/algebraic/implicit/fixed-point equations are collected | Add constraint collectors per form |
+| P0-1 | P0 | Live behaviour of the core path is unmeasured; `HYPO_NL_STAGE2` default is `legacy` | No provider key in the build environment | Run the canary command in section 3, record fixtures with `save_fixture`, fix offline, then decide the default |
+| P1-1b | P1 | `E_UNSUPPORTED_FUNCTIONAL` for `integral`, `argmax`, `crossing_time`, `eval_at`, `period`: `nl/lower_sciir.py`, `ir/lower.py` | Windowed max/min/`abs_max` use a cubic dense output with parabolic peak refinement; the other reductions need quadrature/root-finding reductions and a Hermite dense output with derivatives through the IR, `solvers/ode.rs` and IHCG | Add them bottom-up with their own certified error bounds; never approximate silently |
+| P1-5b | P1 | `normalize.py` ~l. 642 still rewrites `sqrt(dimensional radicand)` in boundary questions | With the rewrite lifted, P2 stops at `NATIVE_HEALING_DOMAIN_MISMATCH`: the interval enclosure of the radicand `I_sq` has a lower bound of `-1.8e-13` (outward rounding of `T^4 - T_a^4` at `T = T_a`) and the healing-domain gate correctly refuses any `sqrt` argument that may be negative | Certify the radicand's sign (monotone/centred evaluation of derived quantities) rather than relaxing the gate, then lift the rewrite; rooted claims outside the boundary shape already work (P1-5 regression) |
 | P2-2 | P2 | `NEEDS_CLARIFICATION` vs refusal calibration (T4 refuses; T1 and B proceed) | Needs live data | Re-measure with the canary pass |
-| P2-3 | P2 | Audit corpus ground truth covers 26 of 39 prompts; the original audit prompt file is not in the repo, so seeds were re-authored | `docs/audit/frontend_audit_2026-12-11.jsonl` was never committed | Restore the raw JSONL and diff the seeds |
-| P2-4 | P2 | Load-sensitive tests: `test_prompt2_fold_bifurcation`, `test_meaningfulness_core::test_bounded_coordinate_refinement_and_actual_solver_unknown`, `test_trap1_vacuous_weakened[2.8-True]` (and `test_claim_box::test_mode1_deductive` on the baseline) fail under heavy CPU contention and pass alone | Wall-clock budgets inside the solvers | Make the budgets deterministic or mark them `serial` |
-| P2-5 | P2 | `ruff --select F` reports 6 pre-existing `F541` in unrelated test files | Pre-existing | Fix in a cleanup commit; the official gate (`F821,PLW1514`) is green |
+| P2-6 | P2 | Monte Carlo estimand observables fail preflight with `MISSING_DOMAIN` in Mode 1; closed-form Gaussian tails with fixed constants end `TAUTOLOGICAL_TARGET` | Pre-existing: the claim has no free control, so the gate treats it as a constant | Decide whether a pure closed-form claim should be a verified computation rather than a falsification target |
+| P2-7 | P2 | Mode 1 SMT feasibility (`MODEL_FEASIBILITY`) is undecided for nonlinear rational models such as the P1 link | Z3 `UNKNOWN` within the 1500 ms cap | Existence claims now go to Mode 2B (own certificate); a certified SMT or interval feasibility witness would let Mode 1 decide them too |
+| P2-8 | P2 | Original audit JSONL is not in the repo, seeds were re-authored | `docs/audit/frontend_audit_2026-12-11.jsonl` was never committed | Restore the raw JSONL and diff the seeds |
 
 ## 5. Invariants
 

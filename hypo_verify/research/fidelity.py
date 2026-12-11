@@ -146,6 +146,8 @@ def _ast_to_sympy(node: Any, sp: Any, local_syms: Optional[Mapping[str, Any]] = 
             "sinh": sp.sinh,
             "cosh": sp.cosh,
             "tanh": sp.tanh,
+            "erf": sp.erf,
+            "erfc": sp.erfc,
             "exp": sp.exp,
             "log": sp.log,
             "ln": sp.log,

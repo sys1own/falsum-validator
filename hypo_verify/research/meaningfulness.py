@@ -143,6 +143,8 @@ class EquationSpec(StrictModel):
     semantic_tag: int = Field(default=0, ge=0, le=255)
     kind: Literal["ALGEBRAIC", "ODE_RHS", "FIXED_POINT_RESIDUAL", "FIXED_POINT_MAP", "MC_SAMPLE", "TRAJECTORY_MAX", "TRAJECTORY_MIN"] = "ALGEBRAIC"
     state_symbol: str | None = None
+    window: tuple[float, float] | None = None
+    fold: Literal["abs"] | None = None
 
     @field_validator("si_dim", mode="before")
     @classmethod
@@ -150,11 +152,24 @@ class EquationSpec(StrictModel):
         from ..schemas.research import _validate_rational_si_dim
         return tuple(_validate_rational_si_dim(value))
 
+    @model_validator(mode="after")
+    def _window_fold_are_trajectory_only(self):
+        if (self.window is not None or self.fold is not None) and self.kind not in {"TRAJECTORY_MAX", "TRAJECTORY_MIN"}:
+            raise ValueError("window/fold require a TRAJECTORY_MAX or TRAJECTORY_MIN equation")
+        if self.window is not None and not (math.isfinite(self.window[0]) and math.isfinite(self.window[1]) and self.window[0] < self.window[1]):
+            raise ValueError("trajectory window must be finite with lo < hi")
+        if self.fold == "abs" and self.kind != "TRAJECTORY_MAX":
+            raise ValueError("the abs fold is only defined for TRAJECTORY_MAX")
+        return self
+
     @model_serializer(mode="wrap")
     def serialize_equation(self, handler):
         data = handler(self)
         if self.kind == "ALGEBRAIC" and self.state_symbol is None:
             data.pop("kind",None); data.pop("state_symbol",None)
+        for optional in ("window", "fold"):
+            if getattr(self, optional) is None:
+                data.pop(optional, None)
         return data
 
 
@@ -938,6 +953,9 @@ def _expand(node: ast.AST) -> ast.AST:
         "hill_eq": "pow(a, c) / (pow(b, c) + pow(a, c))",
         "michaelis_menten": "b * a / (c + a)",
         "pow": "exp(b * log(a))",
+        "erfc": "1 - erf(a)",
+        "normal_cdf": "0.5 * (1 + erf(a / sqrt(2)))",
+        "norm_cdf": "0.5 * (1 + erf(a / sqrt(2)))",
     }
     if name not in templates:
         return node
@@ -1299,6 +1317,7 @@ class _Translator:
                 t = function(x)
                 t2 = t * t
                 return _IV(max(0.0, 1.0 - t2.hi), min(1.0, 1.0 - t2.lo))
+            if name == "erf": return _IV(2.0 / math.sqrt(math.pi)) * (-(x * x)).op("exp")
             return -(_IV(1) / (x * x))
         value = self.fresh(function(interval))
         center = lo/2 + hi/2
@@ -1989,6 +2008,49 @@ def quadratic_peak(times: Sequence[float], values: Sequence[float], *, minimum: 
     return sign*(y1+b*offset+a*offset*offset), x1+offset, abs(2*a)*h*h/8
 
 
+def _cubic_at(times: Sequence[float], values: Sequence[float], t: float) -> float:
+    """Value at ``t`` of the cubic Lagrange interpolant through the four nodes nearest the bracketing interval."""
+    n = len(times)
+    j = max(0, min(n - 2, next((i for i in range(n - 1) if times[i] <= t <= times[i + 1]), n - 2)))
+    lo = max(0, min(j - 1, n - 4)); idx = range(lo, min(n, lo + 4))
+    total = 0.0
+    for i in idx:
+        weight = 1.0
+        for k in idx:
+            if k != i: weight *= (t - times[k]) / (times[i] - times[k])
+        total += weight * values[i]
+    return total
+
+
+def windowed_quadratic_peak(times: Sequence[float], values: Sequence[float], window: tuple[float, float] | None, *,
+                            minimum: bool = False, fold_abs: bool = False,
+                            affine: tuple[float, float] = (1.0, 0.0)) -> tuple[float, float, float]:
+    """Continuous extremum of a sampled trajectory restricted to ``window`` (``None`` = the whole horizon).
+
+    The window ends are evaluated on a four-point cubic dense output, so they need not fall on grid nodes. A window
+    that leaves the integrated horizon is rejected (fail closed) rather than clipped; ``fold_abs`` reduces ``|x|``."""
+    if len(times) != len(values) or len(values) < 4 or any(not math.isfinite(x) for x in (*times, *values)):
+        raise ValueError("at least four finite trajectory samples required")
+    slope, offset = affine
+    if not (math.isfinite(slope) and math.isfinite(offset)) or slope == 0: raise ValueError("invalid affine functional")
+    if fold_abs and minimum == (slope > 0): raise ValueError("the abs fold is only defined for a maximum of |x|")
+    # ``values`` may be an affine image slope*x+offset of the tracked state x; the fold acts on x, not on the image.
+    fold = (lambda v: slope * abs((v - offset) / slope) + offset) if fold_abs else (lambda v: v)
+    if window is None: return quadratic_peak(times, [fold(v) for v in values], minimum=minimum)
+    lo, hi = float(window[0]), float(window[1])
+    span = max(abs(times[0]), abs(times[-1]), 1.0)
+    slack = 1e-9 * span
+    if not (math.isfinite(lo) and math.isfinite(hi) and lo < hi) or lo < times[0] - slack or hi > times[-1] + slack:
+        raise ValueError(f"WINDOW_OUTSIDE_HORIZON: [{lo}, {hi}] is not inside the integrated horizon [{times[0]}, {times[-1]}]")
+    lo, hi = max(lo, times[0]), min(hi, times[-1])
+    pts: list[tuple[float, float]] = [(lo, fold(_cubic_at(times, values, lo)))]
+    pts += [(t, fold(v)) for t, v in zip(times, values) if lo + slack < t < hi - slack]
+    pts.append((hi, fold(_cubic_at(times, values, hi))))
+    while len(pts) < 5:  # a window narrower than ~two steps still needs a bracketed interior sample
+        pts = sorted(pts + [((a[0] + b[0]) / 2, fold(_cubic_at(times, values, (a[0] + b[0]) / 2))) for a, b in zip(pts, pts[1:])])
+    return quadratic_peak([p[0] for p in pts], [p[1] for p in pts], minimum=minimum)
+
+
 def roache_gci(fine: float, medium: float, coarse: float, *, refinement_ratio: float = 2.0,
                nominal_order: float = 4.0, eps_peak_loc: float = 0.0) -> GciAudit:
     if not all(map(math.isfinite, (fine, medium, coarse, refinement_ratio, nominal_order, eps_peak_loc))) or refinement_ratio <= 1.3 or nominal_order < 0.5 or eps_peak_loc < 0:
@@ -2292,7 +2354,9 @@ def certify_implementation_fidelity(ihcg: IhcgGraph, uast: Mapping[str, Any], sa
                 physical = physical and guard_ids <= run.physical_checks.keys() and all(run.physical_checks.values()) and run.stabilizer_hits == 0
                 observable = uast.get("observable", "final")
                 if observable in {"max", "min"}:
-                    value, _, peak = quadratic_peak(run.times, run.values, minimum=observable == "min")
+                    value, _, peak = windowed_quadratic_peak(
+                        run.times, run.values, uast.get("window"), minimum=observable == "min",
+                        fold_abs=uast.get("fold") == "abs", affine=tuple(uast.get("fold_affine", (1.0, 0.0))))
                 elif observable == "final": value, peak = run.values[-1], 0.0
                 else: raise ValueError("unsupported trajectory functional")
                 values.append(value); peaks.append(peak)

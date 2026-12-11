@@ -399,7 +399,7 @@ def normalize_blueprint(
         fn_remap: dict[str, str] = {}
         kept_funcs: list[IntentFunctional] = []
         for fn in functionals:
-            if fn.op in ("min", "max", "final", "peak_abs"):
+            if fn.op in ("min", "max", "final") and not (fn.window_low.strip() or fn.window_high.strip()):
                 fn_remap[fn.id] = fn.target
             else:
                 kept_funcs.append(fn)

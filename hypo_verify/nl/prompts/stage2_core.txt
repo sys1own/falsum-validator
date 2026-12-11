@@ -22,14 +22,19 @@ RULES
 3. equations: Math is ASCII infix with explicit * and ^ (or **), ln(x), log10(x), never log(x). lhs is d(X)/dt, y[n], a
    symbol name, or 0. Every equation target is also a declared quantity. Each quantity has exactly one defining
    equation (or one guarded equation per regime). Piecewise: one equation per regime with the same lhs and its own
-   guard, for example "10 <= t and t < 30". Use only declared quantity names, spelled exactly as declared. Standard
-   functions: exp, ln, log10, sqrt, sin, cos, tan, tanh, abs, min, max (no erf / erfc / normal_cdf: a Gaussian tail
-   probability is a MONTE_CARLO question over random_var quantities). Stochastic draws are written through
-   random_var quantities, never inline.
+   guard, for example "10 <= t and t < 30". Use only declared quantity names, spelled exactly as declared. Roots of dimensional quantities are valid when the
+   exponent is a constant rational (sqrt(k/m) in 1/s); a variable or irrational exponent on a dimensional base is not. Standard
+   functions: exp, ln, log10, sqrt, sin, cos, tan, tanh, abs, min, max, erf, erfc, normal_cdf (exact; a Gaussian tail
+   with FIXED mean and spread is the closed form 1 - normal_cdf((thr - mu)/sigma). A probability over coupled or
+   non-analytic random variables is still a MONTE_CARLO question over random_var quantities). Stochastic draws are
+   written through random_var quantities, never inline.
 4. functionals: claims about maxima, minima, final values, peak amplitude or an extremum inside a time window use a
    functional (op max, min, final, abs_max for max |x|, with window_low and window_high copied from the prompt, for
    example t in [3, 10]) and the claim refers to the functional's name. Never replace a windowed claim by a
-   whole-horizon one.
+   whole-horizon one. The maximum or minimum of a declared quantity over a parameter box uses op global_max or
+   global_min with target = that quantity (defined by explicit equations), box = one {symbol, low, high} per searched
+   quantity, and the claim refers to the functional's name (for example "P_L >= 0.80 * P_Lmax"); the functional is
+   read only by claims, never by an equation.
 5. claims: lhs, op and rhs state ONE comparison exactly as the user wrote it: numbers, comparator and threshold are
    never altered, converted or dropped. source_quote is copied character for character from the original prompt and
    contains the claim wording and every number used. If no such quote exists use role REQUESTED_QUANTITY. A yes/no or
@@ -40,7 +45,7 @@ RULES
    runaway, onset): the requirement itself ("S > 0") is the HYPOTHESIS_CLAIM with quantifier boundary_threshold and a
    source_quote from the sentence that states it. The swept quantity is the ONE sweep_param with its stated domain and
    no equation. Parametrize an equilibrium family by its state: solve the balance algebraically for the control and
-   declare the control's SQUARE (unit squared) as an observable; never take sqrt of a dimensional quantity; write
+   declare the control's SQUARE (unit squared) as an observable and report that; do not wrap it in a root; write
    stability margins as explicit algebra, never as d(...)/dT notation.
 7. A yes/no or compute question about an existing formula is a REQUESTED_QUANTITY or HYPOTHESIS_CLAIM as the prompt
    states it. When the prompt cannot be formalised, set feasibility_verdict NEEDS_CLARIFICATION (genuinely ill-posed)

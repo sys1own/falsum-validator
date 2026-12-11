@@ -113,8 +113,16 @@ def scope_check_and_lower(
             resolved_aliases=resolved_aliases,
         )
 
-    req_reductions = {o.target: getattr(o, "reduction", None) for o in body.observables}
-    resp_reductions = {o["target"]: o.get("reduction") for o in resp.get("observables", [])}
+    def _win(w):
+        return None if w is None else tuple(float(x) for x in w)
+
+    req_reductions = {
+        o.target: (getattr(o, "reduction", None), _win(getattr(o, "window", None)), getattr(o, "fold", None))
+        for o in body.observables
+    }
+    resp_reductions = {
+        o["target"]: (o.get("reduction"), _win(o.get("window")), o.get("fold")) for o in resp.get("observables", [])
+    }
     if req_reductions != resp_reductions:
         return ScopeCheckOutcome(
             ok=False,

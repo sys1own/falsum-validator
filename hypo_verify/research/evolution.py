@@ -463,6 +463,8 @@ def _apply_dual_math(name, arguments, sp):
             _safe_minmax(sp.Min, _safe_minmax(sp.Max, x, lo), hi),
             _safe_piecewise(sp.Integer(0), cond_clamp, dx, sp),
         )
+    if name == 'erf' and len(duals) == 1:
+        return _Dual(sp.erf(vals[0]), 2 / sp.sqrt(sp.pi) * sp.exp(-vals[0] ** 2) * derivs[0])
     if name == 'exp' and len(duals) == 1:
         ev = sp.exp(vals[0])
         return _Dual(ev, ev * derivs[0])
@@ -668,7 +670,7 @@ class _SymbolicKernel:
                         return dl.__pow__(dr, sp)
                     return _Dual(dl.val ** dr.val, (dl.val ** dr.val) * (dr.val * dl.deriv / dl.val + sp.log(dl.val) * dr.deriv))
                 return left ** right
-            if name in {'_invar_sdiv', '_sdiv', 'sdiv', 'safe_div', 'div_eps', 'logistic_sigmoid', 'sigmoid', 'clamp', 'clip', 'sin', 'cos', 'tan', 'tanh', 'sinh', 'cosh', 'exp', 'log', 'log10', 'sqrt', 'abs', 'fabs', 'min', 'max'}:
+            if name in {'_invar_sdiv', '_sdiv', 'sdiv', 'safe_div', 'div_eps', 'logistic_sigmoid', 'sigmoid', 'clamp', 'clip', 'sin', 'cos', 'tan', 'tanh', 'erf', 'sinh', 'cosh', 'exp', 'log', 'log10', 'sqrt', 'abs', 'fabs', 'min', 'max'}:
                 return _apply_dual_math(name, arguments, sp)
             function = environment.get(('function', name), self.functions.get(name))
             if function is not None:

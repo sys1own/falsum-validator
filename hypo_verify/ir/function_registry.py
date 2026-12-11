@@ -16,7 +16,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from .expr_ast import Binary, Call, Cond, Cmp, Const, Expr, Unary
+from .expr_ast import Binary, Call, Cond, Cmp, Const, Expr, Sym, Unary
 from .units import Dim
 
 ZERO_DIM: Dim = (
@@ -178,6 +178,11 @@ def _iv_tan(lo: float, hi: float) -> Tuple[float, float]:
 
 def _iv_tanh(lo: float, hi: float) -> Tuple[float, float]:
     return (max(-1.0, _down(math.tanh(lo), 16)), min(1.0, _up(math.tanh(hi), 16)))
+
+
+def _iv_erf(lo: float, hi: float) -> Tuple[float, float]:
+    # erf is strictly increasing on R, so the enclosure is [erf(lo), erf(hi)] widened outward (same 16-ULP libm policy).
+    return (max(-1.0, _down(math.erf(lo), 16)), min(1.0, _up(math.erf(hi), 16)))
 
 
 def _iv_sinh(lo: float, hi: float) -> Tuple[float, float]:
@@ -463,6 +468,33 @@ register(FunctionSpec(
     csel_name="tanh",
     domain=lambda args: math.isfinite(_iv_lo_hi(args[0])[0]) and math.isfinite(_iv_lo_hi(args[0])[1]),
 ))
+
+register(FunctionSpec(
+    parse_name="erf",
+    arity=(1, 1),
+    eval=math.erf,
+    interval_ext=_make_unary_iv(_iv_erf),
+    roundoff_bound=_make_unary_ro(_iv_erf, lambda _lo, _hi: 2.0 / math.sqrt(math.pi)),
+    symbolic_derivative=lambda args: [
+        Binary(op="mul", lhs=Binary(op="div", lhs=_c(2), rhs=Call(fn="sqrt", args=(Sym(name="pi"),))),
+               rhs=Call(fn="exp", args=(Unary(op="neg", arg=Binary(op="pow", lhs=args[0], rhs=_c(2))),)))
+    ],
+    dimension_rule=_dim_dimensionless,
+    py_name="math.erf",
+    cpp_name="std::erf",
+    rust_name="crate::special::erf",
+    csel_name="erf",
+    domain=lambda args: math.isfinite(_iv_lo_hi(args[0])[0]) and math.isfinite(_iv_lo_hi(args[0])[1]),
+))
+# Exact composites (desugared to `erf` at lowering, never approximated).
+for _n, _py in (("erfc", lambda x: 1.0 - math.erf(x)),
+                ("normal_cdf", lambda x: 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))),
+                ("norm_cdf", lambda x: 0.5 * (1.0 + math.erf(x / math.sqrt(2.0))))):
+    register(FunctionSpec(
+        parse_name=_n, arity=(1, 1), eval=_py, interval_ext=None, roundoff_bound=None, symbolic_derivative=None,
+        dimension_rule=_dim_dimensionless, py_name=_n, cpp_name=_n, rust_name=_n, csel_name=None,
+        domain=None, formal_supported=True, prompt_advertised=True, alias_of="erf",
+    ))
 
 register(FunctionSpec(
     parse_name="sinh",

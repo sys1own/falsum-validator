@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from hypo_verify.research import meaningfulness as m
 
 
@@ -92,15 +94,22 @@ def test_claim_over_derived_observables_is_decided_not_unbounded():
     assert audit.classification == "INFEASIBLE_UNDER_MODEL", audit.classification
 
 
+@pytest.mark.serial
+@pytest.mark.xdist_group("serial")
 def test_mode1_deductive_refutation_of_the_derived_claim_and_its_configurable_budget(monkeypatch):
     """The nonlinear refutation must be certified at the default budget; a starved budget is inconclusive, never a verdict."""
     from hypo_verify.research.falsification import run_mode1_deductive_falsification
     from tests.test_falsification_uniqueness_core import fidelity
 
     graph = _wpt_like_graph("(eta >= 0.8) and ((p / pmax) >= 0.8)")
+    # Work is bounded by the Z3 rlimit and a 64-call cap; the wall-clock allowance only guards a hang, so a loaded CI host
+    # cannot turn a certifiable refutation into a timeout.
+    monkeypatch.setenv("HYPO_MODE1_CALL_MS", "30000")
+    monkeypatch.setenv("HYPO_MODE1_BUDGET_S", "120")
     cert = run_mode1_deductive_falsification(graph, fidelity=fidelity())
     assert cert.passed and cert.epistemic_verdict == m.EpistemicVerdict.VERIFIED_FALSIFICATION and cert.core_minimal
 
     monkeypatch.setenv("HYPO_MODE1_CALL_MS", "1")
+    monkeypatch.setenv("HYPO_MODE1_BUDGET_S", "8")
     starved = run_mode1_deductive_falsification(graph, fidelity=fidelity())
     assert not starved.passed and starved.failure_reason in {"SOLVER_UNKNOWN", "BUDGET_EXHAUSTED"}

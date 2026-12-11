@@ -44,6 +44,7 @@ from ..schemas.research import (
     SimulationResult,
     VerificationContract,
 )
+from . import global_opt as _global_opt  # noqa: F401  (registers the certified extremum oracle used by the NL assembler)
 from .diagnostics import formulate_diagnostic_search_query
 from .horizon import _reconcile_time_horizon, program_has_temporal_equations
 from .invariants import (
@@ -1003,13 +1004,15 @@ class HypothesisPipeline:
             else:
                 run = await self._run_kernel(code, initial, contract, entry, kernel_mode, trace_slots)
             if reductions:
-                from .meaningfulness import quadratic_peak
+                from .meaningfulness import windowed_quadratic_peak
                 run["state"] = list(run["state"])
                 for column, (name, equation) in enumerate(reductions.items()):
                     source = bp.variable_map[equation["state_symbol"]]
                     samples = [initial[source], *[row[column] for row in run["trace_values"]]]
                     times = [i * contract.dt for i in range(len(samples))]
-                    value = quadratic_peak(times, samples, minimum=equation["kind"] == "TRAJECTORY_MIN")[0]
+                    window = equation.get("window")
+                    value = windowed_quadratic_peak(times, samples, tuple(window) if window else None,
+                                                    minimum=equation["kind"] == "TRAJECTORY_MIN", fold_abs=equation.get("fold") == "abs")[0]
                     target = bp.variable_map[name]
                     run["state"][target] = value
                     run["trace_min"][target] = min(initial[target], value)

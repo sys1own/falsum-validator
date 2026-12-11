@@ -23,6 +23,7 @@ mod kernel_compiler;
 mod sci_ir;
 mod scope_check;
 mod solvers;
+mod special;
 mod wire_types;
 #[cfg(test)]
 mod epistemic_tests;
@@ -105,6 +106,18 @@ fn py_expr_render(py: Python<'_>, expr_json: &str, dialect: &str) -> PyResult<St
         expr_ast::render_expr(&e, dialect)
     })
     .map_err(PyValueError::new_err)
+}
+
+/// Continuous extremum `(value, time)` of sampled trajectory data over a closed window (cubic dense output; fail closed).
+#[pyfunction]
+#[pyo3(signature = (times, values, window_low=None, window_high=None, minimum=false, fold_abs=false))]
+fn py_windowed_trajectory_peak(times: Vec<f64>, values: Vec<f64>, window_low: Option<f64>, window_high: Option<f64>, minimum: bool, fold_abs: bool) -> PyResult<(f64, f64)> {
+    let window = match (window_low, window_high) {
+        (Some(lo), Some(hi)) => Some((lo, hi)),
+        (None, None) => None,
+        _ => return Err(PyValueError::new_err("a window needs both ends")),
+    };
+    solvers::ode::windowed_trajectory_peak(&times, &values, window, minimum, fold_abs).map_err(PyValueError::new_err)
 }
 
 #[pyfunction]
@@ -251,9 +264,9 @@ fn py_certify_interval_stability(py: Python<'_>, j_iv_json: &str) -> PyResult<St
 }
 
 #[pyfunction]
-#[pyo3(signature = (margin_expr, box_lo, box_hi, eps_total, max_boxes=32768))]
-fn py_branch_and_bound_refute(py: Python<'_>, margin_expr: &str, box_lo: Vec<f64>, box_hi: Vec<f64>, eps_total: f64, max_boxes: usize) -> PyResult<String> {
-    py.allow_threads(|| adjoint::branch_and_bound_refute(margin_expr,&box_lo,&box_hi,eps_total,max_boxes).and_then(epistemic_json)).map_err(PyValueError::new_err)
+#[pyo3(signature = (margin_expr, box_lo, box_hi, eps_total, max_boxes=32768, budget_ms=1500))]
+fn py_branch_and_bound_refute(py: Python<'_>, margin_expr: &str, box_lo: Vec<f64>, box_hi: Vec<f64>, eps_total: f64, max_boxes: usize, budget_ms: u64) -> PyResult<String> {
+    py.allow_threads(|| adjoint::branch_and_bound_refute_budget(margin_expr,&box_lo,&box_hi,eps_total,max_boxes,budget_ms).and_then(epistemic_json)).map_err(PyValueError::new_err)
 }
 
 #[pyfunction]
@@ -296,6 +309,7 @@ fn _native(_py: Python<'_>, m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(py_certify_interval_stability, m)?)?;
     m.add_function(wrap_pyfunction!(py_branch_and_bound_refute, m)?)?;
     m.add_function(wrap_pyfunction!(py_certified_global_max, m)?)?;
+    m.add_function(wrap_pyfunction!(py_windowed_trajectory_peak, m)?)?;
     m.add_function(wrap_pyfunction!(evaluate_interval_f64, m)?)?;
     m.add_class::<PyHolographicHin>()?;
     m.add_class::<PyAdjointHin>()?;

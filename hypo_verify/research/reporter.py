@@ -386,7 +386,7 @@ def _verdict_summary(ctx: _ReportContext, verdict_val: str) -> List[str]:
         out.append("")
     elif verdict:
         reason = _get(cert, "failure_reason") or _get(f, "failure_reason")
-        out.append(f"**Inconclusive.** No verdict was established" + (f" (`{reason}`)." if reason else "."))
+        out.append("**Inconclusive.** No verdict was established" + (f" (`{reason}`)." if reason else "."))
         out.append("")
     return out
 

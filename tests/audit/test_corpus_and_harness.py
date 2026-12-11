@@ -15,7 +15,7 @@ def test_corpus_is_valid_stratified_and_frozen() -> None:
     assert 30 <= len(CORPUS) <= 40
     assert {c.archetype for c in CORPUS} == set(ARCHETYPES)
     assert set(SEEDS) <= {c.id for c in CORPUS} and len(CANARY) == 7
-    assert set(TRUTH) <= {c.id for c in CORPUS} and set(TRUTH.values()) == {"holds", "fails"}
+    assert set(TRUTH) <= {c.id for c in CORPUS} and set(TRUTH.values()) == {"holds", "fails", "boundary", "no_claim"} and set(TRUTH) == {c.id for c in CORPUS}
 
 
 def test_every_fixture_matches_its_prompt_and_declares_origin() -> None:

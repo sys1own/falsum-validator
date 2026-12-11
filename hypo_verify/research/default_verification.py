@@ -507,6 +507,14 @@ class _Kernel:
 
                 def visit_If(self, node):
                     self.generic_visit(node)
+                    # Window gate of a windowed trajectory tracker: `if lo <= t <= hi: <tracker> = max/min(<tracker>, cur)`.
+                    # The tracker slot never feeds the dynamics, so the proof program omits the gate (the executed kernel keeps it).
+                    if (not node.orelse and node.body and all(isinstance(s, ast.Assign) and len(s.targets) == 1
+                                                              and self._slot_idx_for(s.targets[0]) is not None for s in node.body)
+                            and isinstance(node.test, ast.Compare) and len(node.test.ops) == 2
+                            and all(isinstance(op, ast.LtE) for op in node.test.ops)
+                            and all(isinstance(c, (ast.Constant, ast.UnaryOp, ast.Name)) for c in (node.test.left, *node.test.comparators))):
+                        return node.body
                     if (not node.orelse and len(node.body) in (1, 2)
                             and all(isinstance(s, ast.Assign) and len(s.targets) == 1 for s in node.body)
                             and isinstance(node.test, ast.Compare) and len(node.test.ops) == 1
@@ -562,8 +570,13 @@ class _Kernel:
         self.odes = {e.state_symbol:(name,e) for name,e in self.graph.equations.items() if e.kind == "ODE_RHS"}
         self.temporal = {name:e for name,e in self.graph.equations.items() if e.kind in {"TRAJECTORY_MAX","TRAJECTORY_MIN"}}
         for name,equation in self.temporal.items():
-            if name in self.updates and not _equivalent(self.updates[name],self.updates.get(equation.state_symbol,sp.Symbol(equation.state_symbol))):
-                raise UnsupportedVerification("TEMPORAL_OBSERVABLE_WRITE")
+            source = self.updates.get(equation.state_symbol,sp.Symbol(equation.state_symbol))
+            if name not in self.updates: continue
+            if equation.fold == "abs":  # the |x| tracker must write exactly |state| (|e| == |-e|, so either sign of the argument)
+                written = self.updates[name]
+                matches = isinstance(written,sp.Abs) and (_equivalent(written.args[0],source) or _equivalent(written.args[0],-source))
+            else: matches = _equivalent(self.updates[name],source)
+            if not matches: raise UnsupportedVerification("TEMPORAL_OBSERVABLE_WRITE")
         self.constraints = {name:e for name,e in self.graph.equations.items() if _is_formula(m._parse(e.expression))}
         self.outputs = {name:e for name,e in self.graph.equations.items() if e.kind == "ALGEBRAIC" and name not in self.constraints}
         if self.odes.keys() & self.outputs.keys():
@@ -690,6 +703,11 @@ class _Kernel:
                 if slope not in (1,-1): raise UnsupportedVerification("NONAFFINE_TEMPORAL_FUNCTIONAL_UNBOUND")
                 maximum = self.temporal[target].kind == "TRAJECTORY_MAX"
                 self.formal["observable"] = "max" if maximum == (slope == 1) else "min"
+                reduction = self.temporal[target]
+                if reduction.window is not None: self.formal["window"] = [float(reduction.window[0]), float(reduction.window[1])]
+                if reduction.fold:
+                    constant = float(sp.sympify(ast.unparse(self.functional)).subs({sp.Symbol(target): 0, **{sp.Symbol(k): sp.Rational(v) if isinstance(v, (int, str)) else sp.Float(v) for k, v in self.formal["functional_controls"].items()}}))
+                    self.formal["fold"] = reduction.fold; self.formal["fold_affine"] = [float(slope), constant]
                 class Sources(ast.NodeTransformer):
                     def visit_Name(_,node):
                         return ast.copy_location(ast.Name(id=self.temporal[node.id].state_symbol,ctx=ast.Load()),node) if node.id in self.temporal else node
@@ -783,7 +801,11 @@ class _Kernel:
             times = tuple(j*dt for j in range(steps+1))
             for j,(name,equation) in enumerate(self.temporal.items(),start=1):
                 samples = (initial[self.slots[equation.state_symbol]],*[float(row[j]) for row in result["trace_values"]])
-                point[name] = m.quadratic_peak(times,samples,minimum=equation.kind == "TRAJECTORY_MIN")[0]
+                try:
+                    point[name] = m.windowed_quadratic_peak(times,samples,equation.window,minimum=equation.kind == "TRAJECTORY_MIN",fold_abs=equation.fold == "abs")[0]  # raw state samples: identity affine
+                except ValueError as error:
+                    if str(error).startswith("WINDOW_OUTSIDE_HORIZON"): raise UnsupportedVerification("WINDOW_OUTSIDE_HORIZON") from error
+                    raise
         for name,equation in self.outputs.items():
             expected = m._iv(m._parse(equation.expression),{s:(v,v) for s,v in point.items()})
             if not expected.lo <= point[name] <= expected.hi:

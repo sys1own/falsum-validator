@@ -86,6 +86,61 @@ impl IntervalF64 {
     }
 }
 
+/// Sound range of sin/cos over [a.lo, a.hi]: endpoints plus critical points (with a safety margin), else [-1, 1].
+fn iv_trig(a: IntervalF64, is_sin: bool) -> IntervalF64 {
+    use std::f64::consts::{FRAC_PI_2, PI};
+    let full = IntervalF64 { lo: -1.0, hi: 1.0 };
+    if !a.lo.is_finite() || !a.hi.is_finite() || a.hi - a.lo >= 2.0 * PI || a.lo.abs().max(a.hi.abs()) > 1.0e6 { return full; }
+    let f = |x: f64| if is_sin { x.sin() } else { x.cos() };
+    let delta = 1.0e-9;
+    let has = |offset: f64| {
+        let k = ((a.lo - delta - offset) / (2.0 * PI)).ceil();
+        offset + k * 2.0 * PI <= a.hi + delta
+    };
+    let (max_off, min_off) = if is_sin { (FRAC_PI_2, -FRAC_PI_2) } else { (0.0, PI) };
+    let (e1, e2) = (f(a.lo), f(a.hi));
+    let mut lo = e1.min(e2);
+    let mut hi = e1.max(e2);
+    if has(max_off) { hi = 1.0; }
+    if has(min_off) { lo = -1.0; }
+    let mut out = IntervalF64 { lo, hi };
+    for _ in 0..16 { out = IntervalF64::outward(out.lo, out.hi); }
+    IntervalF64 { lo: out.lo.max(-1.0), hi: out.hi.min(1.0) }
+}
+
+/// a^c for a literal exponent c: integer powers by outward-rounded multiplication (even powers keep the [0, .] floor),
+/// negative integers by division, non-integer c only for a strictly positive base (monotone, 16-ULP widened).
+fn iv_pow_const(a: IntervalF64, exponent: &CselExpr) -> Result<IntervalF64, String> {
+    let c = match exponent {
+        CselExpr::Literal { value } => *value,
+        CselExpr::Unary { op, arg } if op == "-" || op == "neg" => match &**arg { CselExpr::Literal { value } => -*value, _ => return Err("unsupported non-constant exponent".into()) },
+        _ => return Err("unsupported non-constant exponent".into()),
+    };
+    if !c.is_finite() { return Err("unsupported non-finite exponent".into()); }
+    if c == c.round() && c.abs() <= 64.0 {
+        let n = c.abs() as u32;
+        let mut acc = IntervalF64::point(1.0);
+        for _ in 0..n { acc = acc.mul(a); }
+        if n % 2 == 0 && n > 0 {
+            let m = a.lo.abs().max(a.hi.abs());
+            let top = (0..n).fold(IntervalF64::point(1.0), |r, _| r.mul(IntervalF64::point(m))).hi;
+            let bottom = if a.lo <= 0.0 && a.hi >= 0.0 { 0.0 } else {
+                let s = a.lo.abs().min(a.hi.abs());
+                (0..n).fold(IntervalF64::point(1.0), |r, _| r.mul(IntervalF64::point(s))).lo
+            };
+            acc = IntervalF64 { lo: bottom.max(0.0), hi: top };
+        }
+        return if c < 0.0 { Ok(IntervalF64::point(1.0).div(acc)) } else { Ok(acc) };
+    }
+    if a.lo > 0.0 {
+        let (x, y) = (a.lo.powf(c), a.hi.powf(c));
+        let mut out = IntervalF64 { lo: x.min(y), hi: x.max(y) };
+        for _ in 0..16 { out = IntervalF64::outward(out.lo, out.hi); }
+        return Ok(out);
+    }
+    Err("unsupported fractional power over a non-positive base".into())
+}
+
 pub fn eval_interval(expr: &CselExpr, env: &HashMap<String, IntervalF64>) -> Result<IntervalF64, String> {
     eval_interval_with_deadline(expr, env, None)
 }
@@ -106,7 +161,24 @@ pub(crate) fn eval_interval_with_deadline(expr: &CselExpr, env: &HashMap<String,
             let a = eval_interval_with_deadline(left, env, deadline)?;
             let b = eval_interval_with_deadline(right, env, deadline)?;
             match op.as_str() { "+" => a.add(b), "-" => a.sub(b), "*" => a.mul(b),
-                "/" => a.div(b), _ => return Err(format!("unsupported binary operator: {op}")) }
+                "/" => a.div(b),
+                "^" => iv_pow_const(a, right)?,
+                _ => return Err(format!("unsupported binary operator: {op}")) }
+        }
+        CselExpr::Call { func, args } if func == "pow" && args.len() == 2 => {
+            let a = eval_interval_with_deadline(&args[0], env, deadline)?;
+            iv_pow_const(a, &args[1])?
+        }
+        // Exact interval lattice operations (no rounding: min/max/hull select existing endpoints).
+        CselExpr::Call { func, args } if args.len() == 2 && matches!(func.as_str(), "min" | "max" | "hull") => {
+            let a = eval_interval_with_deadline(&args[0], env, deadline)?;
+            let b = eval_interval_with_deadline(&args[1], env, deadline)?;
+            match func.as_str() {
+                "min" => IntervalF64 { lo: a.lo.min(b.lo), hi: a.hi.min(b.hi) },
+                "max" => IntervalF64 { lo: a.lo.max(b.lo), hi: a.hi.max(b.hi) },
+                // Convex hull of two enclosures: the interval form of a Clarke-gradient set for min/max.
+                _ => IntervalF64 { lo: a.lo.min(b.lo), hi: a.hi.max(b.hi) },
+            }
         }
         CselExpr::Call { func, args } => {
             if args.len() != 1 { return Err("interval functions require one argument".into()); }
@@ -117,6 +189,7 @@ pub(crate) fn eval_interval_with_deadline(expr: &CselExpr, env: &HashMap<String,
                 "log10" if a.lo > 0.0 => (a.lo.log10(), a.hi.log10()),
                 "sqrt" if a.lo >= 0.0 => (a.lo.sqrt(), a.hi.sqrt()),
                 "tanh" => (a.lo.tanh(), a.hi.tanh()),
+                "erf" => crate::special::erf_interval(a.lo, a.hi),
                 "sinh" => (a.lo.sinh(), a.hi.sinh()),
                 "cosh" => {
                     if a.lo <= 0.0 && a.hi >= 0.0 {
@@ -139,12 +212,14 @@ pub(crate) fn eval_interval_with_deadline(expr: &CselExpr, env: &HashMap<String,
                     (a.lo.tan(), a.hi.tan())
                 }
                 // Full codomain avoids platform-dependent argument reduction assumptions.
-                "sin" | "cos" => return Ok(IntervalF64 { lo: -1.0, hi: 1.0 }),
+                "sin" => return Ok(iv_trig(a, true)),
+                "cos" => return Ok(iv_trig(a, false)),
                 _ => return Err(format!("unsupported function or invalid domain: {func}")),
             };
             // Empirical libm boundary: allow 16 ULP per monotone endpoint.
             let mut out = IntervalF64 { lo, hi };
             for _ in 0..16 { out = IntervalF64::outward(out.lo, out.hi); }
+            if func == "erf" || func == "tanh" { out.lo = out.lo.max(-1.0); out.hi = out.hi.min(1.0); } // exact codomain
             out
         }
     };
@@ -310,8 +385,18 @@ fn certificate_derivative_with_deadline(expr: &CselExpr, var: &str, deadline: Op
                 "+" => add(da,db), "-" => sub(da,db),
                 "*" => add(mul(da,*right.clone()),mul(*left.clone(),db)),
                 "/" => binary("/",sub(mul(da,*right.clone()),mul(*left.clone(),db)),mul(*right.clone(),*right.clone())),
-                _ => return Err(format!("unsupported certificate operator: {op}; express integer powers as products")),
+                "^" => power_rule(left, right, da)?,
+                _ => return Err(format!("unsupported certificate operator: {op}")),
             }
+        }
+        CselExpr::Call { func, args } if func == "pow" && args.len() == 2 => {
+            let da = derivative(&args[0])?;
+            power_rule(&args[0], &args[1], da)?
+        }
+        // Lipschitz (non-smooth) lattice operators: by Lebourg's mean value theorem every Clarke gradient of
+        // min(a, b) / max(a, b) lies in the convex hull of the gradients of a and b, which is what `hull` encloses.
+        CselExpr::Call { func, args } if args.len() == 2 && (func == "min" || func == "max") => {
+            call2("hull", derivative(&args[0])?, derivative(&args[1])?)
         }
         CselExpr::Call { func, args } if args.len() == 1 => {
             let a = args[0].clone(); let da = derivative(&a)?;
@@ -319,6 +404,9 @@ fn certificate_derivative_with_deadline(expr: &CselExpr, var: &str, deadline: Op
                 "exp" => call1("exp",a), "log" => binary("/",lit(1.0),a),
                 "sqrt" => binary("/",lit(1.0),mul(lit(2.0),call1("sqrt",a))),
                 "sin" => call1("cos",a), "cos" => neg(call1("sin",a)),
+                "tanh" => { let t = call1("tanh",a); sub(lit(1.0), mul(t.clone(), t)) }
+                // d/dx erf(x) = 2/sqrt(pi) * exp(-x^2), exact (no approximation of erf).
+                "erf" => mul(lit(std::f64::consts::FRAC_2_SQRT_PI), call1("exp", neg(mul(a.clone(), a)))),
                 _ => return Err(format!("unsupported certificate function: {func}")),
             };
             mul(factor,da)
@@ -347,6 +435,18 @@ pub(crate) fn parse_certificate_expressions(exprs: &[String], n: usize) -> Resul
         } else { return Err("box/center dimension must equal the number of symbols (lexicographic order)".into()); }
     }
     Ok((exprs,symbols))
+}
+
+/// d/dx a^c = c * a^(c-1) * a' for a literal exponent c (integer or rational); anything else fails closed.
+fn power_rule(base: &CselExpr, exponent: &CselExpr, da: CselExpr) -> Result<CselExpr, String> {
+    let c = match exponent {
+        CselExpr::Literal { value } if value.is_finite() => *value,
+        _ => return Err("unsupported certificate exponent: only literal constants are differentiable".into()),
+    };
+    let reduced = if c == 2.0 { base.clone() } else if c == 1.0 { lit(1.0) } else {
+        CselExpr::Binary { op: "^".into(), left: Box::new(base.clone()), right: Box::new(lit(c - 1.0)) }
+    };
+    Ok(mul(mul(lit(c), reduced), da))
 }
 
 pub(crate) fn certificate_jacobian_with_deadline(exprs: &[CselExpr], symbols: &[String], deadline: Option<std::time::Instant>) -> Result<Vec<Vec<CselExpr>>,String> {
@@ -591,8 +691,16 @@ pub fn certify_interval_stability(j_iv: &[Vec<IntervalF64>]) -> Result<Stability
 /// real-time bound requires an external worker/process deadline.
 pub fn branch_and_bound_refute(margin_expr: &str, box_lo: &[f64], box_hi: &[f64], eps_total: f64, max_boxes: usize)
     -> Result<ExhaustiveRefutationResult, String> {
+    branch_and_bound_refute_budget(margin_expr, box_lo, box_hi, eps_total, max_boxes, 1500)
+}
+
+/// Same search with an explicit wall-clock guard (1..=60000 ms). The box count (`max_boxes`) stays the deterministic work
+/// cap; the guard only bounds a hang, and exhausting it is reported as `budget_exhausted` (never as a refutation).
+pub fn branch_and_bound_refute_budget(margin_expr: &str, box_lo: &[f64], box_hi: &[f64], eps_total: f64, max_boxes: usize, budget_ms: u64)
+    -> Result<ExhaustiveRefutationResult, String> {
+    if !(1..=60_000).contains(&budget_ms) { return Err("refutation time budget must be 1..=60000 ms".into()); }
     let start = std::time::Instant::now();
-    let deadline = start + std::time::Duration::from_millis(1500);
+    let deadline = start + std::time::Duration::from_millis(budget_ms);
     let n = box_lo.len();
     if n == 0 || n > 64 || margin_expr.len() > 65536 || box_hi.len() != n || !eps_total.is_finite() || eps_total < 0.0
         || box_lo.iter().zip(box_hi).any(|(l,h)| !l.is_finite() || !h.is_finite() || l > h) {
@@ -611,7 +719,7 @@ pub fn branch_and_bound_refute(margin_expr: &str, box_lo: &[f64], box_hi: &[f64]
     let root: Vec<_> = box_lo.iter().zip(box_hi).map(|(l,h)| IntervalF64 { lo: *l, hi: *h }).collect();
     let mut queue = vec![(root,1.0_f64,f64::INFINITY)]; let mut unresolved = Vec::new();
     let mut evaluated = 0; let mut certified_count = 0; let mut volume = 0.0_f64;
-    while !queue.is_empty() && evaluated < limit && start.elapsed().as_millis() < 1500 {
+    while !queue.is_empty() && evaluated < limit && start.elapsed().as_millis() < u128::from(budget_ms) {
         let (box_iv,weight,inherited_upper) = queue.pop().unwrap();
         let env = interval_env(&symbols,&box_iv);
         let mid: Vec<_> = box_iv.iter().map(|iv| IntervalF64::point(0.5*iv.lo + 0.5*iv.hi)).collect();
@@ -715,6 +823,10 @@ fn sdiv(a: CselExpr, b: CselExpr) -> CselExpr {
             args: vec![a, b],
         },
     }
+}
+
+fn call2(func: &str, a: CselExpr, b: CselExpr) -> CselExpr {
+    CselExpr::Call { func: func.into(), args: vec![a, b] }
 }
 
 fn call1(func: &str, a: CselExpr) -> CselExpr {
@@ -836,6 +948,10 @@ pub fn reverse_adjoint(
                 }
                 "safe_cos" | "cos" => {
                     let da = neg(mul(adjoint, call1("safe_sin", a0)));
+                    reverse_adjoint(&args[0], da, grads)
+                }
+                "erf" => {
+                    let da = mul(adjoint, mul(lit(std::f64::consts::FRAC_2_SQRT_PI), call1("exp", neg(mul(a0.clone(), a0)))));
                     reverse_adjoint(&args[0], da, grads)
                 }
                 "safe_tanh" | "tanh" => {
@@ -1264,6 +1380,113 @@ mod tests {
             let no_spec = analyze_jacobian_spectrum_opts(&vars, &nilp_eqs, &env, false).unwrap();
             assert!(no_spec.spectrum.is_none());
             assert!(no_spec.eigenvalues.is_empty());
+        }
+    }
+}
+
+#[cfg(test)]
+mod certificate_extension_tests {
+    use super::*;
+
+    fn sym() -> CselExpr { CselExpr::Symbol { name: "x".into() } }
+    fn num(v: f64) -> CselExpr { lit(v) }
+    fn bin(op: &str, l: CselExpr, r: CselExpr) -> CselExpr { binary(op, l, r) }
+    fn c1(f: &str, a: CselExpr) -> CselExpr { call1(f, a) }
+
+    fn at(e: &CselExpr, x: f64) -> IntervalF64 {
+        let mut env = HashMap::new();
+        env.insert("x".to_string(), IntervalF64::point(x));
+        eval_interval(e, &env).unwrap()
+    }
+    fn mid(i: IntervalF64) -> f64 { 0.5 * (i.lo + i.hi) }
+
+    fn suite() -> Vec<(&'static str, CselExpr, f64, f64)> {
+        vec![
+            ("sin(x*x)", c1("sin", bin("*", sym(), sym())), -2.0, 2.0),
+            ("cos(x)+tanh(x)", bin("+", c1("cos", sym()), c1("tanh", sym())), -3.0, 3.0),
+            ("x^3 - 2*x^2", bin("-", bin("^", sym(), num(3.0)), bin("*", num(2.0), bin("^", sym(), num(2.0)))), -2.0, 2.5),
+            ("x^0.5 + x^-1", bin("+", bin("^", sym(), num(0.5)), bin("^", sym(), num(-1.0))), 0.3, 4.0),
+            ("erf(x/2)*exp(x)", bin("*", c1("erf", bin("/", sym(), num(2.0))), c1("exp", sym())), -2.0, 2.0),
+            ("pow(x,4)", CselExpr::Call { func: "pow".into(), args: vec![sym(), num(4.0)] }, -1.5, 1.5),
+        ]
+    }
+
+    #[test]
+    fn symbolic_derivative_matches_central_finite_difference() {
+        for (name, e, lo, hi) in suite() {
+            let d = certificate_derivative(&e, "x").unwrap_or_else(|err| panic!("{name}: {err}"));
+            for k in 1..20 {
+                let x = lo + (hi - lo) * (k as f64) / 20.0;
+                let h = 1e-6;
+                let fd = (mid(at(&e, x + h)) - mid(at(&e, x - h))) / (2.0 * h);
+                let an = mid(at(&d, x));
+                assert!((fd - an).abs() <= 1e-5 * (1.0 + an.abs()), "{name} at {x}: fd {fd} vs analytic {an}");
+            }
+        }
+    }
+
+    #[test]
+    fn interval_extensions_contain_every_sampled_value_of_f_and_its_derivative() {
+        for (name, e, lo, hi) in suite() {
+            let d = certificate_derivative(&e, "x").unwrap();
+            for w in [0.05, 0.4, 1.3] {
+                let mut a = lo;
+                while a + w <= hi {
+                    let mut env = HashMap::new();
+                    env.insert("x".to_string(), IntervalF64 { lo: a, hi: a + w });
+                    let fi = eval_interval(&e, &env).unwrap();
+                    let di = eval_interval(&d, &env).unwrap();
+                    for k in 0..=40 {
+                        let x = a + w * (k as f64) / 40.0;
+                        let (fv, dv) = (mid(at(&e, x)), mid(at(&d, x)));
+                        assert!(fi.lo <= fv && fv <= fi.hi, "{name} f({x}) = {fv} outside [{}, {}]", fi.lo, fi.hi);
+                        assert!(di.lo <= dv && dv <= di.hi, "{name} f'({x}) = {dv} outside [{}, {}]", di.lo, di.hi);
+                    }
+                    a += w * 0.9;
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn trig_intervals_are_tight_on_monotone_pieces_and_exact_at_extrema() {
+        let mut env = HashMap::new();
+        env.insert("x".to_string(), IntervalF64 { lo: 0.1, hi: 0.2 });
+        let s = eval_interval(&c1("sin", sym()), &env).unwrap();
+        assert!(s.hi < 0.21 && s.lo > 0.09, "sin over a small monotone piece must be tight: {s:?}");
+        env.insert("x".to_string(), IntervalF64 { lo: 1.0, hi: 2.0 });
+        let s = eval_interval(&c1("sin", sym()), &env).unwrap();
+        assert!(s.hi >= 1.0 - 1e-15 && s.hi <= 1.0, "sin over a range containing pi/2 reaches 1: {s:?}");
+    }
+
+    #[test]
+    fn unsupported_forms_fail_closed() {
+        assert!(certificate_derivative(&bin("^", sym(), sym()), "x").is_err()); // variable exponent
+        assert!(certificate_derivative(&c1("gamma", sym()), "x").is_err());
+        let mut env = HashMap::new();
+        env.insert("x".to_string(), IntervalF64 { lo: -1.0, hi: 1.0 });
+        assert!(eval_interval(&bin("^", sym(), num(0.5)), &env).is_err()); // fractional power over a non-positive base
+    }
+
+    #[test]
+    fn min_max_intervals_and_clarke_hull_derivative_enclose_every_sampled_value() {
+        let x = || CselExpr::Symbol { name: "x".into() };
+        let two_x = || CselExpr::Binary { op: "*".into(), left: Box::new(CselExpr::Literal { value: 2.0 }), right: Box::new(x()) };
+        let flat = || CselExpr::Binary { op: "-".into(), left: Box::new(CselExpr::Literal { value: 1.0 }), right: Box::new(x()) };
+        for func in ["min", "max"] {
+            let e = CselExpr::Call { func: func.into(), args: vec![two_x(), flat()] };
+            let d = certificate_derivative(&e, "x").unwrap();
+            let env = |lo: f64, hi: f64| HashMap::from([("x".to_string(), IntervalF64 { lo, hi })]);
+            for (lo, hi) in [(-1.0, 0.2), (0.2, 0.9), (0.0, 2.0)] {
+                let (iv, div) = (eval_interval(&e, &env(lo, hi)).unwrap(), eval_interval(&d, &env(lo, hi)).unwrap());
+                for k in 0..=50 {
+                    let t = lo + (hi - lo) * (k as f64) / 50.0;
+                    let v = if func == "min" { (2.0 * t).min(1.0 - t) } else { (2.0 * t).max(1.0 - t) };
+                    assert!(iv.lo <= v && v <= iv.hi, "{func} value {v} outside {iv:?}");
+                    let slope = if (func == "min") == (2.0 * t < 1.0 - t) { 2.0 } else { -1.0 };
+                    assert!(div.lo <= slope && slope <= div.hi, "{func} slope {slope} outside {div:?}");
+                }
+            }
         }
     }
 }

@@ -52,6 +52,18 @@ TRUTH: dict[str, str] = {
     "fp_cobweb_equilibrium": "holds", "fp_colebrook": "holds", "sweep_resonance_peak": "holds",
     "sweep_fin_length": "fails", "sweep_lens_focal": "holds", "sweep_battery_runtime": "holds",
     "B_optimum_design": "holds", "C_steady_state_threshold": "holds",
+    # Hand-verified (independent scipy / closed-form checks, see the comments above the dict for the earlier ones):
+    "T2_ode_pools_claim": "fails",        # min_t A(t) = 0.941 mM < 4.0 (the burst drains ATP; RK45, max_step 0.01, rtol 1e-9)
+    "ode_heat_rod_1d": "holds",           # mid-rod T(4000 s) = 350 - 50 (4/pi) exp(-4000 pi^2 alpha / L^2) ~ 348.6 K > 340 K
+    "ode_lotka_period": "holds",          # limit-cycle period of x from (10, 5) is 10.79 < 12 (successive maxima 10.07, 20.86, ...)
+    "mc_measurement_budget": "holds",     # L ~ N(30, sqrt(0.05^2 + 0.08^2)): P(|L - 30| > 0.2) = 0.0340 < 0.05
+    "P1_wpt_exists": "holds",             # P_Lmax = 24.51 W; a pair with P_L >= 0.8 P_Lmax reaches eta ~ 0.675 >= the stated threshold
+    "sweep_one_sided_domain": "holds",    # P(R_L) = 144 R_L / (2 + R_L)^2 peaks at 18 W (R_L = 2 ohm) > 17 W
+    "sweep_free_domain_control": "fails", # x^2 + 1 >= 1 > 0 for every real x: no witness exists
+    "fp_infeasible_equilibrium": "fails", # x + 1 = x has no solution
+    "alg_perpetual_motion": "holds",      # as arithmetic on the stated premises eta = 100 J / 100 J = 1 > 0.99 (the premise itself is unphysical)
+    # No true/false claim to grade: a verdict on these is judged by its certificate, never as correct/false.
+    "P2_fold_runaway": "boundary", "fp_bistable_fold": "boundary", "T1_polar_bio": "no_claim", "T4_infeasible": "no_claim",
 }
 
 

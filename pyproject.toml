@@ -43,7 +43,7 @@ pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 faulthandler_timeout = 240
-addopts = '-m "not live" --timeout=120 --timeout-method=thread'
+addopts = '-m "not live" --timeout=120 --timeout-method=thread --dist loadgroup'
 markers = [
     "live: live LLM network tests",
     "live_eval: opt-in multi-model NL compiler live evaluation suite (also marked live)",

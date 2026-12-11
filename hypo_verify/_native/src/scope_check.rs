@@ -435,6 +435,26 @@ pub struct RawLetDraft {
     pub dimension: Option<SiDimension>,
 }
 
+/// Fail-closed validation of a trajectory window / fold request (`None` means well-formed).
+fn window_fold_violation(eq: &RawEquationDraft) -> Option<String> {
+    if eq.window.is_none() && eq.fold.is_none() {
+        return None;
+    }
+    if !matches!(eq.reduction, Some(TrajectoryReduction::Max) | Some(TrajectoryReduction::Min)) {
+        return Some("a window or fold requires a TRAJECTORY_MAX or TRAJECTORY_MIN reduction".into());
+    }
+    if let Some([lo, hi]) = eq.window {
+        if !(lo.is_finite() && hi.is_finite() && lo < hi) {
+            return Some(format!("trajectory window [{lo}, {hi}] must be finite with lo < hi"));
+        }
+    }
+    match eq.fold.as_deref() {
+        None => None,
+        Some("abs") if matches!(eq.reduction, Some(TrajectoryReduction::Max)) => None,
+        Some(other) => Some(format!("unsupported trajectory fold {other:?} (only `abs` with TRAJECTORY_MAX)")),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawEquationDraft {
     pub target: String,
@@ -443,6 +463,12 @@ pub struct RawEquationDraft {
     pub reduction: Option<TrajectoryReduction>,
     #[serde(default)]
     pub semantics: Option<EquationSemantics>,
+    /// Closed time window `[lo, hi]` the reduction is restricted to (absent = the whole horizon).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<[f64; 2]>,
+    /// Pointwise transform applied to the tracked state before the reduction (`"abs"` gives a peak-magnitude functional).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fold: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -499,6 +525,10 @@ pub struct ResolvedEquation {
     pub reduction: Option<TrajectoryReduction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semantics: Option<EquationSemantics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fold: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -723,7 +753,7 @@ fn lower_and_check_expr(
             let out_dim: OptDim = match op {
                 UnaryOp::Neg | UnaryOp::Abs => a_dim,
                 UnaryOp::Sqrt => a_dim.map(|d| dim_scale(&d, Rat::new(1, 2))),
-                UnaryOp::Exp | UnaryOp::Log | UnaryOp::Sin | UnaryOp::Cos | UnaryOp::Tanh => {
+                UnaryOp::Exp | UnaryOp::Log | UnaryOp::Sin | UnaryOp::Cos | UnaryOp::Tanh | UnaryOp::Erf => {
                     if check_dimensions {
                         if let Some(d) = a_dim {
                             if !dim_is_zero(&d) {
@@ -1034,7 +1064,7 @@ pub fn check_scope_and_lower(req: &ScopeCheckRequest) -> ScopeCheckResponse {
             });
             continue;
         };
-        if eq.reduction.is_some() {
+        if eq.reduction.is_some() || eq.window.is_some() || eq.fold.is_some() {
             diags.push(ScopeDiagnostic {
                 code: "REDUCTION_NOT_ALLOWED_IN_DYNAMICS".into(),
                 field: format!("dynamics_or_residuals.{}", eq.target),
@@ -1100,6 +1130,8 @@ pub fn check_scope_and_lower(req: &ScopeCheckRequest) -> ScopeCheckResponse {
                         source_text: eq.expr_text.clone(),
                         reduction: None,
                         semantics: eq.semantics,
+                        window: None,
+                        fold: None,
                     });
                 }
             }
@@ -1126,6 +1158,15 @@ pub fn check_scope_and_lower(req: &ScopeCheckRequest) -> ScopeCheckResponse {
             });
             continue;
         };
+        if let Some(message) = window_fold_violation(eq) {
+            diags.push(ScopeDiagnostic {
+                code: "INVALID_TRAJECTORY_WINDOW".into(),
+                field: format!("observables.{}", eq.target),
+                symbol: Some(eq.target.clone()),
+                message,
+            });
+            continue;
+        }
         match parse_expr(&eq.expr_text) {
             Ok(ast) => {
                 if let Some((node, rhs_dim)) = lower_and_check_expr(
@@ -1165,6 +1206,8 @@ pub fn check_scope_and_lower(req: &ScopeCheckRequest) -> ScopeCheckResponse {
                         source_text: eq.expr_text.clone(),
                         reduction: eq.reduction,
                         semantics: eq.semantics,
+                        window: eq.window,
+                        fold: eq.fold.clone(),
                     });
                 }
             }
@@ -1346,8 +1389,8 @@ mod tests {
                 },
             ],
             let_bindings: vec![],
-            dynamics_or_residuals: vec![RawEquationDraft { target: "x".into(), expr_text: "-obs_y".into(), reduction: None, semantics: None }],
-            observables: vec![RawEquationDraft { target: "obs_y".into(), expr_text: "2*x".into(), reduction: None, semantics: None }],
+            dynamics_or_residuals: vec![RawEquationDraft { target: "x".into(), expr_text: "-obs_y".into(), reduction: None, semantics: None, window: None, fold: None }],
+            observables: vec![RawEquationDraft { target: "obs_y".into(), expr_text: "2*x".into(), reduction: None, semantics: None, window: None, fold: None }],
             obligations: vec![],
             check_dimensions: false,
         };

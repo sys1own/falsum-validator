@@ -149,7 +149,7 @@ fn parse_verification_expr(text: &str) -> Result<RecExpr<CselLanguage>, String> 
                 CselExpr::Binary { op,left,right } if ["+","-","*","/","^","**"].contains(&op.as_str()) => { validate(left)?; validate(right) },
                 CselExpr::Call { func,args } => {
                     let arity=match func.as_str() {
-                        "safe_sqrt"|"sqrt"|"safe_log"|"log"|"log10"|"safe_exp"|"exp"|"safe_sin"|"sin"|"safe_cos"|"cos"|"safe_tan"|"tan"|"safe_tanh"|"tanh"|"sinh"|"cosh"|"safe_acos"|"acos"|"safe_asin"|"asin"|"abs"|"fabs"|"log1p"|"expm1"|"norm_cdf"|"norm_ppf"|"logistic_sigmoid"|"logit"|"shannon_term" => 1,
+                        "safe_sqrt"|"sqrt"|"safe_log"|"log"|"log10"|"safe_exp"|"exp"|"safe_sin"|"sin"|"safe_cos"|"cos"|"safe_tan"|"tan"|"safe_tanh"|"tanh"|"erf"|"sinh"|"cosh"|"safe_acos"|"acos"|"safe_asin"|"asin"|"abs"|"fabs"|"log1p"|"expm1"|"norm_cdf"|"norm_ppf"|"logistic_sigmoid"|"logit"|"shannon_term" => 1,
                         "safe_div"|"safe_pow"|"pow"|"min"|"max"|"kl_term"|"gammainc_reg" => 2,
                         "smooth_clamp"|"where"|"hill_eq"|"michaelis_menten"|"betainc_reg" => 3,
                         _ => return Err(format!("unsupported proof function: {func}")),
@@ -439,6 +439,7 @@ define_language! {
         "safe_cos" = SafeCos([Id; 1]),
         "safe_tan" = SafeTan([Id; 1]),
         "safe_tanh" = SafeTanh([Id; 1]),
+        "erf" = Erf([Id; 1]),
         "safe_acos" = SafeAcos([Id; 1]),
         "safe_asin" = SafeAsin([Id; 1]),
         "abs" = Abs([Id; 1]),
@@ -566,6 +567,7 @@ fn csel_to_recexpr(expr: &CselExpr, rec: &mut RecExpr<CselLanguage>) -> Id {
                 "safe_cos" | "cos" => rec.add(CselLanguage::SafeCos([g0])),
                 "safe_tan" | "tan" => rec.add(CselLanguage::SafeTan([g0])),
                 "safe_tanh" | "tanh" => rec.add(CselLanguage::SafeTanh([g0])),
+                "erf" => rec.add(CselLanguage::Erf([g0])),
                 "safe_acos" | "acos" => rec.add(CselLanguage::SafeAcos([g0])),
                 "safe_asin" | "asin" => rec.add(CselLanguage::SafeAsin([g0])),
                 "abs" | "fabs" => rec.add(CselLanguage::Abs([g0])),
@@ -629,6 +631,7 @@ fn recexpr_to_csel(rec: &RecExpr<CselLanguage>, id: Id) -> CselExpr {
         CselLanguage::SafeSin([a]) => CselExpr::Call { func: "safe_sin".into(), args: vec![recexpr_to_csel(rec, *a)] },
         CselLanguage::SafeCos([a]) => CselExpr::Call { func: "safe_cos".into(), args: vec![recexpr_to_csel(rec, *a)] },
         CselLanguage::SafeTan([a]) => CselExpr::Call { func: "safe_tan".into(), args: vec![recexpr_to_csel(rec, *a)] },
+        CselLanguage::Erf([a]) => CselExpr::Call { func: "erf".into(), args: vec![recexpr_to_csel(rec, *a)] },
         CselLanguage::SafeTanh([a]) => CselExpr::Call { func: "safe_tanh".into(), args: vec![recexpr_to_csel(rec, *a)] },
         CselLanguage::SafeAcos([a]) => CselExpr::Call { func: "safe_acos".into(), args: vec![recexpr_to_csel(rec, *a)] },
         CselLanguage::SafeAsin([a]) => CselExpr::Call { func: "safe_asin".into(), args: vec![recexpr_to_csel(rec, *a)] },

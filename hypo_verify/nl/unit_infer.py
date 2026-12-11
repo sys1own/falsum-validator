@@ -6,7 +6,12 @@ elimination over `Fraction` solves them together):
 
 * multiplicative / power structure (`a*b`, `a/b`, `a^q` with a constant rational `q`, `sqrt`),
 * additive homogeneity (`a + b`, `a - b`, `min`/`max`/`abs`, both sides of `lhs = rhs`),
-* transcendental arguments are dimensionless (`exp`, `log`, `sin`, ..., a variable exponent's base and the exponent).
+* transcendental arguments are dimensionless (`exp`, `log`, `sin`, ..., a variable exponent's base and the exponent),
+* the same rules for ODEs, algebraic and implicit equations, discrete recurrences (`y[n] = f(y[n-1])`, lags keep the
+  dimension of their symbol) and Monte-Carlo estimands (`rand_*` draws are dimensionless),
+* PDE families (`d(u)/dt = rhs` with `lap`/`ddx`/`ddy`/`ddz`, each spatial derivative dividing by its axis length),
+* conservation pools (every member and the total share one dimension; coefficients are dimensionless),
+* regime guards (each comparison inside a guard relates two quantities of equal dimension).
 
 Only coefficients whose vector is *uniquely determined* are assigned, and each assignment is recorded as an
 `InferredCoefficientUnit` ledger note plus an advisory. An under-determined or contradictory system leaves the unit
@@ -21,7 +26,7 @@ from fractions import Fraction
 
 from hypo_verify.ir.expr_ast import Binary, Call, Cmp, Cond, Const, Expr, Rand, Sym, Unary, parse_expr
 from hypo_verify.ir.units import UnitError, parse_unit
-from hypo_verify.nl.contracts import IntentBlueprint, IntentEquation
+from hypo_verify.nl.contracts import IntentBlueprint, IntentEquation, IntentFamily, IntentPool
 
 _UNKNOWN = frozenset({"unknown", "?", "tbd"})
 _COEFFICIENT_ROLES = frozenset({"parameter", "constant"})
@@ -30,6 +35,11 @@ _TRANSCENDENTAL = frozenset({"exp", "log", "ln", "log10", "log2", "sin", "cos", 
 _ADDITIVE_FUNCS = frozenset({"abs", "min", "max", "fmin", "fmax", "sign"})
 _ODE_LHS = re.compile(r"^\s*d\(\s*([A-Za-z_]\w*)\s*\)\s*/\s*d([A-Za-z_]\w*)\s*$")
 _BASES = ("kg", "m", "s", "A", "K", "mol", "cd")  # SI order used by `ir.units`: [M, L, T, I, Theta, N, J]
+_LAG = re.compile(r"([A-Za-z_]\w*)\s*\[[^\]]*\]")  # y[n-1] -> y: a lag keeps its symbol's dimension
+_GUARD_SPLIT = re.compile(r"\band\b|\bor\b|&&|\|\|", re.IGNORECASE)
+_GUARD_CMP = re.compile(r"^(.*?)(<=|>=|==|!=|<|>)(.*)$")
+_STANDARD_DRAWS = frozenset({"rand_uniform01", "rand_normal01", "rand_exponential1"})
+_SPATIAL = {"lap": None, "ddx": 0, "ddy": 1, "ddz": 2}
 _Vec = tuple[Fraction, ...]
 _ZERO: _Vec = (Fraction(0),) * 7
 
@@ -92,6 +102,7 @@ class _Collector:
         self.known = known
         self.unknown = unknown
         self.constraints: list[tuple[_Form, str]] = []  # form == 0, with its origin label
+        self.axes: list[str] = []  # axis length symbols of the PDE family being collected
 
     def _require_equal(self, a: _Form, b: _Form, origin: str) -> None:
         self.constraints.append((a.plus(b, -1), origin))
@@ -132,9 +143,20 @@ class _Collector:
             raise _Skip(node.op)
         if isinstance(node, Call):
             fn = node.fn.lower()
+            if fn in _STANDARD_DRAWS and not node.args:
+                return _Form.known(_ZERO)  # standardised draws (mean 0 / range 1 / rate 1) are pure numbers
             args = [self.form(a, origin) for a in node.args]
             if fn == "sqrt" and len(args) == 1:
                 return args[0].scale(Fraction(1, 2))
+            if fn in _SPATIAL and len(args) == 1 and self.axes:
+                lengths = [self.form(Sym(name=a), origin) for a in self.axes]
+                if _SPATIAL[fn] is None:  # lap: second derivative over every axis, all axes share one length dimension
+                    for other in lengths[1:]:
+                        self._require_equal(lengths[0], other, origin)
+                    return args[0].plus(lengths[0], -2)
+                if _SPATIAL[fn] >= len(lengths):
+                    raise _Skip(fn)
+                return args[0].plus(lengths[_SPATIAL[fn]], -1)
             if fn in _TRANSCENDENTAL:
                 for a in args:
                     self.constraints.append((a, origin))
@@ -148,10 +170,13 @@ class _Collector:
 
     def equation(self, e: IntentEquation, state_of: dict[str, str]) -> None:
         origin = f"equations:{e.id}"
-        if e.form not in ("ode", "algebraic_explicit", "implicit_residual", "fixed_point_map"):
+        if e.form not in ("ode", "algebraic_explicit", "implicit_residual", "fixed_point_map", "discrete_recurrence",
+                          "monte_carlo_estimand"):
             return
-        rhs = self.form(parse_expr(e.rhs), origin)
-        lhs_text = e.lhs.strip()
+        if e.regime_condition.strip():
+            self.guard(e.regime_condition, origin)
+        rhs = self.form(parse_expr(_LAG.sub(r"\1", e.rhs)), origin)
+        lhs_text = _LAG.sub(r"\1", e.lhs.strip())
         m = _ODE_LHS.match(lhs_text)
         if m:
             num, den = m.group(1), m.group(2)
@@ -161,6 +186,41 @@ class _Collector:
         else:
             lhs = self.form(parse_expr(lhs_text), origin)
         self._require_equal(lhs, rhs, origin)
+
+    def guard(self, text: str, origin: str) -> None:
+        """Each `a <op> b` clause of a regime guard compares two quantities of one dimension. Unparseable clauses add nothing."""
+        for clause in _GUARD_SPLIT.split(text):
+            m = _GUARD_CMP.match(clause.strip().strip("()").strip())
+            if not m:
+                continue
+            before = len(self.constraints)
+            try:
+                sides = (parse_expr(m.group(1)), parse_expr(m.group(3)))
+                if any(_const_rational(side) is not None for side in sides):
+                    continue  # a bare numeral is written in the other side's unit: it carries no dimensional information
+                self._require_equal(self.form(parse_expr(m.group(1)), origin + ":guard"),
+                                    self.form(parse_expr(m.group(3)), origin + ":guard"), origin + ":guard")
+            except (_Skip, ValueError, KeyError):
+                del self.constraints[before:]
+
+    def family(self, fam: IntentFamily, independent_var: str) -> None:
+        origin = f"families:{fam.id}"
+        self.axes = [a.length_symbol if (a.length_symbol in self.known or a.length_symbol in self.unknown) else a.coordinate_symbol
+                     for a in fam.axes]
+        try:
+            rhs = self.form(parse_expr(fam.rhs_expr), origin)
+            lhs = self.form(Sym(name=fam.state_name), origin).plus(self.form(Sym(name=independent_var), origin), -1)
+            self._require_equal(lhs, rhs, origin)
+        finally:
+            self.axes = []
+
+    def pool(self, pool: IntentPool) -> None:
+        origin = f"conservation_pools:{pool.id}"
+        forms = [self.form(Sym(name=name), origin) for name in pool.members]
+        for other in forms[1:]:
+            self._require_equal(forms[0], other, origin)
+        if forms and pool.total_expr.strip():
+            self._require_equal(forms[0], self.form(parse_expr(_LAG.sub(r"\1", pool.total_expr)), origin), origin)
 
 
 def _const_rational(node: Expr) -> Fraction | None:
@@ -232,6 +292,18 @@ def infer_unknown_units(bp: IntentBlueprint) -> UnitInference:
             collector.equation(e, {})
         except (_Skip, ValueError, KeyError):
             del collector.constraints[before:]  # all-or-nothing per equation
+    for fam in bp.families:
+        before = len(collector.constraints)
+        try:
+            collector.family(fam, bp.independent_var)
+        except (_Skip, ValueError, KeyError):
+            del collector.constraints[before:]
+    for pool in bp.conservation_pools:
+        before = len(collector.constraints)
+        try:
+            collector.pool(pool)
+        except (_Skip, ValueError, KeyError):
+            del collector.constraints[before:]
     solved, contradictions = _solve(collector.constraints, names)
     if contradictions:
         note = "dimensional_inference_contradiction:" + ",".join(contradictions)

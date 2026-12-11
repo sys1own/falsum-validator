@@ -533,6 +533,37 @@ impl Parser {
                 })
             }
             "tanh" => Self::unary(UnaryOp::Tanh, args, name),
+            "erf" => Self::unary(UnaryOp::Erf, args, name),
+            // erfc(x) = 1 - erf(x); normal_cdf(x) = 0.5 * (1 + erf(x / sqrt(2))): exact desugaring, no approximation.
+            "erfc" => {
+                if args.len() != 1 { return Err(format!("{} expects 1 argument, got {}", name, args.len())); }
+                let x = args.pop().unwrap();
+                Ok(RawExpr::Binary {
+                    op: BinaryOp::Sub,
+                    lhs: Box::new(RawExpr::Const { value: 1.0 }),
+                    rhs: Box::new(RawExpr::Unary { op: UnaryOp::Erf, arg: Box::new(x) }),
+                })
+            }
+            "normal_cdf" | "norm_cdf" => {
+                if args.len() != 1 { return Err(format!("{} expects 1 argument, got {}", name, args.len())); }
+                let x = args.pop().unwrap();
+                Ok(RawExpr::Binary {
+                    op: BinaryOp::Mul,
+                    lhs: Box::new(RawExpr::Const { value: 0.5 }),
+                    rhs: Box::new(RawExpr::Binary {
+                        op: BinaryOp::Add,
+                        lhs: Box::new(RawExpr::Const { value: 1.0 }),
+                        rhs: Box::new(RawExpr::Unary {
+                            op: UnaryOp::Erf,
+                            arg: Box::new(RawExpr::Binary {
+                                op: BinaryOp::Div,
+                                lhs: Box::new(x),
+                                rhs: Box::new(RawExpr::Unary { op: UnaryOp::Sqrt, arg: Box::new(RawExpr::Const { value: 2.0 }) }),
+                            }),
+                        }),
+                    }),
+                })
+            }
             "step" | "heaviside" => Self::unary(UnaryOp::Step, args, name),
             "kl_term" => {
                 if args.len() != 2 {
@@ -718,6 +749,30 @@ mod tests {
     fn parses_if_and_clamp() {
         let e = parse_expr("if(x >= 0.15, clamp(x, 0.0, 1.0), 0.0)").unwrap();
         assert!(matches!(e, RawExpr::IfThenElse { cond_op: CondOp::Ge, .. }));
+    }
+
+    #[test]
+    fn erf_family_desugars_exactly_to_erf() {
+        assert!(matches!(parse_expr("erf(x)").unwrap(), RawExpr::Unary { op: UnaryOp::Erf, .. }));
+        // erfc(x) = 1 - erf(x)
+        match parse_expr("erfc(x)").unwrap() {
+            RawExpr::Binary { op: BinaryOp::Sub, lhs, rhs } => {
+                assert!(matches!(*lhs, RawExpr::Const { value } if value == 1.0));
+                assert!(matches!(*rhs, RawExpr::Unary { op: UnaryOp::Erf, .. }));
+            }
+            other => panic!("erfc did not desugar: {other:?}"),
+        }
+        // normal_cdf(x) = 0.5 * (1 + erf(x / sqrt(2))), norm_cdf is an alias
+        for name in ["normal_cdf(x)", "norm_cdf(x)"] {
+            match parse_expr(name).unwrap() {
+                RawExpr::Binary { op: BinaryOp::Mul, lhs, rhs } => {
+                    assert!(matches!(*lhs, RawExpr::Const { value } if value == 0.5));
+                    assert!(matches!(*rhs, RawExpr::Binary { op: BinaryOp::Add, .. }));
+                }
+                other => panic!("{name} did not desugar: {other:?}"),
+            }
+        }
+        assert!(parse_expr("erf(x, y)").is_err());
     }
 
     #[test]

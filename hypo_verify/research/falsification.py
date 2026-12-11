@@ -124,6 +124,15 @@ def _mode1_budget_s() -> float:
         return 8.0
 
 
+def _mode2b_budget_ms() -> int:
+    """Wall-clock guard of the native exhaustive refutation (``HYPO_MODE2B_BUDGET_MS``, default 1500, at most 60000). The box
+    budget is the deterministic work cap; this only bounds a hang, and running out of it is inconclusive, never a verdict."""
+    try:
+        return min(60_000, max(1, int(float(env_get("MODE2B_BUDGET_MS", "1500")))))
+    except (TypeError, ValueError):
+        return 1500
+
+
 def _mode1_call_ms() -> int:
     """Per-solver-call timeout in ms (``HYPO_MODE1_CALL_MS``). Nonlinear refutations of a rational model need more than a
     quarter second on a loaded machine, and a timeout there is reported as an inconclusive run, not as a verdict."""
@@ -489,7 +498,7 @@ def run_mode2b_exhaustive_refutation(ihcg: IhcgGraph, margin_spec: MarginSpec, f
     indices = sorted(range(len(names)),key=lambda i:f"x{i}")
     try:
         result = json.loads(_native.py_branch_and_bound_refute(m._json(m._csel(renamed)), [ihcg.omega[names[i]][0] for i in indices],
-                            [ihcg.omega[names[i]][1] for i in indices], fidelity.epsilon_total, max_boxes=limit))
+                            [ihcg.omega[names[i]][1] for i in indices], fidelity.epsilon_total, max_boxes=limit, budget_ms=_mode2b_budget_ms()))
     except ValueError:
         return _certificate(mode, ihcg, fidelity, "NATIVE_INTERVAL_EXTENSION_UNSUPPORTED", effective_max_boxes=limit, unresolved_bound_unbounded=True)
     closed = result["refuted"] and not result["budget_exhausted"]

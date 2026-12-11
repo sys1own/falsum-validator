@@ -152,6 +152,7 @@ pub enum UnaryOp {
     Sin,
     Cos,
     Tanh,
+    Erf,
     Step,
 }
 
@@ -282,6 +283,10 @@ pub struct EquationSpec {
     pub reduction: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semantics: Option<EquationSemantics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fold: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

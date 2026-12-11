@@ -54,6 +54,33 @@ class QuantitativeClause(BaseModel):
     quote: str
 
 
+_DECIMAL_RATIO = re.compile(r"\(\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*\)")
+
+
+def collapse_exact_decimal_ratios(expression: str) -> str:
+    """Rewrite `(4.0 / 5.0)` (how the exact-decimal lowering renders the literal `0.80`) back to `0.8`.
+
+    Only a ratio of two plain numerals whose quotient is a terminating decimal is collapsed, and the quotient is exact, so
+    a number the model invented can never be matched against the quote by this normalisation."""
+    from fractions import Fraction
+
+    def collapse(match: "re.Match[str]") -> str:
+        p, q = Fraction(match[1]), Fraction(match[2])
+        if q == 0:
+            return match[0]
+        value = p / q
+        d = value.denominator
+        while d % 2 == 0:
+            d //= 2
+        while d % 5 == 0:
+            d //= 5
+        if d != 1:
+            return match[0]
+        return format(Decimal(value.numerator) / Decimal(value.denominator), "f")
+
+    return _DECIMAL_RATIO.sub(collapse, expression)
+
+
 def bind_obligation_provenance(prompt: str, obligation: dict, *, question_kind: str) -> dict:
     """Bind a verbatim model quote to its first valid occurrence in the prompt."""
     try:
@@ -64,7 +91,7 @@ def bind_obligation_provenance(prompt: str, obligation: dict, *, question_kind: 
     quote = unicodedata.normalize("NFC", provenance.quote)
     quote_matches = tuple(_NUMBER.finditer(quote))
     quote_numbers = {match[0] for match in quote_matches}
-    expression = str(obligation.get("expression") or "")
+    expression = collapse_exact_decimal_ratios(str(obligation.get("expression") or ""))
     expression_numbers = {
         Decimal(value.replace("−", "-")) for value in _NUMBER.findall(expression)
     }

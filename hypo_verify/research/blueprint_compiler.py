@@ -35,7 +35,7 @@ from hypo_verify.ir.constants import STANDARD_SI_CONSTANTS
 
 BUILTIN_MATH_AND_RUNTIME: Set[str] = {
     "math", "exp", "log", "log10", "sqrt", "abs", "min", "max",
-    "sin", "cos", "tan", "tanh", "pow", "pi", "e", "inf", "isfinite",
+    "sin", "cos", "tan", "tanh", "erf", "erfc", "pow", "pi", "e", "inf", "isfinite",
     "t", "dt", "state", "initial", "telemetry", "variants",
     *m._ARITIES.keys(),
 }

@@ -278,7 +278,17 @@ def evaluate_execution(blueprint, graph, evidence, *, executable_digest, vault, 
         candidate_witness=evidence.theta_star,
         krawczyk=evidence.formal_uast.get("krawczyk") if isinstance(evidence.formal_uast, Mapping) else None,
     )
-    contract = m.ContractAudit(entailment_locked=lock.entailment_locked, classification=vacuity.classification,
+    classification = vacuity.classification
+    feasibility = vacuity.queries.get("MODEL_FEASIBILITY")
+    if (classification == "UNKNOWN" and feasibility is not None and feasibility.status == "UNKNOWN" and graph.quantifier_mode == "EXISTS"
+            and all(vacuity.queries[k].status == "SAT" for k in ("Q1", "Q2", "Q3") if k in vacuity.queries)
+            and evidence.evaluation.signed_margin + evidence.evaluation.epsilon_total < 0):
+        # The model-free contract is constraining and the executed point violates the claim; only the exact SMT feasibility of
+        # a nonlinear rational model is undecided. For an existence claim that undecided question IS the one the exhaustive
+        # branch-and-bound refutation (Mode 2B) settles with its own certificate, so route there instead of healing: a
+        # verdict still needs that certificate, and without it the run stays inconclusive.
+        classification = "CONSTRAINING"
+    contract = m.ContractAudit(entailment_locked=lock.entailment_locked, classification=classification,
         z3_logic_tier=vacuity.z3_tier_used, redundant_conjuncts=vacuity.redundant_conjuncts)
     nontrivial = m.verify_claim_nontriviality(graph, claims)
     fidelity = evidence.fidelity

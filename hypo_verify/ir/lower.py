@@ -72,7 +72,7 @@ def _render_expr_to_python(expr: Any, sym_names: set[str], *, for_ihcg: bool = F
             return f"(1.0 if ({inner}) >= 0.0 else 0.0)"
         if op == "ln":
             return f"log({inner})" if for_ihcg else f"math.log({inner})"
-        math_unary = {"exp", "log", "sqrt", "sin", "cos", "tanh", "tan", "sinh", "cosh"}
+        math_unary = {"exp", "log", "sqrt", "sin", "cos", "tanh", "tan", "sinh", "cosh", "erf"}
         if op in math_unary:
             return f"{op}({inner})" if for_ihcg else f"math.{op}({inner})"
         raise ValueError(f"Unsupported SciIR unary operator: {op!r}")
@@ -114,7 +114,7 @@ def _render_expr_to_python(expr: Any, sym_names: set[str], *, for_ihcg: bool = F
             return f"(1.0 if ({args[0]}) >= 0.0 else 0.0)"
         if fn in ("min", "max") and len(args) >= 2:
             return lower_nary_binary_tree(fn, args)
-        math_fns = {"exp", "log", "log10", "sqrt", "sin", "cos", "tan", "tanh", "sinh", "cosh", "fabs", "floor", "ceil"}
+        math_fns = {"exp", "log", "log10", "sqrt", "sin", "cos", "tan", "tanh", "sinh", "cosh", "erf", "fabs", "floor", "ceil"}
         if fn in math_fns:
             return f"{fn}({', '.join(args)})" if for_ihcg else f"math.{fn}({', '.join(args)})"
         if fn in FUNCTION_REGISTRY:
@@ -483,6 +483,8 @@ def emit_python_kernel_from_sciir(
                     _scan_expr_for_indep(getattr(eq, "expr", None))
             for obs in ir.observables:
                 _scan_with_lets(obs)
+                if getattr(obs, "window", None) is not None:
+                    used_indep.update(indep_names)  # a windowed reduction gates on the integrator clock
             clock_syms = [s for s in indep_syms if s.name in used_indep]
 
     lines: list[str] = ["import math", "", "def simulation_step(buf, dt):"]
@@ -575,13 +577,21 @@ def emit_python_kernel_from_sciir(
         if tgt is not None and tgt.role != SlotRole.CONTROL_PARAM:
             slot_i = slot_idx_map[tgt.name]
             reduction = str(getattr(obs, "reduction", "") or "").upper()
-            if reduction == "TRAJECTORY_MAX":
-                lines.append(f"    _obs_cur_{tgt.name} = {rhs}")
-                lines.append(f"    {tgt.name} = max({tgt.name}, _obs_cur_{tgt.name})")
-                lines.append(f"    buf.data[{slot_i}] = {tgt.name}")
-            elif reduction == "TRAJECTORY_MIN":
-                lines.append(f"    _obs_cur_{tgt.name} = {rhs}")
-                lines.append(f"    {tgt.name} = min({tgt.name}, _obs_cur_{tgt.name})")
+            if reduction in {"TRAJECTORY_MAX", "TRAJECTORY_MIN"}:
+                fold = str(getattr(obs, "fold", "") or "")
+                window = getattr(obs, "window", None)
+                current = f"abs({rhs})" if fold == "abs" else rhs
+                fn = "max" if reduction == "TRAJECTORY_MAX" else "min"
+                lines.append(f"    _obs_cur_{tgt.name} = {current}")
+                if window is None:
+                    lines.append(f"    {tgt.name} = {fn}({tgt.name}, _obs_cur_{tgt.name})")
+                else:
+                    clocks = [c.name for c in clock_syms]
+                    if len(clocks) != 1:
+                        raise ValueError("WINDOWED_REDUCTION_REQUIRES_ONE_CLOCK: a windowed trajectory functional needs exactly one independent variable")
+                    lo, hi = float(window[0]), float(window[1])
+                    lines.append(f"    if {lo!r} <= {clocks[0]} <= {hi!r}:")
+                    lines.append(f"        {tgt.name} = {fn}({tgt.name}, _obs_cur_{tgt.name})")
                 lines.append(f"    buf.data[{slot_i}] = {tgt.name}")
             else:
                 lines.append(f"    {tgt.name} = {rhs}")
@@ -819,12 +829,20 @@ def sciir_to_research_blueprint(
                 "kind": reduction,
                 "state_symbol": state_name,
             }
+            if getattr(obs, "window", None) is not None:
+                ihcg_equations[obs.target]["window"] = [float(obs.window[0]), float(obs.window[1])]
+            if getattr(obs, "fold", None):
+                ihcg_equations[obs.target]["fold"] = str(obs.fold)
             obs_slot_idx = slot_map.get(obs.target)
             state_slot_idx = slot_map.get(state_name)
             if obs_slot_idx is not None:
                 ihcg_slots[obs_slot_idx]["semantic_tag"] = 252 if reduction == "TRAJECTORY_MAX" else 251
                 if state_slot_idx is not None:
-                    initial_state[obs_slot_idx] = initial_state[state_slot_idx]
+                    if getattr(obs, "window", None) is not None or getattr(obs, "fold", None):
+                        # in-window tracker seed: the identity of the reduction, never the pre-window state value
+                        initial_state[obs_slot_idx] = -1e300 if reduction == "TRAJECTORY_MAX" else 1e300
+                    else:
+                        initial_state[obs_slot_idx] = initial_state[state_slot_idx]
             if state_name in domain:
                 domain[obs.target] = list(domain[state_name])
             continue

@@ -493,6 +493,79 @@ pub fn integrate_sci_ir_ode(
     })
 }
 
+/// Value at `t` of the cubic Lagrange interpolant through the four nodes nearest the bracketing interval.
+fn cubic_dense(times: &[f64], values: &[f64], t: f64) -> f64 {
+    let n = times.len();
+    let j = (0..n - 1).find(|&i| times[i] <= t && t <= times[i + 1]).unwrap_or(n - 2);
+    let lo = j.saturating_sub(1).min(n - 4);
+    let idx: Vec<usize> = (lo..(lo + 4).min(n)).collect();
+    idx.iter()
+        .map(|&i| {
+            let w: f64 = idx.iter().filter(|&&k| k != i).map(|&k| (t - times[k]) / (times[i] - times[k])).product();
+            w * values[i]
+        })
+        .sum()
+}
+
+/// Continuous extremum `(value, time)` of a sampled trajectory over the closed window `[lo, hi]` (`None` = whole
+/// horizon). Window ends are evaluated on a four-point cubic dense output, so they need not lie on a node. A window
+/// that leaves the integrated horizon fails closed. `fold_abs` reduces `|x|` (maximum only).
+pub fn windowed_trajectory_peak(
+    times: &[f64],
+    values: &[f64],
+    window: Option<(f64, f64)>,
+    minimum: bool,
+    fold_abs: bool,
+) -> Result<(f64, f64), String> {
+    if times.len() != values.len() || times.len() < 4 || times.iter().chain(values).any(|x| !x.is_finite()) {
+        return Err("at least four finite trajectory samples required".into());
+    }
+    if times.windows(2).any(|w| w[1] <= w[0]) {
+        return Err("strictly increasing times required".into());
+    }
+    if fold_abs && minimum {
+        return Err("the abs fold is only defined for a maximum".into());
+    }
+    let fold = |v: f64| if fold_abs { v.abs() } else { v };
+    let (first, last) = (times[0], times[times.len() - 1]);
+    let (lo, hi) = window.unwrap_or((first, last));
+    let slack = 1e-9 * first.abs().max(last.abs()).max(1.0);
+    if !(lo.is_finite() && hi.is_finite() && lo < hi) || lo < first - slack || hi > last + slack {
+        return Err(format!("WINDOW_OUTSIDE_HORIZON: [{lo}, {hi}] is not inside [{first}, {last}]"));
+    }
+    let (lo, hi) = (lo.max(first), hi.min(last));
+    let mut pts: Vec<(f64, f64)> = vec![(lo, fold(cubic_dense(times, values, lo)))];
+    pts.extend(times.iter().zip(values).filter(|(t, _)| **t > lo + slack && **t < hi - slack).map(|(t, v)| (*t, fold(*v))));
+    pts.push((hi, fold(cubic_dense(times, values, hi))));
+    while pts.len() < 5 {
+        let mut next = Vec::with_capacity(pts.len() * 2);
+        for w in pts.windows(2) {
+            let mid = 0.5 * (w[0].0 + w[1].0);
+            next.push(w[0]);
+            next.push((mid, fold(cubic_dense(times, values, mid))));
+        }
+        next.push(pts[pts.len() - 1]);
+        pts = next;
+    }
+    let sign = if minimum { -1.0 } else { 1.0 };
+    let k = (0..pts.len()).max_by(|&a, &b| (sign * pts[a].1).partial_cmp(&(sign * pts[b].1)).unwrap()).unwrap();
+    if k == 0 || k == pts.len() - 1 {
+        return Ok((pts[k].1, pts[k].0));
+    }
+    let (x0, x1, x2) = (pts[k - 1].0, pts[k].0, pts[k + 1].0);
+    let (y0, y1, y2) = (sign * pts[k - 1].1, sign * pts[k].1, sign * pts[k + 1].1);
+    let a = ((y2 - y1) / (x2 - x1) - (y1 - y0) / (x1 - x0)) / (x2 - x0);
+    let b = (y1 - y0) / (x1 - x0) + a * (x1 - x0);
+    if a >= 0.0 {
+        return Err("extremum does not have negative interpolated curvature".into());
+    }
+    let offset = -b / (2.0 * a);
+    if !(x0 - x1 <= offset && offset <= x2 - x1) {
+        return Err("interpolated peak lies outside its local bracket".into());
+    }
+    Ok((sign * (y1 + b * offset + a * offset * offset), x1 + offset))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -589,5 +662,26 @@ mod tests {
             y[0],
             exact
         );
+    }
+
+    #[test]
+    fn windowed_peak_is_exact_on_smooth_signals_and_fails_closed_outside_the_horizon() {
+        let times: Vec<f64> = (0..=200).map(|i| i as f64 * 0.05).collect();
+        let values: Vec<f64> = times.iter().map(|t| (-0.3 * t).exp() * (5.0 * t).cos()).collect();
+        // |x| peak inside [3, 10] sits at the first extremum after t = 3 (decaying envelope)
+        let (peak, at) = windowed_trajectory_peak(&times, &values, Some((3.0, 10.0)), false, true).unwrap();
+        let mut best = 0.0_f64;
+        let mut t: f64 = 3.0;
+        while t <= 10.0 {
+            best = best.max(((-0.3 * t).exp() * (5.0 * t).cos()).abs());
+            t += 1e-5;
+        }
+        assert!((peak - best).abs() < 2e-4 && (3.0..=10.0).contains(&at), "{peak} vs {best}");
+        // a window end between nodes is evaluated on the dense output
+        let (hi, _) = windowed_trajectory_peak(&times, &times.iter().map(|t| t * t).collect::<Vec<_>>(), Some((0.0, 7.123)), false, false).unwrap();
+        assert!((hi - 7.123_f64.powi(2)).abs() < 1e-9);
+        assert!(windowed_trajectory_peak(&times, &values, Some((3.0, 11.0)), false, false).unwrap_err().starts_with("WINDOW_OUTSIDE_HORIZON"));
+        assert!(windowed_trajectory_peak(&times, &values, Some((5.0, 4.0)), false, false).is_err());
+        assert!(windowed_trajectory_peak(&times, &values, None, true, true).is_err());
     }
 }

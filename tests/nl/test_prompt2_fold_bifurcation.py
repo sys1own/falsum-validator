@@ -105,6 +105,8 @@ async def test_fold_formulation_compiles_without_repairs_or_unresolved_frontend(
     assert any("square root of the reported value" in a for a in result.advisories), "the dimensional root must be reported as its radicand"
 
 
+@pytest.mark.serial
+@pytest.mark.xdist_group("serial")
 @pytest.mark.asyncio
 async def test_fold_formulation_seals_and_certifies_the_analytic_saddle_node(tmp_path):
     caller = _caller(_fixture("prompt2_fold_stage2.json"))

@@ -109,6 +109,7 @@ def expand_state_family(
         "sinh": math.sinh,
         "cosh": math.cosh,
         "tanh": math.tanh,
+        "erf": math.erf,
         "exp": math.exp,
         "log": math.log,
         "ln": math.log,

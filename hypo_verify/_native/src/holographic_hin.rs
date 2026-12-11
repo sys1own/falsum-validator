@@ -653,6 +653,7 @@ impl CselExpr {
                     "safe_cos" | "cos" => a0.cos(),
                     "safe_tan" | "tan" => a0.clamp(-1.570796, 1.570796).tan(),
                     "safe_tanh" | "tanh" => a0.tanh(),
+                    "erf" => crate::special::erf(a0),
                     "safe_acos" | "acos" => safe_acos(a0),
                     "safe_asin" | "asin" => safe_asin(a0),
                     "abs" | "fabs" => a0.abs(),
@@ -1125,7 +1126,7 @@ impl HolographicHinArena {
                             safe_exp(p0.bound.upper) - 1.0,
                         ),
                     ),
-                    "safe_sin" | "sin" | "safe_cos" | "cos" | "safe_tanh" | "tanh" => (
+                    "safe_sin" | "sin" | "safe_cos" | "cos" | "safe_tanh" | "tanh" | "erf" => (
                         SIDimensionVector::dimensionless(),
                         true,
                         IntervalBound::new(-1.0, 1.0),

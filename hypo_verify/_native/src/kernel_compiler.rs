@@ -117,6 +117,7 @@ pub fn eval_expr(node: &ExprNode, ctx: &EvalContext<'_>) -> f64 {
                 UnaryOp::Sin => a.sin(),
                 UnaryOp::Cos => a.cos(),
                 UnaryOp::Tanh => a.tanh(),
+                UnaryOp::Erf => crate::special::erf(a),
                 UnaryOp::Step => {
                     if a >= 0.0 {
                         1.0
@@ -170,6 +171,7 @@ pub fn eval_expr(node: &ExprNode, ctx: &EvalContext<'_>) -> f64 {
                 ("sinh", [x]) => x.sinh(),
                 ("cosh", [x]) => x.cosh(),
                 ("tanh", [x]) => x.tanh(),
+                ("erf", [x]) => crate::special::erf(*x),
                 ("exp", [x]) => x.exp(),
                 ("log", [x]) => x.ln(),
                 ("sqrt", [x]) => x.sqrt(),
@@ -258,6 +260,10 @@ fn eval_dual(
                         d: (1.0 - tv * tv) * a.d,
                     }
                 }
+                UnaryOp::Erf => Dual {
+                    v: crate::special::erf(a.v),
+                    d: crate::special::erf_derivative(a.v) * a.d,
+                },
                 UnaryOp::Step => Dual {
                     v: if a.v >= 0.0 { 1.0 } else { 0.0 },
                     d: 0.0,
@@ -596,6 +602,7 @@ fn emit_cpp_expr(node: &ExprNode) -> String {
                 UnaryOp::Sin => format!("std::sin({})", a),
                 UnaryOp::Cos => format!("std::cos({})", a),
                 UnaryOp::Tanh => format!("std::tanh({})", a),
+                UnaryOp::Erf => format!("std::erf({})", a),
                 UnaryOp::Step => format!("(({}) >= 0.0 ? 1.0 : 0.0)", a),
             }
         }
@@ -639,7 +646,7 @@ fn emit_cpp_expr(node: &ExprNode) -> String {
         ExprNode::Call { func, args } => {
             let rargs: Vec<String> = args.iter().map(emit_cpp_expr).collect();
             let cpp_fn = match func.as_str() {
-                "log10" | "tan" | "sinh" | "cosh" | "tanh" | "exp" | "log" | "sqrt" | "sin"
+                "log10" | "tan" | "sinh" | "cosh" | "tanh" | "erf" | "exp" | "log" | "sqrt" | "sin"
                 | "cos" | "abs" | "min" | "max" => format!("std::{func}"),
                 other => other.to_string(),
             };

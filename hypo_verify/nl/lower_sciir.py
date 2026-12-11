@@ -71,7 +71,26 @@ _REDUCTION_MAP = {
     "max": "TRAJECTORY_MAX",
     "min": "TRAJECTORY_MIN",
     "final": "TRAJECTORY_FINAL",
+    "peak_abs": "TRAJECTORY_MAX",  # max of |x| (the `abs` fold below)
 }
+
+
+def _functional_window(fn: Any, horizon: tuple[float, float]) -> tuple[tuple[float, float] | None, str]:
+    """Parse a functional's closed time window; ``("", "")`` means the whole horizon. Returns ``(window, problem)``."""
+    lo_text, hi_text = fn.window_low.strip(), fn.window_high.strip()
+    if not lo_text and not hi_text:
+        return None, ""
+    if not lo_text or not hi_text:
+        return None, "a window needs both ends"
+    try:
+        lo, hi = float(Fraction(lo_text)), float(Fraction(hi_text))
+    except (ValueError, ZeroDivisionError):
+        return None, "window ends must be exact numerals"
+    if not (math.isfinite(lo) and math.isfinite(hi) and lo < hi):
+        return None, "window must satisfy lo < hi"
+    if lo < horizon[0] or hi > horizon[1]:
+        return None, f"window [{lo}, {hi}] lies outside the horizon [{horizon[0]}, {horizon[1]}]"
+    return (lo, hi), ""
 
 
 @dataclass(frozen=True)
@@ -245,16 +264,29 @@ def lower_to_sciir(
             )
         )
 
-    # 3. Validate functionals (refuse peak_abs, period, partial windows -> E_UNSUPPORTED_FUNCTIONAL)
+    # 3. Validate functionals: min/max/peak_abs over the horizon or a closed in-horizon window, and final.
+    #    `period`, a windowed `final` and any window outside the integrated horizon fail closed.
+    try:
+        _hlo = float(Fraction(blueprint.horizon_low.strip())) if blueprint.horizon_low.strip() else 0.0
+        _hhi = float(Fraction(blueprint.horizon_high.strip())) if blueprint.horizon_high.strip() else 10.0
+    except (ValueError, ZeroDivisionError):
+        _hlo, _hhi = 0.0, 10.0
     for fn in blueprint.functionals:
-        if fn.op in ("peak_abs", "period") or fn.window_low.strip() or fn.window_high.strip():
+        _window, _problem = _functional_window(fn, (_hlo, _hhi))
+        if fn.op == "period":
+            _problem = _problem or "the period functional is not supported"
+        elif _window is not None and fn.op == "final":
+            _problem = _problem or "a windowed final value is not supported"
+        elif _window is not None and not str(getattr(blueprint, "independent_var", "") or "").strip():
+            _problem = _problem or "a windowed functional needs a declared independent variable"
+        if _problem:
             diags.append(
                 DiagnosticItem(
                     error_code="E_UNSUPPORTED_FUNCTIONAL",
                     offending_collection="functionals",
                     offending_id=fn.id,
-                    math_explanation=f"Functional {fn.id!r} (op={fn.op}, window=[{fn.window_low},{fn.window_high}]) is not supported yet.",
-                    valid_options=["min", "max", "final"],
+                    math_explanation=f"Functional {fn.id!r} (op={fn.op}, window=[{fn.window_low},{fn.window_high}]) is not supported: {_problem}.",
+                    valid_options=["min", "max", "peak_abs", "final"],
                 )
             )
 
@@ -608,12 +640,15 @@ def lower_to_sciir(
 
     # Add functional observables
     for fn in blueprint.functionals:
+        _window, _ = _functional_window(fn, (-math.inf, math.inf))
         obs_drafts.append(
             RawEquationDraft(
                 target=fn.id,
                 semantics="ASSIGN",
                 expr_text=fn.target,
                 reduction=_REDUCTION_MAP[fn.op],
+                window=_window,
+                fold="abs" if fn.op == "peak_abs" else None,
             )
         )
 

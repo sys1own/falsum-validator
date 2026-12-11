@@ -30,6 +30,7 @@ from hypo_verify.nl.contracts import (
     IntentSymbol,
 )
 from hypo_verify.nl.core_schema import CoreQuantity, IntentCore
+from hypo_verify.nl.extrema import GLOBAL_OPS, ExtremumError, bind_global_functional
 
 _ROLE_MAP = {
     "parameter": "constant",
@@ -239,13 +240,35 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
 
     # ---- functionals ----
     functionals: list[IntentFunctional] = []
+    global_functionals = [f for f in core.functionals if f.op in GLOBAL_OPS]
     for f in core.functionals:
+        if f.op in GLOBAL_OPS:
+            continue  # certified and bound as a sealed constant below, once the claims that read it are known
         op = _FUNCTIONAL_OP_MAP.get(f.op)
         if op is None:
             raise AssemblyError(f"functional {f.name!r} op {f.op!r} is not carried by invar.intent.v1 yet")
         target = resolve_alias(f"functionals:{f.name}", f.target, allow_rewrite=True)
         functionals.append(IntentFunctional(
             id=f.name, op=op, target=target.strip(), window_low=f.window_low.strip(), window_high=f.window_high.strip()))
+
+    # ---- certified global extrema (bound as sealed constants; the claim picks the favourable end of the bracket) ----
+    claim_predicates = [f"{c.lhs.strip()} {c.op} {c.rhs.strip()}".strip() if c.op else c.lhs.strip()
+                        for c in core.claims if c.role == "HYPOTHESIS_CLAIM"]
+    for f in global_functionals:
+        try:
+            bound = bind_global_functional(core, f, claim_predicates)
+        except ExtremumError as exc:
+            raise AssemblyError(str(exc)) from exc
+        symbols.append(IntentSymbol(
+            name=f.name, role="constant", unit=bound.unit, value_expr=repr(bound.value), domain_low="", domain_high="",
+            positivity="unspecified", discrete_values=[], provenance="derived",
+            description=f"certified global {bound.mode} of {f.target.strip()}"))
+        box_text = ", ".join(f"{n} in [{lo:g}, {hi:g}]" for n, lo, hi in bound.box)
+        add_ledger(f.name, f"{f.name} is the global {bound.mode} of {f.target.strip()} over {box_text}: certified bracket "
+                           f"[{bound.lower!r}, {bound.upper!r}] from interval branch-and-bound ({bound.boxes_evaluated} boxes); the {bound.side} "
+                           f"bound {bound.value!r} is used because it is the end most favourable to the stated claim.",
+                   "certified_global_extremum")
+        notes.append(f"global_{bound.mode}:{f.name}:{bound.side}")
 
     # ---- claims (verbatim: the Claim Lock depends only on these fields) ----
     claims: list[IntentClaim] = []

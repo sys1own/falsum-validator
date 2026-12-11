@@ -128,7 +128,7 @@ def allen_eggers_model(identifier,*,kilometers=False):
     cutoff = "cutoff" if kilometers else "v_threshold"
     bounds[cutoff] = [2000/scale,2000/scale]
     equations = {v:f"{v0}*exp(-{a}*exp(-{h}/{H}))",v2:f"{v}*{v}"}
-    code = f"import math\ndef simulation_step(buf,dt):\n    buf.data[4] = buf.data[2]*math.exp(-buf.data[3]*math.exp(-buf.data[0]/buf.data[1]))\n    buf.data[5] = buf.data[4]*buf.data[4]\n"
+    code = "import math\ndef simulation_step(buf,dt):\n    buf.data[4] = buf.data[2]*math.exp(-buf.data[3]*math.exp(-buf.data[0]/buf.data[1]))\n    buf.data[5] = buf.data[4]*buf.data[4]\n"
     bp = blueprint(identifier,equations,bounds,[15000/scale,7000/scale,8000/scale,.5,0,0,2000/scale],f"{v} > {cutoff}",controls=(h,H,v0,a,cutoff),mechanism=(a,),code=code,
         units=f"{h},{H} are in {'km' if kilometers else 'm'}; {v0},{v},{cutoff} in {'km/s' if kilometers else 'm/s'}; {v2} in squared velocity units; {a} dimensionless.")
     for slot in bp.ihcg_evidence["evidence"]["slots"]:

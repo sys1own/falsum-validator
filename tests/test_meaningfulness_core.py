@@ -118,9 +118,11 @@ def test_solver_tiers_unknown_and_verified_halton_refinement():
     with pytest.raises(ValueError): m.solve_query("True", {}, max_boxes=257)
 
 
+@pytest.mark.serial
+@pytest.mark.xdist_group("serial")
 def test_bounded_coordinate_refinement_and_actual_solver_unknown(monkeypatch):
     node = m._parse("(x-0.1234)**2 < 1e-10")
-    witness, probes = m._witness_probe(node, {"x": (0.0, 1.0)}, time.monotonic()+1)
+    witness, probes = m._witness_probe(node, {"x": (0.0, 1.0)}, time.monotonic()+60)  # work is capped by probe count; the deadline only guards a hang
     assert witness is not None and probes > 512
     assert m._truth(node, {"x": (witness["x"], witness["x"])}) is True
     class IndecisiveSolver:

@@ -14,7 +14,7 @@ from typing import Mapping, Sequence
 
 from hypo_verify import _native
 
-_FUNCS = frozenset({"exp", "log", "sqrt"})  # the native certificate Jacobian differentiates exactly these
+_FUNCS = frozenset({"exp", "log", "sqrt", "sin", "cos", "tanh", "erf"})  # the native certificate Jacobian differentiates exactly these
 _MAX_INT_POW = 16
 
 
@@ -89,3 +89,9 @@ def certified_global_extremum(
     if not (math.isfinite(lo) and math.isfinite(hi)):
         return GlobalExtremum(mode, lo, hi, False, bool(r["budget_exhausted"]), int(r["boxes_evaluated"]), arg)
     return GlobalExtremum(mode, lo, hi, bool(r["converged"]), bool(r["budget_exhausted"]), int(r["boxes_evaluated"]), arg)
+
+
+# The NL layer may not import this module (layer DAG), so it receives the certified optimiser by registration.
+from hypo_verify.nl.extrema import register_extremum_oracle  # noqa: E402
+
+register_extremum_oracle(certified_global_extremum)

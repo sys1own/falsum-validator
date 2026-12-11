@@ -384,12 +384,24 @@ class CanonicalSignatureEngine:
             if time.monotonic() >= deadline: raise CanonicalizationError("canonical coordinate budget exhausted")
             order = [s for part in parts for s in part]
             pivots, free, basis = _rref_basis(tags, order)
-            if any(not tags[order[p]]["positive"] for p in pivots): raise CanonicalizationError("positive repeating quantities required")
+            # A dimension carried only by sign-indefinite quantities (an oscillating displacement) admits no positive
+            # repeating set, hence no Pi reduction. The dimensioned chart keeps every symbol as its own SI-normalised
+            # coordinate (point-valued ones as their exact value): strictly finer than the reduced chart, so it can only
+            # split classes, never merge two systems that differ.
+            dimensioned = (any(not tags[order[p]]["positive"] for p in pivots)
+                           or any(j in free and basis[free.index(j)][j] != 1 and not tags[order[j]]["positive"] for j in range(len(order))))
             replacements = {}
-            for j, symbol in enumerate(order):
+            if dimensioned:
+                point = [ihcg.omega[s][0] == ihcg.omega[s][1] for s in order]
+                pivots, free = [j for j, v in enumerate(point) if v], [j for j, v in enumerate(point) if not v]
+                basis = [[1 if k == j else 0 for k in range(len(order))] for j in free]
+                for j, symbol in enumerate(order):
+                    value = f"pi{free.index(j)}" if j in free else f"({Fraction(str(ihcg.omega[symbol][0]))})"
+                    p, q = tags[symbol]["unit_scale"]; replacements[symbol] = m._parse(f"({value})*({q}/{p})")
+            else:
+              for j, symbol in enumerate(order):
                 if j in free:
                     index = free.index(j); degree = basis[index][j]
-                    if degree != 1 and not tags[symbol]["positive"]: raise CanonicalizationError("positive radical coordinate required")
                     value = f"pi{index}" if degree == 1 else f"pi{index}**(1/{degree})"
                 else: value = "1"
                 p, q = tags[symbol]["unit_scale"]; replacements[symbol] = m._parse(f"({value})*({q}/{p})")
@@ -418,7 +430,7 @@ class CanonicalSignatureEngine:
             normalized_claims = tuple(sorted(predicate(m._parse(expr)) for expr in claims))
             normalized_governing = tuple(sorted(predicate(m._parse(expr)) for expr in governing))
             environment = tuple(sorted(predicate(m._parse(expr)) for expr in assumptions if expr != "True"))
-            chart = m._json({"model": normalized_model, "basis": basis, "tags": [{k: v for k, v in tags[s].items() if k not in {"unit_scale", "domain"}} for s in order]})
+            chart = m._json({"model": normalized_model, "basis": basis, **({"coordinates": "dimensioned"} if dimensioned else {}), "tags": [{k: v for k, v in tags[s].items() if k not in {"unit_scale", "domain"}} for s in order]})
             domain = _pi_domain(ihcg, tags, order, pivots, free, basis, chart, environment)
             key = (normalized_model, evolution, normalized_governing, normalized_claims, domain.model_dump_json())
             if _duplicate_comparison and (best is None or key <= best[0]):

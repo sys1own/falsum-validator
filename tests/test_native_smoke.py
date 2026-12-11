@@ -1,6 +1,6 @@
 """Smoke tests for the Rust `_native` extension: symbol manifest plus one behavioural check per subsystem.
 
-The manifest pins exactly the 33 functions and 2 classes the Python layers call (spec section 2.8); a missing or
+The manifest pins exactly the 34 functions and 2 classes the Python layers call (spec section 2.8); a missing or
 extra symbol means the crate and the Python call sites have drifted apart.
 """
 from __future__ import annotations
@@ -22,7 +22,7 @@ EXPECTED_FUNCTIONS = {
     "py_domain_commit_raw", "py_expr_canonicalize", "py_expr_parse", "py_expr_render", "py_function_registry_spec",
     "py_jcs_canonicalize", "py_parse_sci_expr", "py_scope_check_sci_ir", "py_solve_sciir_fixed_point",
     "py_solve_sciir_mc", "py_solve_sciir_ode", "py_solve_sciir_sweep", "py_validate_mprk22_alpha",
-    "py_verify_observational_purity", "seal_sciir_ihcg",
+    "py_verify_observational_purity", "py_windowed_trajectory_peak", "seal_sciir_ihcg",
 }
 
 
@@ -36,7 +36,7 @@ def test_symbol_manifest_is_exact():
     functions = names - classes
     assert classes == EXPECTED_CLASSES
     assert functions == EXPECTED_FUNCTIONS
-    assert len(functions) == 33 and len(classes) == 2
+    assert len(functions) == 34 and len(classes) == 2
     assert all(callable(getattr(native, n)) for n in names)
 
 

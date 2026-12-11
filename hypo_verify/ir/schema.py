@@ -203,7 +203,7 @@ class ExprSym(BaseModel):
 class ExprUnary(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: Literal["unary"] = "unary"
-    op: Literal["neg", "abs", "exp", "log", "sqrt", "sin", "cos", "tanh", "step"]
+    op: Literal["neg", "abs", "exp", "log", "sqrt", "sin", "cos", "tanh", "erf", "step"]
     arg: "ExprNode"
 
 
@@ -267,12 +267,15 @@ class EquationSpec(BaseModel):
     source_text: str = ""
     reduction: Optional[Literal["TRAJECTORY_MAX", "TRAJECTORY_MIN", "TRAJECTORY_FINAL"]] = None
     semantics: Optional[EquationSemantics] = None
+    window: Optional[tuple[float, float]] = None
+    fold: Optional[Literal["abs"]] = None
 
     @model_serializer(mode="wrap")
     def _omit_default_semantics(self, handler):
         data = handler(self)
-        if self.semantics is None:
-            data.pop("semantics", None)
+        for optional in ("semantics", "window", "fold"):
+            if getattr(self, optional) is None:
+                data.pop(optional, None)
         return data
 
 
@@ -475,6 +478,16 @@ class RawEquationDraft(BaseModel):
     expr_text: str
     reduction: Optional[Literal["TRAJECTORY_MAX", "TRAJECTORY_MIN", "TRAJECTORY_FINAL"]] = None
     semantics: EquationSemantics | None = None
+    window: Optional[tuple[float, float]] = None
+    fold: Optional[Literal["abs"]] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_default_window(self, handler):
+        data = handler(self)
+        for optional in ("window", "fold"):
+            if getattr(self, optional) is None:
+                data.pop(optional, None)
+        return data
 
 
 class RawObligationDraft(BaseModel):

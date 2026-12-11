@@ -579,12 +579,8 @@ impl Value {
                 if args[1].dimension.iter().any(|x| *x != Rational::ZERO) {
                     return Err("dimensionful exponent".into());
                 }
-                if e.d != 1 && args[0].dimension.iter().any(|x| *x != Rational::ZERO) {
-                    return Err(
-                        "dimensionful rational powers require symbolic unit-root normalization"
-                            .into(),
-                    );
-                }
+                // Exact rational exponents of dimensional bases scale the Q^7 dimension vector below; the exponent itself
+                // must be a constant rational (checked above), so irrational or variable powers still fail closed.
                 if e.n < 0 && !args[0].known_nonzero() {
                     return Err("negative powers require a domain-proven nonzero base".into());
                 }
@@ -601,15 +597,22 @@ impl Value {
             }
             "sqrt" | "safe_sqrt" => {
                 need(1)?;
-                if args[0].dimension.iter().any(|x| *x != Rational::ZERO) {
-                    return Err(
-                        "dimensionful radicals require symbolic unit-root normalization".into(),
-                    );
-                }
-                Ok(Self::scalar(Polynomial::atom(format!(
+                let half = Rational::new(1, 2)?;
+                let dimension = args[0]
+                    .dimension
+                    .iter()
+                    .map(|x| x.mul(half))
+                    .collect::<Result<Vec<_>>>()?;
+                let mut value = Self::scalar(Polynomial::atom(format!(
                     "(safe_sqrt {})",
                     args[0].form.text()
-                ))))
+                )));
+                // Unit-root normalization: the root of a dimensional radicand carries exactly half its exponents (exact
+                // Q^7 halving, so odd exponents become half-integers instead of being rejected).
+                value.dimension = dimension;
+                value.positive = args[0].positive;
+                value.bounds = None;
+                Ok(value)
             }
             "abs" | "fabs" => {
                 need(1)?;
@@ -761,6 +764,7 @@ pub(crate) fn canonical_system(
             break;
         }
     }
+    let final_colors = colors.clone();
     let mut cells = BTreeMap::<String, Vec<String>>::new();
     for (s, c) in colors {
         cells.entry(c).or_default().push(s);
@@ -959,6 +963,47 @@ pub(crate) fn canonical_system(
                 }
             }
         }
+    }
+    // NF-08(c): a dimension carried only by sign-indefinite quantities (e.g. a displacement that oscillates through
+    // zero) admits no positive repeating set, so no Pi reduction exists. Fall back to the SI-normalised *dimensioned*
+    // coordinate form, which is strictly finer than the reduced one (it can only split classes, never merge them), and
+    // only when the colour refinement already separates every symbol, so no symmetry search is needed.
+    if best.is_none()
+        && last_err.as_deref().map_or(false, |e| e.contains("positive repeating quantities"))
+        && final_colors.values().collect::<std::collections::BTreeSet<_>>().len() == final_colors.len()
+    {
+        let variables = symbols
+            .iter()
+            .map(|(s, t)| {
+                Ok((
+                    s.clone(),
+                    Value {
+                        form: Polynomial::atom(s.clone())
+                            .scale(Rational::new(t.unit_scale[1] as i128, t.unit_scale[0] as i128)?)?,
+                        dimension: t
+                            .si_dim
+                            .iter()
+                            .map(|&x| Rational::new(x as i128, 1))
+                            .collect::<Result<_>>()?,
+                        positive: t.positive,
+                        bounds: symbol_bounds(t),
+                    },
+                ))
+            })
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        let mut equations = Vec::new();
+        for e in &exprs {
+            let v = Value::lower(e, &variables)?;
+            let text = Expr::parse(&v.form.residual()?.text())?.colored_text(&final_colors, "");
+            equations.push((v.dimension, text));
+        }
+        equations.sort();
+        let mut tags: Vec<_> = symbols
+            .iter()
+            .map(|(s, t)| (final_colors[s].clone(), format!("{:?}:{:?}:{}:{}", t.role, t.si_dim, t.positive, t.semantic_tag)))
+            .collect();
+        tags.sort();
+        best = Some(serde_json::to_string(&("dimensioned-unreduced", tags, equations)).map_err(|e| e.to_string())?);
     }
     let canonical_system = match best {
         Some(b) => b,
@@ -1291,15 +1336,37 @@ mod tests {
             symbols,
         };
         assert!(canonical_system(&[eq.clone()], 64).is_ok());
-        for expression in ["(safe_exp x)", "(/ x 0)", "(+ x 1)", "(sqrt x)", "missing"] {
+        // Unit-root normalization: a dimensional radical is exact (dimension halves), so `sqrt x` alone is fine, but
+        // mixing it with an undivided `x` (dimension 1/2 vs 1) is an additive dimensional mismatch and still fails closed.
+        for expression in ["(safe_exp x)", "(/ x 0)", "(+ x 1)", "(+ (sqrt x) x)", "(safe_exp (sqrt x))", "missing"] {
             let bad = TaggedCselEq {
                 expr: expression.into(),
                 ..eq.clone()
             };
             assert!(canonical_system(&[bad], 64).is_err(), "{expression}");
         }
+        for expression in ["(- (sqrt x) (sqrt reference))", r#"{"kind":"binary","op":"-","left":{"kind":"binary","op":"^","left":{"kind":"symbol","name":"x"},"right":{"kind":"literal","value":0.25}},"right":{"kind":"binary","op":"^","left":{"kind":"symbol","name":"reference"},"right":{"kind":"literal","value":0.25}}}"#, "(- (* (sqrt x) (sqrt x)) reference)"] {
+            let good = TaggedCselEq { expr: expression.into(), ..eq.clone() };
+            let r = canonical_system(&[good], 64); assert!(r.is_ok(), "{expression}: {:?}", r.err());
+        }
         assert!(canonical_system(&[], 64).is_ok());
         assert!(canonical_system(&[], 0).is_err());
+        // sign-indefinite length-only quantities: no positive repeating set, so the dimensioned fallback applies
+        let signed = |name: &str, dim: [i8; 7], positive: bool| {
+            (name.to_string(), CanonicalSymbol {
+                role: WireRole::DynamicState, si_dim: dim, semantic_tag: 0, unit_scale: [1, 1], positive, domain: None })
+        };
+        let build = |a: &str, b: &str, k: &str| TaggedCselEq {
+            expr: format!("(- (* {k} {a}) {b})"),
+            symbols: BTreeMap::from([signed(a, [0, 1, 0, 0, 0, 0, 0], false), signed(b, [0, 1, 0, 0, 0, 0, 0], false), {
+                let mut t = signed(k, [0; 7], true);
+                t.1.role = WireRole::ControlParam;
+                t
+            }]),
+        };
+        let first = canonical_system(&[build("x", "v", "k")], 64).unwrap().canonical_system;
+        let renamed = canonical_system(&[build("p", "q", "r")], 64).unwrap().canonical_system;
+        assert!(first.contains("dimensioned-unreduced") && first == renamed);
         let unguarded = TaggedCselEq {
             expr: "(/ x x)".into(),
             symbols: BTreeMap::from([(

@@ -244,6 +244,7 @@ _SCIIR_UNARY_TO_FN = {
     "sin": "sin",
     "cos": "cos",
     "tanh": "tanh",
+    "erf": "erf",
     "step": "step",
 }
 _FN_TO_SCIIR_UNARY = {v: k for k, v in _SCIIR_UNARY_TO_FN.items()}

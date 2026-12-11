@@ -8,6 +8,8 @@ from trap_control_cases import blueprint,oregonator_model,run_case
 from hypo_verify.research.scientific_integrity import validate_observables
 
 
+@pytest.mark.serial
+@pytest.mark.xdist_group("serial")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bound,locked",[(2.9,False),(2.8,True)])
 async def test_1a_nonlinear_entailment_lock(tmp_path,bound,locked):

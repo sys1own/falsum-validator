@@ -505,7 +505,8 @@ def verify_claim_fidelity(
             ))
 
     # Check threshold coverage for explicit prompt claim clauses
-    all_hyp_text = " ".join(str(ob.get("expression") or "") for ob in hyp_obs)
+    from ..ir.provenance import collapse_exact_decimal_ratios
+    all_hyp_text = " ".join(collapse_exact_decimal_ratios(str(ob.get("expression") or "")) for ob in hyp_obs)
     hyp_nums = [_to_float(m.group(0)) for m in re.finditer(_NUM_RE, all_hyp_text)]
     for clause in ledger.claim_clauses:
         if clause_implied_by_domain(clause, box):
