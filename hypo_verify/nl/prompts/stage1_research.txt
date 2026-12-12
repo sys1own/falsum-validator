@@ -54,7 +54,7 @@ For claims about all times, peaks, minima or time windows, name the trajectory q
 (minimum, maximum or final value of which state).
 A claim about the PROBABILITY of an event over random draws (or the difference of two such probabilities) is a
 HYPOTHESIS_CLAIM. Derive each independent trial's success probability in closed form, and treat a count of identical
-independent trials as ONE Binomial(n, p) draw. Do not write a sum over trials: the engine has no indexed sums.
+independent trials as ONE Binomial(n, p) draw. If no closed form exists, a sum over a literal number of trials with a parenthesised body is allowed; never a product, binomial coefficient or factorial.
 
 ## 5. Assumptions Ledger
 Every value or mechanism the user did not supply, with its scientific basis.

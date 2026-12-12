@@ -170,3 +170,23 @@ No live run compiled; each draw failed at a different stage. What the five draws
 Draws 2 to 4 were verified live to pass the stage their fix targets; the fixes for 3 and 4 were not re-verified on a later draw.
 The advisory target therefore compiles and gets a certified interval offline (exact analytic ground truth enclosed) but is not yet
 demonstrated end to end on a live model draw.
+
+## Item 4 (built): unrolling literal-bound sums
+
+`nl/sum_unroll.py`, applied in `assemble_blueprint` to every equation right-hand side. `sum_{i=a}^{b} (body)` becomes the exact
+parenthesised sum of its terms before compilation.
+
+- **Soundness rules (all fail closed, with the rule in the re-ask message):** the body must be parenthesised (where an unparenthesised
+  body ends is ambiguous in print); bounds are integers, declared integer parameters, or integer arithmetic over those and enclosing
+  indices (evaluated by an `ast` walker, no `eval`); empty ranges, more than 64 terms per sum, more than 512 after nesting, and
+  unreadable forms are refused; the index is replaced only as a whole identifier (`x_i` is never touched).
+- **Independence:** a random call inside the body is repeated once per term and `draw_streams` gives each copy its own stream, so the
+  terms are independent draws (checked: 16 unrolled Bernoulli(0.3) trials give E[C^2] = 26.4, not the 76.8 of one shared draw).
+- **What this is not:** the typed-edit repair framework (`repair2`) works on LLM-written scripts over the legacy blueprint and cannot
+  express the structural rewrite, so this is a deterministic assembly pass, not a repair edit. It does NOT make `binom_pmf` or
+  `comb` available: the draw-5 form (an exact pmf convolution) is still refused with the rule. The enabled form is the sum of
+  independent comparator draws, which needs no closed-form probability.
+- **Evidence:** the 16-comparator array written as four sums of 16 explicit `step(s + sigma * rand_normal01() - theta)` terms
+  compiles offline and gets a certified interval enclosing the analytic gain 0.8942 (`tests/nl/test_sum_unroll.py`).
+- **Not live-verified:** whether a live Stage 2 draw chooses this form (or `Binomial`) reliably is untested; no live prompt was run
+  after this change.
