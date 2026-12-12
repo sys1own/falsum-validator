@@ -44,7 +44,9 @@ RULES
    never a verified verdict. A count of identical independent trials is ONE Binomial(n, p) random_var when p has a closed form;
    otherwise write it as an explicit sum with integer-literal bounds and a PARENTHESISED body, each term drawing independently:
    C = sum_{i=1}^{M} (step(s + sigma * rand_normal01() - theta)), M a declared integer parameter (at most 64 terms per sum).
-   Never write a product, binomial coefficient, factorial or a sum with a symbolic bound.
+   comb(n, k) and binom_pmf(k, n, p) take integer k and n (a literal, a declared integer parameter, or a sum index; n <= 64) and are
+   exact. An exact two-array pmf convolution fits about 11 trials; beyond that use Binomial or the sum of draws. Never write a
+   product over an index, a factorial or a sum with a symbolic bound.
 5. claims: lhs, op and rhs state ONE comparison exactly as the user wrote it: numbers, comparator and threshold are
    never altered, converted or dropped. source_quote is copied character for character from the original prompt and
    contains the claim wording and every number used. If no such quote exists use role REQUESTED_QUANTITY. A yes/no or

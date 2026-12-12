@@ -27,7 +27,7 @@ def test_bounds_may_be_declared_integer_constants_and_outer_indices():
 
 
 @pytest.mark.parametrize("bad", [
-    "sum_{i=1}^{4} i * x",            # unparenthesised body: where it ends is ambiguous
+    "sum_{i=1}^{4} i + x",            # unparenthesised body followed by more terms: where it ends is ambiguous
     "sum_{i=1}^{n} (i)",              # symbolic bound
     "sum_{i=1}^{2.5} (i)",            # non-integer bound
     "sum_{i=1}^{65} (i)",             # over the per-sum limit
@@ -95,3 +95,116 @@ def test_a_stochastic_resonance_array_written_as_sixteen_explicit_comparators_ge
     [ev] = result.statistical_evidence["claims"]
     truth = _exact_discrimination(0.20) - _exact_discrimination(0.02)
     assert ev["verdict"] == "SUPPORTED" and ev["interval"][0] <= truth <= ev["interval"][1]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# comb / binom_pmf: exact expansion into integer powers (no new primitive in the trusted path)
+# ---------------------------------------------------------------------------------------------------------------------
+import math  # noqa: E402
+
+from hypo_verify.nl.sum_unroll import expand_binomials, lower_combinatorics  # noqa: E402
+
+
+def _eval(expr: str) -> float:
+    ir = _compile([q("G", "1", "observable", "", low="-1e30", high="1e30"), q("R", "1", "observable", "", low="0", high="1")],
+                  [eq("g", "algebraic_explicit", "G", expr), eq("r", "algebraic_explicit", "R", "rand_uniform01()")])
+    return _slot_mean(_with(ir, 4), "G")
+
+
+@pytest.mark.parametrize("n, k", [(0, 0), (5, 2), (16, 8), (40, 17), (64, 32), (6, 7), (6, -1)])
+def test_comb_is_the_exact_integer_and_zero_outside_the_range(n, k):
+    assert expand_binomials(f"comb({n}, {k})") == f"({math.comb(n, k) if 0 <= k <= n else 0})"
+
+
+@pytest.mark.parametrize("k, n, p", [(0, 4, 0.3), (2, 4, 0.3), (4, 4, 0.9), (7, 16, 0.4), (3, 3, 1.0), (0, 5, 0.0)])
+def test_binom_pmf_expands_to_the_exact_probability_mass(k, n, p):
+    got = _eval(expand_binomials(f"binom_pmf({k}, {n}, {p})"))
+    assert got == pytest.approx(math.comb(n, k) * p**k * (1 - p) ** (n - k), rel=1e-12, abs=1e-15)
+
+
+def test_binom_pmf_of_an_unrolled_index_and_a_declared_constant():
+    text, _ = unroll_sums("sum_{k=0}^{M} (binom_pmf(k, M, 0.25))", {"M": 6})
+    assert _eval(expand_binomials(text, {"M": 6})) == pytest.approx(1.0, abs=1e-12)  # a pmf sums to one
+
+
+def _exact_gain(m: int, s1: float, s2: float, sigma: float) -> float:
+    phi = lambda x: 0.5 * (1 + math.erf(x / math.sqrt(2)))  # noqa: E731
+    a, b = 1 - phi((0.5 - s1) / sigma), 1 - phi((0.5 - s2) / sigma)
+    pmf = lambda k, p: math.comb(m, k) * p**k * (1 - p) ** (m - k)  # noqa: E731
+    return sum(pmf(k, b) * sum(pmf(j, a) for j in range(k)) for k in range(m + 1))
+
+
+def test_the_exact_pmf_convolution_matches_the_analytic_probability():
+    """P(C2 > C1) for two independent binomial counts, written the way a model writes it (nested sums, empty inner sum at k=0)."""
+    m = 6
+    pe = lambda s: f"(1 - normal_cdf((0.5 - {s}) / 0.2))"  # noqa: E731
+    expr = f"sum_{{k=0}}^{{M}} binom_pmf(k, M, {pe(0.40)}) * sum_{{j=0}}^{{k-1}} binom_pmf(j, M, {pe(0.25)})"
+    text, _ = unroll_sums(expr, {"M": m})
+    assert _eval(expand_binomials(text, {"M": m})) == pytest.approx(_exact_gain(m, 0.25, 0.40, 0.2), rel=1e-9)
+
+
+@pytest.mark.parametrize("bad, match", [
+    ("comb(65, 3)", "outside"),
+    ("comb(5)", "takes"),
+    ("binom_pmf(1, 5)", "takes"),
+    ("binom_pmf(k, 5, 0.5)", "integer"),
+    ("comb(2.5, 1)", "integer"),
+])
+def test_binomial_calls_fail_closed_with_the_rule(bad, match):
+    with pytest.raises(SumUnrollError, match=match):
+        expand_binomials(bad)
+
+
+def test_an_ambiguous_unparenthesised_body_is_refused_but_an_unambiguous_one_is_read():
+    with pytest.raises(SumUnrollError, match="ambiguous"):
+        unroll_sums("sum_{i=1}^{3} f(i) + 2")
+    assert unroll_sums("sum_{i=1}^{3} f(i) * 2")[1] == 3
+    assert unroll_sums("2 * (sum_{i=1}^{2} i) + 1")[0].endswith("+ 1")  # an unmatched ')' ends the body
+
+
+def test_a_nested_sum_that_is_empty_at_an_outer_index_is_zero_but_a_literal_empty_range_is_refused():
+    assert unroll_sums("sum_{k=0}^{2} (sum_{j=0}^{k-1} (1))")[0].count("(0)") >= 1
+    with pytest.raises(SumUnrollError, match="empty"):
+        unroll_sums("sum_{j=2}^{1} (1)")
+
+
+def test_probability_expressions_are_hoisted_once_and_deduplicated():
+    qs = [q("M", "1", "parameter", "4"), q("P", "1", "observable", "", low="0", high="1")]
+    rhs = "sum_{k=0}^{M} binom_pmf(k, M, (1 - normal_cdf((0.5 - 0.4) / 0.2))) * sum_{j=0}^{k-1} binom_pmf(j, M, (1 - normal_cdf((0.5 - 0.25) / 0.2)))"
+    out, notes = lower_combinatorics(IntentCore.model_validate(core(quantities=qs, equations=[eq("p", "algebraic_explicit", "P", rhs)],
+                                                                     functionals=[], archetype_hint="", question_kind="COMPUTE", claims=[])))
+    hoisted = [x for x in out.quantities if x.name.startswith("BPR_")]
+    assert len(hoisted) == 2 and "hoisted_quantities:2" in notes and all(x.unit == "1" and x.role == "derived" for x in hoisted)
+    assert "normal_cdf" not in next(e.rhs for e in out.equations if e.lhs == "P")  # written once, in the hoisted equation
+
+
+def test_an_exact_convolution_too_large_for_the_engine_is_refused_with_the_alternative():
+    qs = [q("M", "1", "parameter", "16"), q("P", "1", "observable", "", low="0", high="1")]
+    rhs = "sum_{k=0}^{M} binom_pmf(k, M, 0.4) * sum_{j=0}^{k-1} binom_pmf(j, M, 0.2)"
+    with pytest.raises(AssemblyError, match="Binomial"):
+        assemble_blueprint(IntentCore.model_validate(core(quantities=qs, equations=[eq("p", "algebraic_explicit", "P", rhs)],
+                                                          functionals=[], archetype_hint="", question_kind="COMPUTE", claims=[])))
+
+
+def test_the_exact_route_computes_the_certified_value_but_does_not_grade_the_claim():
+    """Engine limit, locked so a change is noticed: a claim whose obligation inlines hundreds of pmf coefficients is not grounded in
+    the prompt's numbers, and fixed-value claims are not falsified at all, so the run is a computation with certified enclosures."""
+    m = 8
+    prompt = ("An array of M = 8 identical 1-bit threshold comparators with hard threshold 0.50 V measures two sub-threshold DC signals, "
+              "s1 = 0.25 V and s2 = 0.40 V. Does increasing per-sensor RMS noise tenfold from 0.02 V to 0.20 V increase the single-shot "
+              "discrimination probability P(C(s2) > C(s1)) by at least +0.50?")
+    quote = "increase the single-shot discrimination probability P(C(s2) > C(s1)) by at least +0.50"
+
+    def conv(sigma: float) -> str:
+        pe = lambda s: f"(1 - normal_cdf((0.5 - {s}) / {sigma}))"  # noqa: E731
+        return f"sum_{{k=0}}^{{M}} binom_pmf(k, M, {pe(0.40)}) * sum_{{j=0}}^{{k-1}} binom_pmf(j, M, {pe(0.25)})"
+
+    resp = core(scientific_domain="ENGINEERING_CTRL", problem_summary="stochastic resonance threshold array, exact", archetype_hint="",
+                question_kind="POLAR",
+                quantities=[q("M", "1", "parameter", str(m)), q("P_lo", "1", "observable", "", low="0", high="1"),
+                            q("P_hi", "1", "observable", "", low="0", high="1")],
+                equations=[eq("p_lo", "algebraic_explicit", "P_lo", conv(0.02)), eq("p_hi", "algebraic_explicit", "P_hi", conv(0.20))],
+                functionals=[], claims=[claim("P_hi - P_lo", ">=", "0.50", quote, "1", quantifier="point_eval", time_scope="none")])
+    result = asyncio.run(_run_result(prompt, _core_calls(resp)))
+    assert type(result).__name__ == "ResearchRunState" and _result_verdict(result) == "COMPUTED_NO_CLAIM"
+    assert f"{_exact_gain(m, 0.25, 0.40, 0.20):.6g}" in result.report  # the exact P_hi, to the report's six digits

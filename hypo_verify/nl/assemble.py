@@ -33,7 +33,7 @@ from hypo_verify.nl.contracts import (
 from hypo_verify.nl.core_schema import CoreQuantity, IntentCore
 from hypo_verify.nl.contrast import ContrastError, indicator_symbol, plan_contrast
 from hypo_verify.nl.extrema import GLOBAL_OPS, ExtremumError, bind_global_functional
-from hypo_verify.nl.sum_unroll import SumUnrollError, has_indexed_sum, unroll_sums
+from hypo_verify.nl.sum_unroll import SumUnrollError, lower_combinatorics
 
 _ROLE_MAP = {
     "parameter": "constant",
@@ -192,6 +192,13 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
     alias_rewrites: list[tuple[str, str, str]] = []
     unresolved: list[tuple[str, str]] = []
 
+    # ---- literal-bound sums and comb / binom_pmf become explicit exact terms (hoisted into derived quantities) ----
+    try:
+        core, comb_notes = lower_combinatorics(core)
+    except SumUnrollError as exc:
+        raise AssemblyError(str(exc)) from exc
+    notes.extend(comb_notes)
+
     # ---- symbols ----
     symbols: list[IntentSymbol] = []
     ledger: list[IntentAssumption] = []
@@ -275,8 +282,6 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
 
     # ---- equations ----
     equations: list[IntentEquation] = []
-    integer_constants = {q.name: int(q.value_expr) for q in core.quantities
-                         if q.role in ("parameter", "constant") and re.fullmatch(r"-?\d+", (q.value_expr or "").strip())}
     for e in core.equations:
         if e.lhs.strip() in random_samplers:
             # a random_var is defined by its `distribution` alone; an equation that only restates that same distribution is
@@ -287,14 +292,6 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
                 continue
         eq_id = _unique(_ident(e.name if e.name.startswith("eq_") else f"eq_{e.name}", "eq"), used_eq_ids)
         lhs = e.lhs
-        if has_indexed_sum(e.rhs):
-            # a short sum with literal bounds and a parenthesised body is exactly its explicit terms; anything else is refused with the rule
-            try:
-                unrolled, n_terms = unroll_sums(e.rhs, integer_constants)
-            except SumUnrollError as exc:
-                raise AssemblyError(f"equation {e.name!r}: {exc}") from exc
-            e = e.model_copy(update={"rhs": unrolled})
-            notes.append(f"unrolled_sum:{e.name}:{n_terms}_terms")
         if e.form in ("algebraic_explicit", "fixed_point_map") and lhs.strip() not in declared_names:
             # an equation target that is not declared is a typed-repair matter, never silently declared here
             unresolved.append((eq_id, lhs.strip()))

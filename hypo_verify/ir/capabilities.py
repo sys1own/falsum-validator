@@ -213,13 +213,11 @@ UNSUPPORTED_CLASSES: tuple[UnsupportedClassSpec, ...] = (
         "P(expression > level), or compute a closed-form probability with normal_cdf as a requested quantity, or ask a worst-case "
         "question over a bounded interval.", "COMPUTE_ONLY"),
     UnsupportedClassSpec(
-        "INDEXED_SUMS_OR_COMBINATORICS", "Products, combinatorial counts or symbolic-bound sums",
-        "product over an index, binomial coefficients, factorials, a sum with a non-literal bound or more than 64 terms, vectors or "
-        "matrices of unknown length",
-        "An expression is one closed-form scalar formula. A sum with integer-literal bounds and a parenthesised body, "
-        "sum_{i=1}^{16} (term), is unrolled into explicit terms (at most 64 per sum); products, binomial coefficients, factorials and "
-        "symbolic bounds are not expressible. Write a fixed small number of explicit terms, or ask for the underlying per-element "
-        "probability instead.", "COMPUTE_ONLY"),
+        "INDEXED_SUMS_OR_COMBINATORICS", "Index products, factorials, symbolic-bound sums",
+        "product over an index, factorials, a sum with a non-literal bound or more than 64 terms, vectors or matrices of unknown length",
+        "An expression is one closed-form scalar formula. Sums with integer-literal bounds (sum_{i=1}^{16} (term), at most 64 terms) are "
+        "unrolled and comb(n, k) / binom_pmf(k, n, p) with integer arguments are exact; index products, factorials and symbolic bounds "
+        "are not expressible. Write a few explicit terms, or ask for the per-element probability instead.", "COMPUTE_ONLY"),
     UnsupportedClassSpec(
         "EQUILIBRIUM_VALUE_CLAIM", "Claim about the value of an equilibrium or implicit solution",
         "steady-state value, root of an implicit equation, fixed point of a map compared to a threshold",

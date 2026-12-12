@@ -190,3 +190,30 @@ parenthesised sum of its terms before compilation.
   compiles offline and gets a certified interval enclosing the analytic gain 0.8942 (`tests/nl/test_sum_unroll.py`).
 - **Not live-verified:** whether a live Stage 2 draw chooses this form (or `Binomial`) reliably is untested; no live prompt was run
   after this change.
+
+## Item 4b (built): exact `comb` / `binom_pmf` by expansion, and what it can and cannot do
+
+Rather than add `binom_pmf` / `comb` as new trusted primitives (Rust, intervals, adjoints, lowering), they are expanded at assembly
+into integer powers the certified path already holds exactly: `comb(n, k)` becomes the exact integer, and `binom_pmf(k, n, p)`
+becomes `comb(n,k) * pow(p, k) * pow(1 - (p), n - k)`. Zero Rust change, so the trusted computing base is unchanged. `k` and `n`
+must evaluate to integers (literal, declared integer parameter, or sum index; `0 <= n <= 64` so every coefficient is an exact i64);
+`k` outside `0..n` gives 0. Nested sums that are empty at an outer index (`sum_{j=0}^{k-1}` at `k = 0`) are the empty sum, 0; an empty
+range with literal bounds is refused as a typo. An unparenthesised body is read only when it extends to the end of the expression
+(or an unmatched `)`) with no top-level `+` or `-`, where every reading agrees; otherwise it is refused as ambiguous. A compound
+probability expression is hoisted once into a derived quantity (`BPR_n`, deduplicated) so it is not repeated per term.
+
+Findings (measured, `tests/nl/test_sum_unroll.py`):
+
+1. **Values are exact.** `binom_pmf` equals `math.comb * p^k * (1-p)^(n-k)` to 1e-12 relative, a pmf sums to 1, and the nested
+   convolution `P(C2 > C1)` matches the analytic value (rel 1e-9).
+2. **The 16-comparator convolution does not fit the engine.** One equation for 16 comparators is 6115 characters and its AST JSON
+   exceeds the engine's 32768-byte bound (`expression JSON exceeds 32768 byte limit`); hoisting every pmf value instead needs 70+ model
+   slots against `MAX_VARIABLES = 32`. Arrays of about 11 trials fit (M = 10 compiles; M = 12 does not). Expansion beyond 3000
+   characters is refused with the rule and the alternative (`Binomial`, or a sum of independent draws with `prob_exceed`). Raising
+   `MAX_VARIABLES` or the expression bound is a trusted-preflight decision and was NOT made.
+3. **The exact route computes but cannot grade.** For M = 8 the run reports P_hi and P_lo with certified enclosures, then ends
+   `COMPUTED_NO_CLAIM`. Two independent reasons: the obligation inlines the derived chain, so its numeric literals (coefficients)
+   are not in the prompt's quote and the claim is not grounded (`ir/provenance.py` requires the obligation's numbers to be quoted);
+   and even a trivially false fixed-value claim (`y = a*b = 6`, claim `y >= 10`) ends `INCONCLUSIVE_UNVERIFIED`, because the engine
+   falsifies by counterexample over a free domain and a fixed-parameter value has none. So there is no verdict, advisory or certified,
+   on this route; the value itself is the deliverable. This is the same limitation as `EQUILIBRIUM_VALUE_CLAIM`.
