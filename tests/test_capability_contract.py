@@ -121,7 +121,7 @@ def test_rendered_blocks_are_deterministic_frugal_and_generated_from_the_registr
         assert text == render_manifest_for_prompt(mode)
         assert all(fn_name in text for fn_name in MANIFEST.functions)
         assert all(op in text for op in (*TRAJECTORY_FUNCTIONAL_OPS, *GLOBAL_FUNCTIONAL_OPS))
-        assert len(text) // 4 <= (1380 if mode != "compiler" else 370), (mode, len(text) // 4)
+        assert len(text) // 4 <= (1560 if mode != "compiler" else 370), (mode, len(text) // 4)
     full = render_manifest_for_prompt("planner")
     assert all(t.target_id in full for t in SUPPORTED_TARGETS) and all(u.class_id in full for u in UNSUPPORTED_CLASSES)
     one = render_manifest_for_prompt("compiler", "ODE_TRAJECTORY_CLAIM")

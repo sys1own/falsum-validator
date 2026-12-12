@@ -109,8 +109,7 @@ def _advisory_notes(target_id: str | None) -> tuple[str, ...]:
     spec = get_manifest().advisory_target(target_id)
     if spec is None:
         return ()
-    return (f"Capability contract: {spec.target_id} is an advisory target. The run reports a certified statistical interval "
-            "(Clopper-Pearson, seeded replicates) but never a verified verdict.",)
+    return (f"Capability contract: {spec.target_id} is an advisory target. {spec.evidence_note}",)
 
 
 def _target_id_for_compiled(blueprint: IntentBlueprint, sciir: dict[str, Any]) -> str | None:

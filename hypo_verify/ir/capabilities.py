@@ -79,6 +79,12 @@ class AdvisoryTargetSpec:
     evidence_summary: str
     example_prompt_pattern: str
     verdict: str  # the only epistemic verdict the run can end with
+    # What each surface says about this target (kept with the spec so a second advisory target never inherits the first one's wording)
+    result_phrase: str = "a certified statistical interval"
+    prompt_line: str = ""   # planner / feasibility: what the request must look like
+    planner_rule: str = ""  # planner only: how to write the brief
+    compiler_line: str = ""  # Stage 1/2 compiler: what to declare
+    evidence_note: str = ""  # appended to the compiled plan's advisories
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -175,7 +181,40 @@ ADVISORY_TARGETS: tuple[AdvisoryTargetSpec, ...] = (
         "Seeded replicates of the sealed model, exact Clopper-Pearson intervals, a union bound over the estimands and alpha spent across "
         "a replicate schedule; reported as SUPPORTED, REFUTED or UNDECIDED statistical evidence",
         "n independent draws each succeed with probability p(x); P(count_b > count_a) differs between two settings by at least d.",
-        "COMPUTED_NO_CLAIM"),
+        "COMPUTED_NO_CLAIM",
+        prompt_line=(f"Estimands {'/'.join(ADVISORY_FUNCTIONAL_OPS)}(expression of draws, level); claim P_a - P_b >= d (one estimand per "
+                     "setting, so a contrast across settings fits) or P_a >= d; draws are independent; a count of identical trials is one "
+                     "Binomial(n, p) draw. NOT for a probability with a closed form in stated constants (a Gaussian tail "
+                     "1 - normal_cdf((x - mu)/sigma)): that is FIXED_VALUE_CLAIM_CHECK; never ask for a second estimand."),
+        planner_rule=("each estimand is P(expression > level) over declared random quantities, one per "
+                      "setting with that setting's numbers substituted, no conditional notation ('| sigma = ...'). Never mention trial or "
+                      "replicate counts or confidence levels. No separate 'contrast estimand': the contrast is only the claim, one "
+                      "sentence 'P_a - P_b >= d' over the named estimands, d verbatim. Describe the draws (each count is one "
+                      "Binomial(n, p), p a closed form) and never a closed-form pmf sum or convolution for the probability: the engine "
+                      "samples, and an exact sum for 16 trials exceeds its size limit."),
+        compiler_line=(f"Advisory MONTE_CARLO_PROBABILITY_CONTRAST (no verified verdict): Binomial(n, p) random_var, n integer 1..4096; "
+                       f"{'/'.join(ADVISORY_FUNCTIONAL_OPS)}(expression, exact level), no window; claim P_a - P_b >= d or P_a >= d."),
+        evidence_note="The run reports a certified statistical interval (Clopper-Pearson, seeded replicates) but never a verified verdict."),
+    AdvisoryTargetSpec(
+        "FIXED_VALUE_CLAIM_CHECK", "ALGEBRAIC_CLOSURE",
+        "A claim that a quantity fixed by its numeric inputs and explicit formulas (a closed-form probability, a ratio, a sum) is above, "
+        "below or equal to a threshold.",
+        ("explicit formulas with numeric inputs (no random draw, no sweep or search)", "the one quantity the claim is about",
+         "one claim with an explicit comparator and a numeric threshold", _UNITS),
+        (),
+        "The fixed inputs of the sealed model are enclosed with outward-rounded interval arithmetic and the claim is reported as HOLDS, "
+        "REFUTED or UNDECIDED with the enclosure; a claim the model entails is refused as tautological with the enclosure in the message",
+        "y = f(a, b) at stated numbers; the claim says y is below a stated threshold.",
+        "INCONCLUSIVE_UNVERIFIED",
+        result_phrase="an advisory interval check of the claim (HOLDS, REFUTED or UNDECIDED)",
+        prompt_line=("A claim about a value fixed by its inputs (a Gaussian tail 1 - normal_cdf((x - mu)/sigma), a ratio, a sum): state "
+                     "the formula and the ONE claim; no random draws, no sweep, no other quantity."),
+        planner_rule=("state the formula once, then the ONE claim with its comparator and number verbatim. Ask for no extra quantity "
+                      "(no standardised or auxiliary forms, no alternative expressions), no random draws, no sweep and no second estimand."),
+        compiler_line=("Advisory FIXED_VALUE_CLAIM_CHECK (no verified verdict): declare the inputs as parameters, the claimed quantity as "
+                       "one observable with one equation, and the claim as one comparison over that observable; no random_var, no sweep, "
+                       "no extra quantities."),
+        evidence_note="The run reports an advisory interval check of the claim (HOLDS, REFUTED or UNDECIDED) but never a verified verdict."),
 )
 
 UNSUPPORTED_CLASSES: tuple[UnsupportedClassSpec, ...] = (
@@ -342,8 +381,7 @@ def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = N
                  "Out of scope: answer REFUSED_UNSUITABLE and name the id as 'Unsupported class' for: " + "; ".join(
                      f"{u.class_id} ({u.title})" for u in m.unsupported if u.class_id != "NON_QUANTITATIVE_OR_UNFALSIFIABLE") + "."]
         adv = m.advisory_target(target_id) or m.advisory[0]
-        lines.append(f"Advisory {adv.target_id} (no verified verdict): Binomial(n, p) random_var, n integer 1..4096; "
-                     f"{'/'.join(adv.allowed_functional_ops)}(expression, exact level), no window; claim P_a - P_b >= d or P_a >= d.")
+        lines.append(adv.compiler_line)
         if spec is not None:
             lines.append(f"Target {spec.target_id} [{spec.archetype}; {'/'.join(spec.quantifier_modes)}]. Required inputs: "
                          + "; ".join(spec.required_inputs) + ". Leave a missing required input empty so the compiler asks.")
@@ -360,11 +398,7 @@ def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = N
                      "state any extremum the claim compares against as a number instead.")
     for a in m.advisory:
         lines.append(f"- {a.target_id} [{a.archetype}] ACCEPTED, ADVISORY: do NOT refuse it for lacking a verified verdict; answer "
-                     f"OPTIMAL_DIRECT and state that the result is a certified statistical interval, not a verified verdict. "
-                     f"Estimands {'/'.join(a.allowed_functional_ops)}(expression of draws, level); claim P_a - P_b >= d (one estimand per "
-                     "setting, so a contrast across settings fits) or P_a >= d; draws are independent; a count of identical trials is one Binomial(n, p) draw. "
-                     "NOT for a probability with a closed form in stated constants (a Gaussian tail 1 - normal_cdf((x - mu)/sigma)): "
-                     "write that as a formula and claim a bound on it; never ask for a second estimand.")
+                     f"OPTIMAL_DIRECT and state that the result is {a.result_phrase}, not a verified verdict. {a.prompt_line}")
     lines.append(f"Every claim target also needs: {_NUMERIC_CLAIM}; {_UNITS}.")
     lines.append(f"Allowed functions: {fns}. Constants: {', '.join(m.constants)}. Functional ops: {ops}.")
     lines.append("UNSUPPORTED CLASSES (refuse; name the class id):")
@@ -383,13 +417,9 @@ def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = N
                      "unsupported_class and, where scientifically valid, propose a reduced-order alternative for the nearest target. "
                      "If a required input is missing and cannot be assumed, use NEEDS_CLARIFICATION + missing_required_inputs. "
                      "Extra keys inside feasibility: matched_target_id, missing_required_inputs (list), unsupported_class.")
-        if m.advisory:
-            lines.append(f"FOR {m.advisory[0].target_id}: each estimand is P(expression > level) over declared random quantities, one per "
-                         "setting with that setting's numbers substituted, no conditional notation ('| sigma = ...'). Never mention trial or "
-                         "replicate counts or confidence levels. No separate 'contrast estimand': the contrast is only the claim, one "
-                         "sentence 'P_a - P_b >= d' over the named estimands, d verbatim. Describe the draws (each count is one "
-                         "Binomial(n, p), p a closed form) and never a closed-form pmf sum or convolution for the probability: the engine "
-                         "samples, and an exact sum for 16 trials exceeds its size limit.")
+        for a in m.advisory:
+            if a.planner_rule:
+                lines.append(f"FOR {a.target_id}: {a.planner_rule}")
     return "\n".join(lines)
 
 
@@ -408,6 +438,8 @@ def infer_target_id(
         return ADVISORY_TARGETS[0].target_id if has_claim and has_statistical_claim else None
     if not has_claim:
         return "COMPUTE_ONLY" if archetype == "ALGEBRAIC_CLOSURE" else None
+    if archetype == "ALGEBRAIC_CLOSURE":
+        return ADVISORY_TARGETS[1].target_id  # a claim about a value fixed by its inputs: advisory interval check, never a verified verdict
     if "boundary_threshold" in qs and archetype in ("FIXED_POINT", "PARAM_SWEEP"):
         return "FIXED_POINT_BOUNDARY"  # the equilibrium family is parametrised by its state, so it seals as a sweep
     if archetype == "FIXED_POINT":

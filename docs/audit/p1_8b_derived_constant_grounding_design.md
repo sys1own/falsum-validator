@@ -145,3 +145,15 @@ preflight, nontriviality). All four now append the advisory fixed-input claim ch
 code, the typed error and the verdict are unchanged, and any problem in the advisory leaves the message as it was. The true M = 8
 claim, refused at the claim-fidelity site, now reports "HOLDS" with the left-side enclosure (tested). The blueprint-preflight site uses
 the same helper but no fixture reaches it, so it is untested directly.
+
+## 10. Update: an advisory target for claims about a fixed value
+
+The live sweep showed the planner had no target for a claim about a fixed value (a closed-form Gaussian tail), so it labelled it
+`COMPUTE_ONLY` ("nothing is asserted"); that label reached the Stage 2 compiler, and the planner's brief failed to compile
+(`NL_UNGROUNDED_CLAIM`). `ir/capabilities.py` now has a second advisory target, `FIXED_VALUE_CLAIM_CHECK` (ALGEBRAIC_CLOSURE,
+verdict `INCONCLUSIVE_UNVERIFIED`, never a certified verdict). Each advisory target carries its own wording (`result_phrase`,
+`prompt_line`, `planner_rule`, `compiler_line`, `evidence_note`) so the two never inherit each other's text; the Monte Carlo
+wording is unchanged and a closed-form probability is explicitly sent to the new target. `infer_target_id` maps a compiled
+ALGEBRAIC_CLOSURE model that has a claim to it (a pure computation stays `COMPUTE_ONLY`). The planner is told to state the formula
+once and the one claim, with no auxiliary quantity (the brief that failed asked for a standardised deviation and an erfc form).
+Planner block 1529 tokens (limit 1560). Offline only: whether a live planner now writes a brief that compiles has not been re-run.
