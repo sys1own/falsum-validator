@@ -134,13 +134,19 @@ async def finalize_sealed_blueprint(
         if not {k for k, v in _classify_undecided.items() if v == "UNDECIDED" and str(k) not in decided}:
             _classify_undecided = None
     if any(getattr(d, "code", "") == "TAUTOLOGICAL_TARGET" for d in fidelity_diags):
+        diags = [{"code": d.code, "message": d.message, "detail": d.detail} for d in fidelity_diags]
+        extra: dict[str, Any] = {}
+        message = await _with_advisory(
+            sealed, "TAUTOLOGICAL_TARGET: TRIVIAL_DEDUCIBLE_WITHOUT_MODEL — claim is entailed without model dynamics", extra)
+        if extra:
+            diags = diags + [extra]
         raise FormalizationError([{
             "attempt": 1,
             "ok": False,
             "error_type": "TautologicalTargetError",
             "code": "TAUTOLOGICAL_TARGET",
-            "error": "TAUTOLOGICAL_TARGET: TRIVIAL_DEDUCIBLE_WITHOUT_MODEL — claim is entailed without model dynamics",
-            "diagnostics": [{"code": d.code, "message": d.message, "detail": d.detail} for d in fidelity_diags],
+            "error": message,
+            "diagnostics": diags,
         }])
     if any(getattr(d, "code", "") == "CLAIM_UNCOVERED" for d in fidelity_diags):
         raise FormalizationError([{
@@ -180,13 +186,19 @@ async def finalize_sealed_blueprint(
         run_z3_preflight=True,
     )
     if any(d.code == "PREFLIGHT_TAUTOLOGICAL" for d in preflight.diagnostics):
+        diags = [d.to_dict() for d in preflight.diagnostics]
+        extra: dict[str, Any] = {}
+        message = await _with_advisory(
+            sealed, "TAUTOLOGICAL_TARGET: TRIVIAL_DEDUCIBLE_WITHOUT_MODEL — claim holds tautologically without model dynamics", extra)
+        if extra:
+            diags = diags + [extra]
         raise FormalizationError([{
             "attempt": 1,
             "ok": False,
             "error_type": "TautologicalTargetError",
             "code": "TAUTOLOGICAL_TARGET",
-            "error": "TAUTOLOGICAL_TARGET: TRIVIAL_DEDUCIBLE_WITHOUT_MODEL — claim holds tautologically without model dynamics",
-            "diagnostics": [d.to_dict() for d in preflight.diagnostics],
+            "error": message,
+            "diagnostics": diags,
         }])
 
     if preflight.ok and not (

@@ -110,9 +110,8 @@ not match the predicate's "0.50" as text. It now grounds, and the engine treats 
 This is the correct behaviour for a grounded claim, but it removes a side benefit: the computed `P_hi`/`P_lo` values no longer appear
 for a run that states such a claim. To limit the loss, the advisory claim check (A2) is now also attached to the
 `NONTRIVIALITY_UNDECIDED` failure (it was already on one `TAUTOLOGICAL_TARGET` path), so the false claim reports
-"REFUTED (enclosure of the left side [0.765822765, 0.765822765])". A second `TAUTOLOGICAL_TARGET` path
-(`blueprint_compiler` preflight, message "TRIVIAL_DEDUCIBLE_WITHOUT_MODEL") does NOT carry the advisory yet, so the TRUE claim on this
-model reports no enclosure; that is a small follow-up. With no claim (a compute-only request) the values and real enclosures are
+"REFUTED (enclosure of the left side [0.765822765, 0.765822765])". The other `TAUTOLOGICAL_TARGET` paths
+(claim-fidelity check and blueprint preflight, message "TRIVIAL_DEDUCIBLE_WITHOUT_MODEL") now carry it too (section 9). With no claim (a compute-only request) the values and real enclosures are
 reported as before.
 
 **Consequence 2: B0 exposed a latent hole that the text mismatch had been masking.** A hand-written per-draw claim over sampled
@@ -138,3 +137,11 @@ longer be created, instead of being caught late by the nontriviality solver.
 
 Test fixtures that used a placeholder claim over a sampled quantity to build a model now use a compute-only request, which says what
 they mean. Suite: 1064 passed, 1 skipped.
+
+## 9. Update: the advisory is on every TAUTOLOGICAL_TARGET and NONTRIVIALITY_UNDECIDED site
+
+`research/sealed_plan.py` has four places that refuse a grounded claim (obligation classifier, claim-fidelity check, blueprint
+preflight, nontriviality). All four now append the advisory fixed-input claim check through one helper (`_with_advisory`); the failure
+code, the typed error and the verdict are unchanged, and any problem in the advisory leaves the message as it was. The true M = 8
+claim, refused at the claim-fidelity site, now reports "HOLDS" with the left-side enclosure (tested). The blueprint-preflight site uses
+the same helper but no fixture reaches it, so it is untested directly.

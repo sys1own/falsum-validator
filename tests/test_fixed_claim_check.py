@@ -149,3 +149,18 @@ def test_the_verdict_and_certificate_are_identical_with_and_without_the_check(mo
     assert without.claim_check is None
     assert _result_verdict(with_check) == _result_verdict(without)
     assert with_check.meaningfulness_certificate.blake3_receipt == without.meaningfulness_certificate.blake3_receipt
+
+
+def test_a_true_claim_on_the_exact_stochastic_resonance_model_reports_its_enclosure_on_the_fidelity_tautology_path():
+    """The exact M = 8 model's true claim is refused by the claim-fidelity check (a different TAUTOLOGICAL_TARGET site than y = a * b,
+    which the obligation classifier catches). The failure code and verdict are unchanged; the advisory now says it holds and by how much.
+    The blueprint-preflight site uses the same helper but is not reached by a fixture here."""
+    from tests.nl.test_sum_unroll import _SR_PROMPT, _exact_sr_core
+
+    quote = "increase the single-shot discrimination probability P(C(s2) > C(s1)) by at least +0.50"
+    resp = _exact_sr_core(8, [claim("P_hi - P_lo", ">=", "0.50", quote, "1", quantifier="point_eval", time_scope="none")], "POLAR")
+    result = asyncio.run(_run_result(_SR_PROMPT, _core_calls(resp)))
+    text = str(result.meaningfulness_certificate)
+    assert type(result).__name__ == "ResearchPlanningFailure" and _result_verdict(result) == "INCONCLUSIVE_UNVERIFIED"
+    assert "TAUTOLOGICAL_TARGET" in text and "advisory claim check, not a verdict" in text and "HOLDS" in text
+    assert "VERIFIED_" not in text.replace("INCONCLUSIVE_UNVERIFIED", "")
