@@ -277,3 +277,50 @@ recognised pmf-sum shape back into draws was considered and not built (fragile s
   so it labels it `COMPUTE_ONLY` ("nothing is asserted"), and that label reaches the Stage 2 compiler; the brief also asks for extra
   quantities (a standardised deviation, an erfc form) that give the model more to get wrong.
 - Not covered by this sweep: the ODE and sweep-existence targets (offline matrix only), and the 16-comparator prompt (see above).
+
+## Status: the 16-comparator prompt, live (closing summary; live attempts stopped)
+
+**Offline, the path works.** The 16-comparator model (two `Binomial(16, p)` arms, `prob_exceed` estimands, a contrast claim) compiles,
+seals and runs to `COMPUTED_NO_CLAIM`, and the advisory interval encloses the exact gain, 0.8942 (the prompt's hand estimate of 0.891
+is slightly off). Every piece it needs is built and tested: the stateless-draw kernel, the replicate runner (exact Clopper-Pearson),
+the advisory evidence section, unrolled literal-bound sums, exact `comb`/`binom_pmf` by expansion, the combined-draws repair, the
+probability-estimand claim form and the sampled-claim guard.
+
+**Live, it has never compiled.** About ten live plan-and-run cycles on this prompt, far beyond the 2-3 prompt budget. The failure
+moves between draws and each one was a different Stage 2 slip, fixed or steered in turn:
+
+| Draw | Failure | Response |
+|---|---|---|
+| early | legacy compiler: dangling `xi_i`, unsupported `eq_p_*` syntax | core compiler required for this target |
+| early | indexed sum / `binom` syntax | sum unrolling, exact `comb` / `binom_pmf` |
+| 5 | exact pmf convolution as a closed form | planner rule: describe the draws, never a pmf sum |
+| later | brief used conditional notation, trial counts, a separate "contrast estimand" | planner rules for the advisory target |
+| later | `random_var` declared for a difference of two counts | assembly repair (combined draws become an observable) |
+| later | exact pmf sum again, 8091 characters, past the cap | ceiling stated in the manifest (about 11 trials per array) |
+| latest, run A | brief well-formed; `claim_2` could not be bound to its quote (`NL_UNGROUNDED_CLAIM`) | quote not stored at that time; core attempt log now stores claims |
+| latest, run B | brief well-formed; Stage 2 declared estimands and no claim (`E_CONTRAST_NO_CLAIM`, failed after the re-ask) | none |
+
+Runs A and B used the same kind of brief (symbols per setting, `Binomial` draws, one claim sentence) and failed at different steps, so
+the last two failures are Stage 2 sampling variance, not a planner defect. The quote of the unbound `claim_2` was never read.
+
+**What the live work did establish** (these generalise beyond this prompt): the closed-form Gaussian-tail prompt now reaches the
+advisory check live (`FIXED_VALUE_CLAIM_CHECK`, `HOLDS`, enclosure [0.0227501319, 0.0227501319], exact 0.02275013195); the WPT-style
+link prompt reaches `VERIFIED_FALSIFICATION` with a passing `vault verify`; threshold comparison is by value (B0); the planner
+template keeps the event and the comparator in the one claim sentence; compile attempts, with the claims and quotes Stage 2 chose, are
+stored for clarifications and for core failures.
+
+**Decision: live attempts on this prompt stop here.** More prompt wording has diminishing returns on a sampling-noise failure, and a
+deterministic claim-synthesis repair would add a second place where a claim is created (see below). Re-open only if the compile
+success rate of the core compiler is measured offline over a recorded set of Stage 2 draws, not by single live runs.
+
+**Not built, and why**
+- **Claim synthesis for `E_CONTRAST_NO_CLAIM`.** Building the claim from the declared estimands and the brief's claim sentence would
+  fix run B, but it makes the compiler author a claim. It would need the quote and threshold taken verbatim from the prompt, a single
+  matching sentence, and the Claim Lock to cover it; no such conditions are written down. Not approved.
+- **A certified verdict for this prompt** (option B exact convolution, or C a statistical falsification mode): see the design
+  options above. The advisory interval is the ceiling today; a true claim cannot become `VERIFIED_DISCOVERY` in any case (Falsum
+  falsifies, it does not verify).
+
+**What would change the picture:** a recorded corpus of Stage 2 draws replayed offline (a success rate with a confidence interval
+instead of one-off live runs), an explicit decision on claim synthesis, or approval to promote `HYPO_NL_STAGE2=core` (still `legacy`
+by default; five legacy-format replay tests would have to be pinned first).
