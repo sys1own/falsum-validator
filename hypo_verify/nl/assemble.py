@@ -214,6 +214,7 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
 
     declared: dict[str, CoreQuantity] = {}
     sampler_equations: list[IntentEquation] = []
+    random_samplers: dict[str, str] = {}
     used_eq_ids: set[str] = set()
     for q in core.quantities:
         declared[q.name] = q
@@ -244,6 +245,7 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
             if sampler is None:
                 raise AssemblyError(f"random_var {q.name!r} needs a supported distribution "
                                     f"(Normal, LogNormal, Uniform, Exponential, Binomial), got {q.distribution!r}")
+            random_samplers[q.name] = re.sub(r"\s+", "", sampler)
             sampler_equations.append(IntentEquation(
                 id=_unique(_ident(f"eq_{q.name}_sample", "eq"), used_eq_ids), form="monte_carlo_estimand", lhs=q.name,
                 rhs=sampler, solve_for="", regime_condition="", provenance="derived"))
@@ -273,6 +275,13 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
     # ---- equations ----
     equations: list[IntentEquation] = []
     for e in core.equations:
+        if e.lhs.strip() in random_samplers:
+            # a random_var is defined by its `distribution` alone; an equation that only restates that same distribution is
+            # redundant, so it is absorbed (a DIFFERENT definition is kept and fails as a duplicate definition)
+            restated = distribution_to_sampler(e.rhs)
+            if restated is not None and re.sub(r"\s+", "", restated) == random_samplers[e.lhs.strip()]:
+                notes.append(f"redundant_distribution_equation:{e.lhs.strip()}")
+                continue
         eq_id = _unique(_ident(e.name if e.name.startswith("eq_") else f"eq_{e.name}", "eq"), used_eq_ids)
         lhs = e.lhs
         if e.form in ("algebraic_explicit", "fixed_point_map") and lhs.strip() not in declared_names:

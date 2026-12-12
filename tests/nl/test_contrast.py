@@ -148,3 +148,29 @@ def test_a_parenthesised_conditional_normalises(text):
     from hypo_verify.research.expr_frontend import normalize_expression
 
     assert normalize_expression(text).ok
+
+
+def _random_var_core(restating_rhs: str | None):
+    qs = [q("C1", "1", "random_var", "", low="0", high="16", dist="Binomial(16, 0.25)"),
+          q("C2", "1", "random_var", "", low="0", high="16", dist="Binomial(16, 0.5)")]
+    eqs = [] if restating_rhs is None else [eq("eq_C1_dist", "algebraic_explicit", "C1", restating_rhs)]
+    f = [dict(fn("P_hi", "prob_exceed", "C2 - C1"), level="0"), dict(fn("P_lo", "prob_exceed", "C1 - C2"), level="0")]
+    return IntentCore.model_validate(core(quantities=qs, equations=eqs, functionals=f, archetype_hint="MONTE_CARLO", question_kind="POLAR",
+                                          claims=[claim("P_hi - P_lo", ">=", "0.5", QUOTE, "1", quantifier="point_eval", time_scope="none")]))
+
+
+def test_an_equation_restating_a_random_var_distribution_is_absorbed():
+    """Live failure: the model declared `Binomial(16, p)` random_vars AND wrote `C = Binomial(16, p)` equations; the parser rejected
+    those as 'Unsupported function call Binomial' and repair could not strictly improve."""
+    plain = assemble_blueprint(_random_var_core(None))
+    restated = assemble_blueprint(_random_var_core("Binomial(16, 0.25)"))
+    assert "redundant_distribution_equation:C1" in restated.notes
+    assert [(e.lhs, e.rhs) for e in restated.blueprint.equations] == [(e.lhs, e.rhs) for e in plain.blueprint.equations]
+    spaced = assemble_blueprint(_random_var_core("Binomial( 16 ,0.25 )"))
+    assert "redundant_distribution_equation:C1" in spaced.notes
+
+
+def test_a_different_definition_of_a_random_var_is_not_absorbed():
+    different = assemble_blueprint(_random_var_core("Binomial(16, 0.75)"))
+    assert "redundant_distribution_equation:C1" not in different.notes
+    assert sum(1 for e in different.blueprint.equations if e.lhs == "C1") == 2  # the conflicting definition stays visible

@@ -148,3 +148,25 @@ four open items below are closed and a matrix fixture reaches a certified verdic
 - No elementary approximation of `erf` / `normal_cdf` inside any certified bound.
 - `STATISTICAL_MONTE_CARLO_CLAIM` narrowed (not deleted) so unsupported sampled claims are still refused up front.
 - At most two bounded live prompts, then the README capability table regenerated.
+
+## Live check on the 16-comparator prompt (core compiler, DeepSeek, five plan+run cycles)
+
+No live run compiled; each draw failed at a different stage. What the five draws showed:
+
+1. Planner refused the advisory target ("never a verified verdict" read as unusable). Fixed: the planner/feasibility block now says
+   ACCEPTED, ADVISORY, do NOT refuse, answer OPTIMAL_DIRECT and state the result is an interval. The plan now matches
+   `MONTE_CARLO_PROBABILITY_CONTRAST` and answers `OPTIMAL_DIRECT`.
+2. Stage 2 declared the four `Binomial(16, p)` random_vars AND wrote `C = Binomial(16, p)` equations, which the parser rejected;
+   repair could not strictly improve. Fixed: `assemble` absorbs an equation that only restates a random_var's own distribution
+   (a different definition still fails as a duplicate), and the prompt says a random_var is defined by `distribution` alone.
+3. Stage 2 invented a name for the difference (`C_high_diff`) inside an estimand target. Fixed in the prompt (declared names only).
+4. Compilation reached the fidelity gate, which flagged the comparators that define the probability's event (`C(s2) > C(s1)`)
+   as uncovered testable clauses. The gate is unchanged; the sanctioned cover is a DEFINITIONAL_IDENTITY claim quoting the event
+   sentence, now in the Stage 2 prompt and locked by `test_an_event_definition_sentence_is_covered_only_when_bound_as_a_definitional_identity`.
+5. Stage 2 ignored the Binomial form and wrote explicit indexed sums (`sum_{k=0}^{M} binom_pmf(...)`): the open INDEXED_SUMS gap
+   (item 4 below). Prompt guidance does not make the model choose the supported form reliably, so a typed repair or a hard
+   pre-check is still needed before this target can be called dependable.
+
+Draws 2 to 4 were verified live to pass the stage their fix targets; the fixes for 3 and 4 were not re-verified on a later draw.
+The advisory target therefore compiles and gets a certified interval offline (exact analytic ground truth enclosed) but is not yet
+demonstrated end to end on a live model draw.

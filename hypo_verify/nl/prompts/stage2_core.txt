@@ -13,7 +13,8 @@ RULES
    domain_low / domain_high taken from the user's interval); state = integrated by an ode; independent_var = time;
    derived = defined by one equation; observable = a reported output; random_var = drawn from
    `distribution`, written Normal(mu, sigma), LogNormal(mu, sigma), Uniform(a, b), Exponential(rate) or Binomial(n, p)
-   (n an integer literal 1..4096; p a number or a closed form of constants such as normal_cdf((s - theta)/sigma)); input_signal =
+   (n an integer literal 1..4096; p a number or a closed form of constants such as normal_cdf((s - theta)/sigma)). A random_var is
+   defined by its `distribution` ALONE: write no equation for it. input_signal =
    a forcing function of the independent variable. origin: user_explicit when the prompt states it,
    literature_standard or assumed_default when YOU supplied it, derived when an equation defines it.
    domain_low / domain_high: ONLY bounds the prompt states. Never invent a bound and never write Infinity; a one-sided
@@ -37,7 +38,8 @@ RULES
    quantity, and the claim refers to the functional's name (for example "P_L >= 0.80 * P_Lmax"); the functional is
    read only by claims, never by an equation. A probability uses op prob_exceed with target = an expression of
    random_var quantities and level = an exact number: it is P(target > level) over the draws, with no window and no box
-   ("P(C2 > C1)" is target "C2 - C1", level "0"). A claim about probabilities refers ONLY to prob_exceed functionals
+   ("P(C2 > C1)" is target "C2 - C1", level "0"; the target uses ONLY declared quantity names, so write the difference inline and
+   never invent a name for it). A claim about probabilities refers ONLY to prob_exceed functionals
    (P_a - P_b >= 0.5 or P_a >= 0.3), never mixed with a single draw. Such a run reports a certified statistical interval,
    never a verified verdict. A count of identical independent trials is ONE Binomial(n, p) random_var, never a sum.
 5. claims: lhs, op and rhs state ONE comparison exactly as the user wrote it: numbers, comparator and threshold are
@@ -45,7 +47,9 @@ RULES
    contains the claim wording and every number used. If no such quote exists use role REQUESTED_QUANTITY. A yes/no or
    existence question that states numeric thresholds is a HYPOTHESIS_CLAIM (quantifier exists_domain for "does there
    exist"). SIMULATION_CONFIG sets config_key. DEFINITIONAL_IDENTITY is never a HYPOTHESIS_CLAIM. A claim has one unit,
-   so when a conjunction mixes dimensions write each threshold as a dimensionless ratio and use claim_unit "1".
+   so when a conjunction mixes dimensions write each threshold as a dimensionless ratio and use claim_unit "1". A sentence that
+   only DEFINES the event whose probability is asked ("a trial succeeds if C2 > C1") is a DEFINITIONAL_IDENTITY claim quoting
+   that sentence (lhs "C2 - C1", op ">", rhs "0"); only the comparison of the probabilities is the HYPOTHESIS_CLAIM.
 6. A boundary question ("locate the value of p at which a requirement stops holding", fold, saddle-node, thermal
    runaway, onset): the requirement itself ("S > 0") is the HYPOTHESIS_CLAIM with quantifier boundary_threshold and a
    source_quote from the sentence that states it. The swept quantity is the ONE sweep_param with its stated domain and

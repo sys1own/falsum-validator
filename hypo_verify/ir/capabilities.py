@@ -208,7 +208,7 @@ UNSUPPORTED_CLASSES: tuple[UnsupportedClassSpec, ...] = (
         "Restate the claim with a max, min, peak magnitude or final value, optionally in a window.", "ODE_TRAJECTORY_CLAIM"),
     UnsupportedClassSpec(
         "STATISTICAL_MONTE_CARLO_CLAIM", "Expectation or percentile claim",
-        "expectation, mean, variance or percentile over random inputs, stochastic simulation of dynamics, claims over a single random draw",
+        "expectation, mean, variance or percentile over random inputs, stochastic simulation of dynamics, a threshold on the value of one random draw (a probability over draws is NOT this class)",
         "Sampled claims other than a probability contrast execute but do not reach a certified verdict. Ask for a probability "
         "P(expression > level), or compute a closed-form probability with normal_cdf as a requested quantity, or ask a worst-case "
         "question over a bounded interval.", "COMPUTE_ONLY"),
@@ -355,8 +355,10 @@ def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = N
         lines.append(f"- {t.target_id}: NOT available in this configuration (needs the core compiler, HYPO_NL_STAGE2=core); "
                      "state any extremum the claim compares against as a number instead.")
     for a in m.advisory:
-        lines.append(f"- {a.target_id} [{a.archetype}] ADVISORY (certified statistical interval, NEVER a verified verdict; say so): "
-                     f"probability = {'/'.join(a.allowed_functional_ops)}(expression of draws, level); a count of identical trials is one Binomial(n, p) draw.")
+        lines.append(f"- {a.target_id} [{a.archetype}] ACCEPTED, ADVISORY: do NOT refuse it for lacking a verified verdict; answer "
+                     f"OPTIMAL_DIRECT and state that the result is a certified statistical interval, not a verified verdict. "
+                     f"Estimands {'/'.join(a.allowed_functional_ops)}(expression of draws, level); claim P_a - P_b >= d (one estimand per "
+                     "setting, so a contrast across settings fits) or P_a >= d; draws are independent; a count of identical trials is one Binomial(n, p) draw.")
     lines.append(f"Every claim target also needs: {_NUMERIC_CLAIM}; {_UNITS}.")
     lines.append(f"Allowed functions: {fns}. Constants: {', '.join(m.constants)}. Functional ops: {ops}.")
     lines.append("UNSUPPORTED CLASSES (refuse; name the class id):")

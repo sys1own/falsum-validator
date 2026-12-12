@@ -182,7 +182,12 @@ def test_the_advisory_target_is_matched_and_never_listed_as_certified():
     assert public["advisory_targets"][0]["certified_verdict_possible"] is False and advisory_id not in public["available_target_ids"]
     for mode in ("planner", "feasibility", "compiler"):
         text = render_manifest_for_prompt(mode)
-        assert advisory_id in text and ("NEVER a verified verdict" in text or "no verified verdict" in text), mode
+        assert advisory_id in text and ("not a verified verdict" in text or "no verified verdict" in text), mode
+        if mode != "compiler":
+            assert "ACCEPTED" in text and "do NOT refuse" in text  # a live planner refused the target because it read "never a verdict" as unusable
+    for mode in ("planner", "feasibility"):  # a live planner asked for clarification when the contrast form was not spelled out
+        text = render_manifest_for_prompt(mode)
+        assert "P_a - P_b >= d" in text and "contrast across settings" in text and "independent" in text, mode
     assert "prob_exceed" in public["functional_ops"]["advisory"] and "prob_exceed" not in public["functional_ops"]["unsupported"]
 
 
@@ -198,3 +203,26 @@ def test_a_stage1_answer_naming_the_advisory_target_is_accepted():
 
     md = "## 6. Feasibility\nOPTIMAL_DIRECT. A probability contrast.\nMatched target: MONTE_CARLO_PROBABILITY_CONTRAST\nUnsupported class: NONE\n"
     assert _parse_stage1_capability(md) == (None, None, "MONTE_CARLO_PROBABILITY_CONTRAST")
+
+
+# a prompt that DEFINES the probability's event with a comparator (the original stochastic-resonance prompt does): the anti-gaming
+# gate must see that clause covered, by binding it as a DEFINITIONAL_IDENTITY (never by loosening the gate)
+SR_EVENT_SENTENCE = "A trial correctly discriminates s2 > s1 if C(s2) > C(s1)."
+SR_PROMPT_WITH_EVENT = SR_PROMPT.replace("Does increasing", SR_EVENT_SENTENCE + " Does increasing")
+
+
+def _sr_response_with_event(definitional: bool):
+    base = _sr_response()
+    if definitional:
+        base["claims"] = [dict(claim("C2_hi - C1_hi", ">", "0", SR_EVENT_SENTENCE, "1", quantifier="point_eval", time_scope="none",
+                                     role="DEFINITIONAL_IDENTITY"), name="event_def"), *base["claims"]]
+    return base
+
+
+def test_an_event_definition_sentence_is_covered_only_when_bound_as_a_definitional_identity():
+    unbound = asyncio.run(_run_result(SR_PROMPT_WITH_EVENT, _core_calls(_sr_response_with_event(False))))
+    assert type(unbound).__name__ == "ResearchPlanningFailure" and "E_GAMED_CLAIM_DEMOTION" in str(unbound.meaningfulness_certificate)
+    bound = asyncio.run(_run_result(SR_PROMPT_WITH_EVENT, _core_calls(_sr_response_with_event(True))))
+    assert type(bound).__name__ == "ResearchRunState" and _result_verdict(bound) == "COMPUTED_NO_CLAIM"
+    [ev] = bound.statistical_evidence["claims"]
+    assert ev["verdict"] == "SUPPORTED"
