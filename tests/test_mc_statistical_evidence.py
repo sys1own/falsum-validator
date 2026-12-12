@@ -117,3 +117,84 @@ def test_the_report_carries_the_advisory_section_and_the_certificate_is_still_va
     cert = parse_run_certificate(result.meaningfulness_certificate)
     assert cert.schema_version == "computation_no_claim.v1" and result.epistemic_verdict == "COMPUTED_NO_CLAIM"
     assert json.dumps(result.statistical_evidence, allow_nan=False)  # JSON-clean for the API payload
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the 16-comparator stochastic-resonance model (a count of identical comparators is ONE Binomial draw), with analytic truth
+# ---------------------------------------------------------------------------------------------------------------------
+SR_PROMPT = ("An array of M = 16 identical 1-bit threshold comparators with hard threshold 0.50 V measures two sub-threshold DC "
+             "signals, s1 = 0.25 V and s2 = 0.40 V. Does increasing per-sensor RMS noise tenfold from 0.02 V to 0.20 V increase the "
+             "single-shot discrimination probability P(C(s2) > C(s1)) by at least +0.50?")
+SR_QUOTE = "increase the single-shot discrimination probability P(C(s2) > C(s1)) by at least +0.50"
+
+
+def _phi(x: float) -> float:
+    import math
+
+    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+
+def _exact_discrimination(sigma: float) -> float:
+    """Exact P(C2 > C1) for two independent Binomial(16, p) counts, p = P(s + noise > 0.50) = Phi((s - 0.50) / sigma)."""
+    import math
+
+    def pmf(p: float) -> list[float]:
+        return [math.comb(16, k) * p**k * (1 - p) ** (16 - k) for k in range(17)]
+
+    a, b = pmf(_phi((0.25 - 0.5) / sigma)), pmf(_phi((0.40 - 0.5) / sigma))
+    return sum(b[k2] * a[k1] for k2 in range(17) for k1 in range(k2))
+
+
+def _sr_response():
+    def count(name: str, s: float, sigma: float):
+        return q(name, "1", "random_var", "", low="0", high="16", dist=f"Binomial(16, normal_cdf(({s} - 0.5) / {sigma}))")
+
+    quantities = [count("C1_lo", 0.25, 0.02), count("C2_lo", 0.40, 0.02), count("C1_hi", 0.25, 0.20), count("C2_hi", 0.40, 0.20)]
+    functionals = [dict(fn("P_lo", "prob_exceed", "C2_lo - C1_lo"), level="0"), dict(fn("P_hi", "prob_exceed", "C2_hi - C1_hi"), level="0")]
+    return core(scientific_domain="ENGINEERING_CTRL", problem_summary="stochastic resonance of a 16-comparator threshold array",
+                archetype_hint="MONTE_CARLO", question_kind="POLAR", quantities=quantities, equations=[], functionals=functionals,
+                claims=[claim("P_hi - P_lo", ">=", "0.50", SR_QUOTE, "1", quantifier="point_eval", time_scope="none")])
+
+
+def test_the_stochastic_resonance_model_gets_a_certified_interval_around_the_analytic_gain():
+    truth = _exact_discrimination(0.20) - _exact_discrimination(0.02)
+    # Exact convolution gives P_hi = 0.8942 (the prompt's hand estimate "approximately 0.891" is 0.3% low); P_lo is about 4.6e-6.
+    assert _exact_discrimination(0.20) == pytest.approx(0.8942, abs=5e-4) and _exact_discrimination(0.02) < 1e-5
+    result = asyncio.run(_run_result(SR_PROMPT, _core_calls(_sr_response())))
+    assert type(result).__name__ == "ResearchRunState" and _result_verdict(result) == "COMPUTED_NO_CLAIM"
+    [ev] = result.statistical_evidence["claims"]
+    assert ev["verdict"] == "SUPPORTED" and ev["interval"][0] <= truth <= ev["interval"][1]
+    assert ev["interval"][0] >= 0.5  # the whole certified interval clears the +0.50 threshold
+    assert "VERIFIED_" not in result.report.split("Statistical evidence (advisory")[1]
+
+
+def test_the_advisory_target_is_matched_and_never_listed_as_certified():
+    from hypo_verify.ir.capabilities import (ADVISORY_TARGETS, get_manifest, infer_target_id, manifest_to_public_dict,
+                                             render_manifest_for_prompt)
+
+    manifest = get_manifest()
+    advisory_id = ADVISORY_TARGETS[0].target_id
+    assert advisory_id in manifest.advisory_ids and advisory_id not in manifest.target_ids  # not a certified target
+    assert advisory_id in manifest.known_target_ids
+    assert infer_target_id(archetype="MONTE_CARLO", has_claim=True, has_statistical_claim=True) == advisory_id
+    assert infer_target_id(archetype="MONTE_CARLO", has_claim=True) is None  # a per-draw claim matches nothing
+    public = manifest_to_public_dict()
+    assert public["advisory_targets"][0]["certified_verdict_possible"] is False and advisory_id not in public["available_target_ids"]
+    for mode in ("planner", "feasibility", "compiler"):
+        text = render_manifest_for_prompt(mode)
+        assert advisory_id in text and ("NEVER a verified verdict" in text or "no verified verdict" in text), mode
+    assert "prob_exceed" in public["functional_ops"]["advisory"] and "prob_exceed" not in public["functional_ops"]["unsupported"]
+
+
+def test_the_compiled_model_reports_the_advisory_target_on_its_feasibility_result():
+    from hypo_verify.research.nl_plan import _advisory_notes
+
+    assert "never a verified verdict" in _advisory_notes("MONTE_CARLO_PROBABILITY_CONTRAST")[0]
+    assert _advisory_notes("PARAM_SWEEP_EXISTENCE") == () and _advisory_notes(None) == ()
+
+
+def test_a_stage1_answer_naming_the_advisory_target_is_accepted():
+    from hypo_verify.nl.frontend import _parse_stage1_capability
+
+    md = "## 6. Feasibility\nOPTIMAL_DIRECT. A probability contrast.\nMatched target: MONTE_CARLO_PROBABILITY_CONTRAST\nUnsupported class: NONE\n"
+    assert _parse_stage1_capability(md) == (None, None, "MONTE_CARLO_PROBABILITY_CONTRAST")

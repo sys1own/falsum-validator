@@ -904,6 +904,12 @@ def lower_to_sciir(
         conservation_pools=pool_specs,
         assumptions_ledger=assumptions,
     ).assign_canonical_slot_indices()
+    # every random call site without an explicit stream gets its own (stream 0 is shared otherwise: independent draws would couple)
+    from hypo_verify.nl.draw_streams import assign_draw_streams
+
+    drafts = [*let_drafts, *dyn_drafts, *obs_drafts]
+    for draft, text in zip(drafts, assign_draw_streams([d.expr_text for d in drafts])):
+        draft.expr_text = text
     body = ModelBodyDraft(
         config=config,
         let_bindings=let_drafts,

@@ -12,7 +12,8 @@ RULES
    role: parameter = a fixed given value; sweep_param = the quantity the question searches over (value_expr "", and
    domain_low / domain_high taken from the user's interval); state = integrated by an ode; independent_var = time;
    derived = defined by one equation; observable = a reported output; random_var = drawn from
-   `distribution`, written Normal(mu, sigma), LogNormal(mu, sigma), Uniform(a, b) or Exponential(rate); input_signal =
+   `distribution`, written Normal(mu, sigma), LogNormal(mu, sigma), Uniform(a, b), Exponential(rate) or Binomial(n, p)
+   (n an integer literal 1..4096; p a number or a closed form of constants such as normal_cdf((s - theta)/sigma)); input_signal =
    a forcing function of the independent variable. origin: user_explicit when the prompt states it,
    literature_standard or assumed_default when YOU supplied it, derived when an equation defines it.
    domain_low / domain_high: ONLY bounds the prompt states. Never invent a bound and never write Infinity; a one-sided
@@ -34,7 +35,11 @@ RULES
    whole-horizon one. The maximum or minimum of a declared quantity over a parameter box uses op global_max or
    global_min with target = that quantity (defined by explicit equations), box = one {symbol, low, high} per searched
    quantity, and the claim refers to the functional's name (for example "P_L >= 0.80 * P_Lmax"); the functional is
-   read only by claims, never by an equation.
+   read only by claims, never by an equation. A probability uses op prob_exceed with target = an expression of
+   random_var quantities and level = an exact number: it is P(target > level) over the draws, with no window and no box
+   ("P(C2 > C1)" is target "C2 - C1", level "0"). A claim about probabilities refers ONLY to prob_exceed functionals
+   (P_a - P_b >= 0.5 or P_a >= 0.3), never mixed with a single draw. Such a run reports a certified statistical interval,
+   never a verified verdict. A count of identical independent trials is ONE Binomial(n, p) random_var, never a sum.
 5. claims: lhs, op and rhs state ONE comparison exactly as the user wrote it: numbers, comparator and threshold are
    never altered, converted or dropped. source_quote is copied character for character from the original prompt and
    contains the claim wording and every number used. If no such quote exists use role REQUESTED_QUANTITY. A yes/no or

@@ -120,7 +120,18 @@ four open items below are closed and a matrix fixture reaches a certified verdic
    runs `mc_replicates.collect_statistical_evidence` off the event loop, appends the labelled report section "Statistical evidence
    (advisory, not a verdict)", and exposes `statistical_evidence` in the run payload. It never changes the verdict, the certificate or
    a gate, and every failure becomes an advisory error. The run ends `COMPUTED_NO_CLAIM`. Tests: `tests/test_mc_statistical_evidence.py`.
-   The capability manifest still declares no Monte Carlo target.
+   The capability manifest still declares no certified Monte Carlo target; it now carries a separate ADVISORY tier
+   (`AdvisoryTargetSpec`, `MONTE_CARLO_PROBABILITY_CONTRAST`, `certified_verdict_possible: false`) so Stage 1/2, planning and
+   `GET /api/v1/capabilities` can say truthfully that the model compiles and gets a certified interval but never a verified verdict;
+   `prob_exceed` moved from the unsupported to the advisory ops, and the Stage 1/2 prompts describe the form.
+   **Soundness bug found and fixed while building the stochastic-resonance fixture.** Every random call site written without an
+   explicit stream id used stream 0 (parser default), and nothing in the NL layer assigned ids, so independent `random_var`
+   quantities (and two inline draws in one expression) were perfectly coupled: two independent Bernoulli(1/2) draws gave
+   `P(X > Y) = 0` instead of 0.25, and the stochastic-resonance interval excluded the exact probability. `nl/draw_streams.py`
+   now gives every unstreamed site a unique deterministic stream in equation order, skipping explicit ids (explicit repeats stay
+   coupled on purpose); `tests/nl/test_draw_streams.py` covers it. Any earlier Monte Carlo result with two or more draws of one
+   family was computed with coupled draws.
+
    Recommendation: A now (safe, useful, honest), B when the independent-binomial class matters, C only with an explicit decision
    that a calibrated statistical refutation may carry the same verdict name.
 3. **Nontriviality over a sampled quantity.** The gate cannot decide a claim over a random quantity and refuses it

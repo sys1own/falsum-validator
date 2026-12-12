@@ -406,7 +406,7 @@ def _assessment_from_llm(data: Dict[str, Any]) -> Optional[FeasibilityAssessment
     manifest = get_manifest()
     missing_inputs = [str(x).strip() for x in (data.get("missing_required_inputs") or []) if str(x).strip()][:12]
     routed = apply_capability_routing(
-        verdict, matched_target_id=_clean_ids(data.get("matched_target_id"), manifest.target_ids),
+        verdict, matched_target_id=_clean_ids(data.get("matched_target_id"), manifest.known_target_ids),
         unsupported_class=_clean_ids(data.get("unsupported_class"), manifest.unsupported_ids),
         missing=missing_inputs, questions=questions[:8], reformulation=reformulation,
         violated_boundary=str(data.get("violated_boundary") or "")[:400] or None)

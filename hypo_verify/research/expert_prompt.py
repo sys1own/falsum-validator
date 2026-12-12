@@ -100,7 +100,7 @@ def _with_brief_target(feasibility: Any, brief: str) -> Any:
     if getattr(feasibility, "matched_target_id", None) or _is_refusal(feasibility) or not brief:
         return feasibility
     found = _TARGET_LINE_RE.search(brief)
-    if found and found.group(1) in get_manifest().target_ids:
+    if found and found.group(1) in get_manifest().known_target_ids:
         return feasibility.model_copy(update={"matched_target_id": found.group(1)})
     return feasibility
 

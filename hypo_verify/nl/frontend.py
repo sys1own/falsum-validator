@@ -68,7 +68,7 @@ def _parse_stage1_capability(markdown: str) -> tuple[str | None, str | None, str
     cls = _STAGE1_CLASS_RE.search(section)
     cls_id = cls.group(1) if cls and cls.group(1) in manifest.unsupported_ids else None
     tgt = _STAGE1_TARGET_RE.search(section)
-    tgt_id = tgt.group(1) if tgt and tgt.group(1) in manifest.target_ids else None
+    tgt_id = tgt.group(1) if tgt and tgt.group(1) in manifest.known_target_ids else None
     refused = _STAGE1_REFUSED_RE.search(section)
     verdict = (refused.group(1) or refused.group(2)) if refused else None
     if verdict is None and cls_id and _STAGE1_SURROGATE_RE.search(section):

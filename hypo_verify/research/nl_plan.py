@@ -10,6 +10,7 @@ from typing import Any, Callable, Optional
 from hypo_verify.ir.capabilities import infer_target_id
 from hypo_verify.ir.lower import sciir_to_research_blueprint
 from hypo_verify.nl.contracts import IntentBlueprint
+from hypo_verify.nl.contrast import is_statistical_claim
 from hypo_verify.nl.frontend import FrontendResult, NLCaller, run_frontend
 from hypo_verify.research.claims import (
     ClaimRecord,
@@ -101,6 +102,17 @@ def _make_feasibility(
     )
 
 
+def _advisory_notes(target_id: str | None) -> tuple[str, ...]:
+    """A compiled model that matches an ADVISORY target carries the statement that no verified verdict is possible."""
+    from hypo_verify.ir.capabilities import get_manifest
+
+    spec = get_manifest().advisory_target(target_id)
+    if spec is None:
+        return ()
+    return (f"Capability contract: {spec.target_id} is an advisory target. The run reports a certified statistical interval "
+            "(Clopper-Pearson, seeded replicates) but never a verified verdict.",)
+
+
 def _target_id_for_compiled(blueprint: IntentBlueprint, sciir: dict[str, Any]) -> str | None:
     """Deterministic target id of a compiled model: derived from what was sealed, never from a model's say-so."""
     claims = [i for i in blueprint.intent_items if i.role == "HYPOTHESIS_CLAIM"]
@@ -112,7 +124,8 @@ def _target_id_for_compiled(blueprint: IntentBlueprint, sciir: dict[str, Any]) -
     return infer_target_id(
         archetype=str(sciir.get("archetype") or ""), has_claim=bool(claims),
         quantifiers=tuple(c.quantifier for c in claims), functional_ops=ops, searched_params=searched,
-        has_global_extremum=global_ext)
+        has_global_extremum=global_ext,
+        has_statistical_claim=any(is_statistical_claim(c.predicate_expr) for c in claims))
 
 
 def _compute_analyses_if_requested(blueprint: IntentBlueprint, analyses: tuple[dict[str, Any], ...]) -> dict[str, Any]:
@@ -264,7 +277,7 @@ async def plan_with_nl_frontend(
     compiled_target = _target_id_for_compiled(bp, sciir_doc)
     feas = _make_feasibility(
         bp.feasibility_verdict, bp.problem_summary, matched_target_id=compiled_target,
-        advisories=() if compiled_target else (
+        advisories=_advisory_notes(compiled_target) if compiled_target else (
             "Capability contract: this model compiled but matches no certified target class "
             "(see GET /api/v1/capabilities); a certified verdict is not expected.",))
 

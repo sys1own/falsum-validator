@@ -31,7 +31,9 @@ TRAJECTORY_FUNCTIONAL_OPS: tuple[str, ...] = ("max", "min", "final", "abs_max")
 #: Certified global extrema over a bounded parameter box (`nl.extrema.GLOBAL_OPS`, `_native/src/global_opt.rs`).
 GLOBAL_FUNCTIONAL_OPS: tuple[str, ...] = ("global_max", "global_min")
 #: Ops the core schema can spell but no lowering path carries; they fail closed with `E_UNSUPPORTED_FUNCTIONAL`.
-UNSUPPORTED_FUNCTIONAL_OPS: tuple[str, ...] = ("period", "argmax", "integral", "crossing_time", "eval_at", "prob_exceed")
+UNSUPPORTED_FUNCTIONAL_OPS: tuple[str, ...] = ("period", "argmax", "integral", "crossing_time", "eval_at")
+#: Ops that lower and execute but only feed ADVISORY statistical evidence (never a verified verdict): see `ADVISORY_TARGETS`.
+ADVISORY_FUNCTIONAL_OPS: tuple[str, ...] = ("prob_exceed",)
 
 # Shared wording (kept short: the rendered blocks must stay token-frugal).
 _NUMERIC_CLAIM = "one claim with explicit comparator, threshold and unit"
@@ -58,6 +60,32 @@ class SupportedTargetSpec:
             "summary": self.summary, "required_inputs": list(self.required_inputs),
             "allowed_functional_ops": list(self.allowed_functional_ops), "certifier_summary": self.certifier_summary,
             "example_prompt_pattern": self.example_prompt_pattern, "nl_paths": list(self.nl_paths),
+        }
+
+
+@dataclass(frozen=True)
+class AdvisoryTargetSpec:
+    """A model that compiles and executes and gets certified STATISTICAL evidence, but can never reach a VERIFIED_* verdict.
+
+    Deliberately not a :class:`SupportedTargetSpec`: the truthfulness rule above is unchanged. Everything a surface says about an
+    advisory target must say that no verified verdict is produced.
+    """
+
+    target_id: str
+    archetype: str
+    summary: str
+    required_inputs: tuple[str, ...]
+    allowed_functional_ops: tuple[str, ...]
+    evidence_summary: str
+    example_prompt_pattern: str
+    verdict: str  # the only epistemic verdict the run can end with
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "target_id": self.target_id, "archetype": self.archetype, "summary": self.summary,
+            "required_inputs": list(self.required_inputs), "allowed_functional_ops": list(self.allowed_functional_ops),
+            "evidence_summary": self.evidence_summary, "example_prompt_pattern": self.example_prompt_pattern,
+            "verdict": self.verdict, "certified_verdict_possible": False,
         }
 
 
@@ -135,6 +163,21 @@ SUPPORTED_TARGETS: tuple[SupportedTargetSpec, ...] = (
         "COMPUTED_NO_CLAIM"),
 )
 
+ADVISORY_TARGETS: tuple[AdvisoryTargetSpec, ...] = (
+    AdvisoryTargetSpec(
+        "MONTE_CARLO_PROBABILITY_CONTRAST", "MONTE_CARLO",
+        "A probability over seeded random draws, or the difference of two such probabilities, compared with a threshold.",
+        ("independent random draws, each Binomial(n, p) (n an integer 1..4096, p in [0, 1] a number or a closed form of constants "
+         "such as normal_cdf((s - theta)/sigma)) or a standard Normal/Uniform/Exponential", "one or two probability estimands "
+         "prob_exceed(expression of the draws, exact numeric level) = P(expression > level)",
+         "one claim P_a - P_b >= d or P_a >= d with an explicit comparator and threshold", _UNITS),
+        ADVISORY_FUNCTIONAL_OPS,
+        "Seeded replicates of the sealed model, exact Clopper-Pearson intervals, a union bound over the estimands and alpha spent across "
+        "a replicate schedule; reported as SUPPORTED, REFUTED or UNDECIDED statistical evidence",
+        "n independent draws each succeed with probability p(x); P(count_b > count_a) differs between two settings by at least d.",
+        "COMPUTED_NO_CLAIM"),
+)
+
 UNSUPPORTED_CLASSES: tuple[UnsupportedClassSpec, ...] = (
     UnsupportedClassSpec(
         "SPATIAL_PDE_FEM", "Spatial PDE / CFD / FEM fields",
@@ -164,10 +207,11 @@ UNSUPPORTED_CLASSES: tuple[UnsupportedClassSpec, ...] = (
         "crossing time, value at a time before the horizon end",
         "Restate the claim with a max, min, peak magnitude or final value, optionally in a window.", "ODE_TRAJECTORY_CLAIM"),
     UnsupportedClassSpec(
-        "STATISTICAL_MONTE_CARLO_CLAIM", "Probabilistic or sampled claim",
-        "probability, expectation or percentile over random inputs, Monte Carlo, stochastic simulation, counts over noisy sensors (binomial)",
-        "Sampled claims execute but do not reach a certified verdict. Compute the closed-form probability with normal_cdf "
-        "as a requested quantity, or ask a worst-case question over a bounded interval.", "COMPUTE_ONLY"),
+        "STATISTICAL_MONTE_CARLO_CLAIM", "Expectation or percentile claim",
+        "expectation, mean, variance or percentile over random inputs, stochastic simulation of dynamics, claims over a single random draw",
+        "Sampled claims other than a probability contrast execute but do not reach a certified verdict. Ask for a probability "
+        "P(expression > level), or compute a closed-form probability with normal_cdf as a requested quantity, or ask a worst-case "
+        "question over a bounded interval.", "COMPUTE_ONLY"),
     UnsupportedClassSpec(
         "INDEXED_SUMS_OR_COMBINATORICS", "Indexed sums, products or combinatorial counts",
         "sum or product over an index, binomial coefficients, factorials, vectors or matrices of unknown length",
@@ -193,6 +237,7 @@ class CapabilityManifest:
     version: str
     targets: tuple[SupportedTargetSpec, ...]
     unsupported: tuple[UnsupportedClassSpec, ...]
+    advisory: tuple[AdvisoryTargetSpec, ...]
     functions: tuple[str, ...]
     trajectory_functional_ops: tuple[str, ...]
     global_functional_ops: tuple[str, ...]
@@ -208,6 +253,18 @@ class CapabilityManifest:
     @property
     def target_ids(self) -> tuple[str, ...]:
         return tuple(t.target_id for t in self.targets)
+
+    @property
+    def advisory_ids(self) -> tuple[str, ...]:
+        return tuple(a.target_id for a in self.advisory)
+
+    @property
+    def known_target_ids(self) -> tuple[str, ...]:
+        """Every id a surface may name as the matched target: certified targets, then advisory ones."""
+        return self.target_ids + self.advisory_ids
+
+    def advisory_target(self, target_id: str | None) -> AdvisoryTargetSpec | None:
+        return next((a for a in self.advisory if a.target_id == str(target_id or "")), None)
 
     @property
     def unsupported_ids(self) -> tuple[str, ...]:
@@ -229,7 +286,7 @@ def _declarative_functions() -> tuple[str, ...]:
 def get_manifest() -> CapabilityManifest:
     """The manifest. Functions come live from the registry that the lowerer, the formal gate and the kernels share."""
     return CapabilityManifest(
-        version=CAPABILITY_CONTRACT_VERSION, targets=SUPPORTED_TARGETS, unsupported=UNSUPPORTED_CLASSES,
+        version=CAPABILITY_CONTRACT_VERSION, targets=SUPPORTED_TARGETS, unsupported=UNSUPPORTED_CLASSES, advisory=ADVISORY_TARGETS,
         functions=_declarative_functions(), trajectory_functional_ops=TRAJECTORY_FUNCTIONAL_OPS,
         global_functional_ops=GLOBAL_FUNCTIONAL_OPS, unsupported_functional_ops=UNSUPPORTED_FUNCTIONAL_OPS)
 
@@ -241,11 +298,12 @@ def manifest_to_public_dict(nl_path: str | None = None) -> dict[str, Any]:
         "active_nl_path": nl_path,
         "available_target_ids": [t.target_id for t in m.targets if nl_path is None or nl_path in t.nl_paths],
         "supported_targets": [t.to_public_dict() for t in m.targets],
+        "advisory_targets": [a.to_public_dict() for a in m.advisory],
         "unsupported_classes": [u.to_public_dict() for u in m.unsupported],
         "functions": list(m.functions),
         "constants": list(m.constants),
         "functional_ops": {"trajectory": list(m.trajectory_functional_ops), "global": list(m.global_functional_ops),
-                           "unsupported": list(m.unsupported_functional_ops)},
+                           "advisory": list(ADVISORY_FUNCTIONAL_OPS), "unsupported": list(m.unsupported_functional_ops)},
         "archetypes": list(ARCHETYPES),
         "quantifier_modes": list(QUANTIFIER_MODES),
     }
@@ -279,6 +337,9 @@ def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = N
                  f"Functional ops: {ops}. Never emit {', '.join(m.unsupported_functional_ops)}.",
                  "Out of scope: answer REFUSED_UNSUITABLE and name the id as 'Unsupported class' for: " + "; ".join(
                      f"{u.class_id} ({u.title})" for u in m.unsupported if u.class_id != "NON_QUANTITATIVE_OR_UNFALSIFIABLE") + "."]
+        adv = m.advisory_target(target_id) or m.advisory[0]
+        lines.append(f"Advisory {adv.target_id} (no verified verdict): Binomial(n, p) random_var, n integer 1..4096; "
+                     f"{'/'.join(adv.allowed_functional_ops)}(expression, exact level), no window; claim P_a - P_b >= d or P_a >= d.")
         if spec is not None:
             lines.append(f"Target {spec.target_id} [{spec.archetype}; {'/'.join(spec.quantifier_modes)}]. Required inputs: "
                          + "; ".join(spec.required_inputs) + ". Leave a missing required input empty so the compiler asks.")
@@ -293,13 +354,16 @@ def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = N
     for t in withheld:
         lines.append(f"- {t.target_id}: NOT available in this configuration (needs the core compiler, HYPO_NL_STAGE2=core); "
                      "state any extremum the claim compares against as a number instead.")
+    for a in m.advisory:
+        lines.append(f"- {a.target_id} [{a.archetype}] ADVISORY (certified statistical interval, NEVER a verified verdict; say so): "
+                     f"probability = {'/'.join(a.allowed_functional_ops)}(expression of draws, level); a count of identical trials is one Binomial(n, p) draw.")
     lines.append(f"Every claim target also needs: {_NUMERIC_CLAIM}; {_UNITS}.")
     lines.append(f"Allowed functions: {fns}. Constants: {', '.join(m.constants)}. Functional ops: {ops}.")
     lines.append("UNSUPPORTED CLASSES (refuse; name the class id):")
     lines += [f"- {u.class_id}: {_short_triggers(u)}" + (f" -> {u.nearest_supported_target_id}" if u.nearest_supported_target_id else "")
               for u in m.unsupported]
     if mode == "feasibility":
-        lines.append("ROUTING: supported and complete -> OPTIMAL_DIRECT + matched_target_id. Supported but a required input is "
+        lines.append("ROUTING: supported (or advisory) and complete -> OPTIMAL_DIRECT + matched_target_id. Supported but a required input is "
                      "missing -> NEEDS_CLARIFICATION + missing_required_inputs. Outside every target -> REFUSED_UNSUITABLE "
                      "(REFUSED_IMPOSSIBLE if physically impossible) + unsupported_class, naming the nearest target.")
     else:
@@ -316,13 +380,17 @@ def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = N
 
 def infer_target_id(
     *, archetype: str, has_claim: bool, quantifiers: tuple[str, ...] = (), functional_ops: tuple[str, ...] = (),
-    searched_params: int = 0, has_global_extremum: bool = False,
+    searched_params: int = 0, has_global_extremum: bool = False, has_statistical_claim: bool = False,
 ) -> str | None:
-    """Deterministically map compiled structure to a supported target id (``None`` when it matches none).
+    """Deterministically map compiled structure to a target id (``None`` when it matches none).
+
+    A Monte Carlo model whose claim is a probability statement matches the ADVISORY target (no verified verdict is possible).
 
     ``quantifiers`` are claim quantifiers as the compiler spells them (``exists_domain``, ``forall_domain``, ...).
     """
     qs = set(quantifiers)
+    if archetype == "MONTE_CARLO":
+        return ADVISORY_TARGETS[0].target_id if has_claim and has_statistical_claim else None
     if not has_claim:
         return "COMPUTE_ONLY" if archetype == "ALGEBRAIC_CLOSURE" else None
     if "boundary_threshold" in qs and archetype in ("FIXED_POINT", "PARAM_SWEEP"):
@@ -349,7 +417,7 @@ def nearest_target_for(class_id: str | None) -> str | None:
 
 
 __all__ = [
-    "ARCHETYPES", "CAPABILITY_CONTRACT_VERSION", "CapabilityManifest", "GLOBAL_FUNCTIONAL_OPS", "QUANTIFIER_MODES",
+    "ADVISORY_FUNCTIONAL_OPS", "ADVISORY_TARGETS", "AdvisoryTargetSpec", "ARCHETYPES", "CAPABILITY_CONTRACT_VERSION", "CapabilityManifest", "GLOBAL_FUNCTIONAL_OPS", "QUANTIFIER_MODES",
     "SUPPORTED_TARGETS", "SupportedTargetSpec", "TRAJECTORY_FUNCTIONAL_OPS", "UNSUPPORTED_CLASSES",
     "UNSUPPORTED_FUNCTIONAL_OPS", "UnsupportedClassSpec", "get_manifest", "infer_target_id", "manifest_to_public_dict",
     "nearest_target_for", "render_manifest_for_prompt",
