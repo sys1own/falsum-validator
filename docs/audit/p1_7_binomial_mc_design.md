@@ -270,6 +270,10 @@ recognised pmf-sum shape back into draws was considered and not built (fragile s
   `NEEDS_CLARIFICATION` for a "second estimand", although it is a closed-form fixed-value claim. The advisory entry in the planner and
   feasibility blocks now says the target is NOT for a probability with a closed form in stated constants (write a formula and claim a
   bound on it; never ask for a second estimand). A single plan-only call after the fix routes it `OPTIMAL_DIRECT` to `COMPUTE_ONLY`.
-  The brief it wrote states the formula and drops the explicit bound ("Report the single quantity P"), so a compute-only run would
-  report the value without grading the claim; not run.
+  CORRECTION: an earlier version of this note said the brief dropped the bound; that came from reading a truncated print. The full
+  brief keeps it ("Claim: The probability that Z exceeds 3.0 V is below 0.03"). What does fail is compiling that brief: one live run
+  of the planner's brief ended `NL_UNGROUNDED_CLAIM` (the repair tried `RewriteEquation` on a nonexistent `eq_z_score`), while the raw
+  prompt compiles and seals. Likely, not confirmed from one draw: the planner has no certified target for a claim about a fixed value,
+  so it labels it `COMPUTE_ONLY` ("nothing is asserted"), and that label reaches the Stage 2 compiler; the brief also asks for extra
+  quantities (a standardised deviation, an erfc form) that give the model more to get wrong.
 - Not covered by this sweep: the ODE and sweep-existence targets (offline matrix only), and the 16-comparator prompt (see above).
