@@ -121,7 +121,7 @@ def test_rendered_blocks_are_deterministic_frugal_and_generated_from_the_registr
         assert text == render_manifest_for_prompt(mode)
         assert all(fn_name in text for fn_name in MANIFEST.functions)
         assert all(op in text for op in (*TRAJECTORY_FUNCTIONAL_OPS, *GLOBAL_FUNCTIONAL_OPS))
-        assert len(text) // 4 <= (1320 if mode != "compiler" else 370), (mode, len(text) // 4)
+        assert len(text) // 4 <= (1380 if mode != "compiler" else 370), (mode, len(text) // 4)
     full = render_manifest_for_prompt("planner")
     assert all(t.target_id in full for t in SUPPORTED_TARGETS) and all(u.class_id in full for u in UNSUPPORTED_CLASSES)
     one = render_manifest_for_prompt("compiler", "ODE_TRAJECTORY_CLAIM")
@@ -597,3 +597,13 @@ def test_the_planner_forbids_a_closed_form_pmf_sum_and_the_size_ceiling_is_in_th
     public = manifest_to_public_dict()
     guidance = next(u["refusal_guidance"] for u in public["unsupported_classes"] if u["class_id"] == "INDEXED_SUMS_OR_COMBINATORICS")
     assert "about 11 trials per array" in guidance and "Binomial(n, p)" in guidance
+
+
+def test_a_closed_form_probability_is_not_routed_to_the_monte_carlo_advisory_target():
+    """Regression found in the live sweep: a Gaussian tail claim ("P(Z > 3.0) is below 0.03", sigma stated) was sent to the advisory
+    target at plan time and answered NEEDS_CLARIFICATION for a second estimand, although it is a closed-form fixed-value claim that
+    the direct run seals and evaluates. Both prompts now say a closed-form probability is not that target."""
+    for mode in ("planner", "feasibility"):
+        text = render_manifest_for_prompt(mode)
+        assert "NOT for a probability with a closed form" in text and "normal_cdf((x - mu)/sigma)" in text and "never ask for a second estimand" in text
+    assert "NOT for a probability with a closed form" not in render_manifest_for_prompt("compiler")

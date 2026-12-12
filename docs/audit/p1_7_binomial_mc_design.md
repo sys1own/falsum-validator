@@ -259,3 +259,17 @@ it there is by design. Two changes, offline only:
 Honest state: across this prompt's live draws the model has failed at six different places, each fixed in turn, and prefers the
 closed form when it is available. These rules reduce that pull; they cannot make it deterministic. A deterministic rewrite of a
 recognised pmf-sum shape back into draws was considered and not built (fragile shape matching in the compile path).
+
+## Update: regression sweep (live, core compiler) and the Gaussian-tail routing fix
+
+- **WPT-style resonant link (global-extremum prompt):** `PARAM_SWEEP_GLOBAL_EXTREMUM`, compiled on attempt 1, `VERIFIED_FALSIFICATION`;
+  `vault verify`: manifest ok, certificate ok, role `NEGATIVE_CONSTRAINT_ONLY`; the report reads "Run status: VERIFIED_FALSIFICATION".
+- **Canary D (Gaussian tail, true claim):** the direct run sealed `ALGEBRAIC_CLOSURE`, no syntax errors, `INCONCLUSIVE_UNVERIFIED`
+  (correct for a true claim; `vault verify` reports it not admissible as evidence, as designed).
+- **Regression found:** at PLAN time the Gaussian-tail prompt was sent to the advisory Monte Carlo target and answered
+  `NEEDS_CLARIFICATION` for a "second estimand", although it is a closed-form fixed-value claim. The advisory entry in the planner and
+  feasibility blocks now says the target is NOT for a probability with a closed form in stated constants (write a formula and claim a
+  bound on it; never ask for a second estimand). A single plan-only call after the fix routes it `OPTIMAL_DIRECT` to `COMPUTE_ONLY`.
+  The brief it wrote states the formula and drops the explicit bound ("Report the single quantity P"), so a compute-only run would
+  report the value without grading the claim; not run.
+- Not covered by this sweep: the ODE and sweep-existence targets (offline matrix only), and the 16-comparator prompt (see above).

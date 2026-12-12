@@ -362,7 +362,9 @@ def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = N
         lines.append(f"- {a.target_id} [{a.archetype}] ACCEPTED, ADVISORY: do NOT refuse it for lacking a verified verdict; answer "
                      f"OPTIMAL_DIRECT and state that the result is a certified statistical interval, not a verified verdict. "
                      f"Estimands {'/'.join(a.allowed_functional_ops)}(expression of draws, level); claim P_a - P_b >= d (one estimand per "
-                     "setting, so a contrast across settings fits) or P_a >= d; draws are independent; a count of identical trials is one Binomial(n, p) draw.")
+                     "setting, so a contrast across settings fits) or P_a >= d; draws are independent; a count of identical trials is one Binomial(n, p) draw. "
+                     "NOT for a probability with a closed form in stated constants (a Gaussian tail 1 - normal_cdf((x - mu)/sigma)): "
+                     "write that as a formula and claim a bound on it; never ask for a second estimand.")
     lines.append(f"Every claim target also needs: {_NUMERIC_CLAIM}; {_UNITS}.")
     lines.append(f"Allowed functions: {fns}. Constants: {', '.join(m.constants)}. Functional ops: {ops}.")
     lines.append("UNSUPPORTED CLASSES (refuse; name the class id):")
