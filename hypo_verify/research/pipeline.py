@@ -205,6 +205,7 @@ class ResearchRunState:
     accepted_repairs: List[str] = field(default_factory=list)
     last_error: Optional[str] = None
     checkpoint_path: Optional[str] = None
+    statistical_evidence: Optional[Dict[str, Any]] = None  # advisory (P1-7): never read by a gate or a verdict
 
     def snapshot(self) -> Dict[str, Any]:
         bp = self.blueprint
@@ -1270,6 +1271,7 @@ class HypothesisPipeline:
             state.report = f"(report synthesis failed: {str(exc)[:200]})"
         from .report import render_meaningfulness_certificate
         state.report += "\n\n" + render_meaningfulness_certificate(state.meaningfulness_certificate, state.preserved_vs_enforced)
+        await self._attach_statistical_evidence(state)
         await self.emit_activity("REPORT", "report_generated",
                                  f"Synthesized report ({len(state.report or '')} chars, status {state.status}).")
         report_path: Optional[Path] = None
@@ -1321,10 +1323,33 @@ class HypothesisPipeline:
             "meaningfulness_certificate": state.meaningfulness_certificate.model_dump(mode="json"),
             "status": state.status, "report": state.report, "run_id": bp.blueprint_id,
             "report_path": str(report_path) if report_path else "",
+            "statistical_evidence": state.statistical_evidence,
             "literature_count": self._literature_count() or len(getattr(bp, "retrieved_sources", []) or [])}
         if extra:
             payload.update(extra)
         await self._emit("accelerator_log", terminal_event, payload)
+
+    async def _attach_statistical_evidence(self, state: ResearchRunState) -> None:
+        """Advisory certified-interval evidence for a sealed Monte Carlo model with probability estimands (P1-7).
+
+        Runs after the verdict and the certificate are final and appends a clearly labelled report section. It never changes
+        `epistemic_verdict`, the certificate or any gate, and any failure is reported as an advisory error, never raised.
+        """
+        planned = self.planner_result if isinstance(self.planner_result, dict) else {}
+        sealed, jcs = planned.get("sealed_sciir"), planned.get("intent_blueprint_jcs")
+        if sealed is None or not jcs:
+            return
+        try:
+            from .mc_replicates import collect_statistical_evidence, render_statistical_evidence
+            blueprint = json.loads(jcs)
+            if not any(str(s.get("name", "")).startswith("IND_") for s in blueprint.get("symbols", [])):
+                return
+            evidence = await asyncio.to_thread(collect_statistical_evidence, sealed.ir.to_rust_json(), blueprint)
+            if evidence:
+                state.statistical_evidence = evidence
+                state.report = (state.report or "") + "\n\n" + render_statistical_evidence(evidence)
+        except Exception as exc:  # noqa: BLE001 - advisory evidence must never break or alter a run
+            await self._emit("accelerator_log", "statistical_evidence_error", {"error": type(exc).__name__})
 
     async def _handle_exception(self, state: ResearchRunState, exc: Exception) -> ResearchRunState:
         from .epistemic import incomplete_certificate

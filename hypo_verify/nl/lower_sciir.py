@@ -699,6 +699,11 @@ def lower_to_sciir(
                 )
                 continue
 
+        from hypo_verify.nl.contrast import is_statistical_claim
+
+        if is_statistical_claim(item.predicate_expr):
+            continue  # a probability statement is certified statistically (research/mc_replicates.py), never as a per-draw obligation
+
         thresholds = _NUMBER.findall(item.predicate_expr)
         for idx_c, cmp_node in enumerate(cmps):
             if cmp_node.op == "ne":

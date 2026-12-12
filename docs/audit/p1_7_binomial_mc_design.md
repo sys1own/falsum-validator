@@ -112,6 +112,15 @@ four open items below are closed and a matrix fixture reaches a certified verdic
      `Literal`, a `passed` rule, the gates, receipts and `vault verify`), with alpha recorded and a mandatory true-claim control.
      Broadest, and the only option that changes the certificate schema and the meaning of `VERIFIED_FALSIFICATION` (it would no longer
      be fully deductive or witness-based).
+   **Option A (built).** A probability estimand is assembled as a structural 0/1 observable `IND_<name>` and the claim is rewritten over
+   the indicators (`nl/assemble.py`, replacing `E_CONTRAST_EVIDENCE_NOT_WIRED`); a claim that reads only indicators
+   (`nl.contrast.is_statistical_claim`) is NOT lowered to a SciIR obligation, so planning no longer depends on how the prompt spells
+   the threshold (before this, "0.50" gave a claimless run while "0.5" gave `NONTRIVIALITY_UNDECIDED`). The Claim Lock still covers the
+   claim through the intent blueprint. After the verdict and certificate are final, `HypothesisPipeline._attach_statistical_evidence`
+   runs `mc_replicates.collect_statistical_evidence` off the event loop, appends the labelled report section "Statistical evidence
+   (advisory, not a verdict)", and exposes `statistical_evidence` in the run payload. It never changes the verdict, the certificate or
+   a gate, and every failure becomes an advisory error. The run ends `COMPUTED_NO_CLAIM`. Tests: `tests/test_mc_statistical_evidence.py`.
+   The capability manifest still declares no Monte Carlo target.
    Recommendation: A now (safe, useful, honest), B when the independent-binomial class matters, C only with an explicit decision
    that a calibrated statistical refutation may carry the same verdict name.
 3. **Nontriviality over a sampled quantity.** The gate cannot decide a claim over a random quantity and refuses it

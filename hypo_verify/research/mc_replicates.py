@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Literal, Sequence
 
-from hypo_verify.nl.contrast import ContrastPlan, ContrastSpec, indicator_symbol
+from hypo_verify.nl.contrast import ContrastPlan, ContrastSpec, ProbabilityEstimand, indicator_symbol
 from hypo_verify.research.mc_contrast import ContrastError, ProbabilityEstimate, clopper_pearson, indicator_counts_from_native
 
 ClaimVerdict = Literal["SUPPORTED", "REFUTED", "UNDECIDED"]
@@ -136,3 +136,95 @@ def run_contrast_claims(
         if not pending:
             break
     return [done[c.claim_name] for c in plan.contrasts]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# advisory statistical evidence for a sealed run (never a verdict)
+# ---------------------------------------------------------------------------------------------------------------------
+EVIDENCE_SCHEMA = "invar.mc_statistical_evidence.v1"
+_ADVISORY = ("Advisory statistical evidence. It is NOT an epistemic verdict: the verdict above is unchanged and no gate used this "
+             "result. Intervals are exact Clopper-Pearson bounds on seeded replicates of the sealed model, with alpha spent across "
+             "the replicate schedule; a refutation or support statement holds with probability at least 1 - alpha.")
+
+
+def plan_from_blueprint(intent_blueprint: dict) -> ContrastPlan | None:
+    """Read the estimands and contrast claims back out of a sealed intent blueprint (``IND_<name>`` symbols and the claims over them)."""
+    from hypo_verify.nl.contrast import INDICATOR_PREFIX, ContrastError as PlanError, parse_contrast_claim
+
+    names = sorted(str(s.get("name", ""))[len(INDICATOR_PREFIX):] for s in intent_blueprint.get("symbols", [])
+                   if str(s.get("name", "")).startswith(INDICATOR_PREFIX))
+    if not names:
+        return None
+    claims: list[ContrastSpec] = []
+    for item in intent_blueprint.get("intent_items", []):
+        if item.get("role") != "HYPOTHESIS_CLAIM":
+            continue
+        text = str(item.get("predicate_expr", ""))
+        if INDICATOR_PREFIX not in text:
+            continue
+        try:
+            claims.append(parse_contrast_claim(str(item.get("id", "claim")), text.replace(INDICATOR_PREFIX, ""), names))
+        except PlanError as exc:
+            raise ContrastError(str(exc)) from exc
+    return ContrastPlan(tuple(ProbabilityEstimand(n, "", Fraction(0)) for n in names), tuple(claims))
+
+
+def collect_statistical_evidence(sci_ir_json: str, intent_blueprint: dict, *, alpha: float = 0.05,
+                                 schedule: Sequence[int] = DEFAULT_SCHEDULE) -> dict | None:
+    """Advisory evidence for a sealed run, or ``None`` when the model carries no probability estimand.
+
+    Never raises: a failure is returned as ``{"error": <code>}`` so a report can say so honestly. It never touches a verdict.
+    """
+    try:
+        plan = plan_from_blueprint(intent_blueprint)
+    except ContrastError as exc:
+        return {"schema": EVIDENCE_SCHEMA, "advisory": ADVISORY_FLAG, "error": str(exc)[:300], "claims": []}
+    if plan is None:
+        return None
+    base = {"schema": EVIDENCE_SCHEMA, "advisory": ADVISORY_FLAG, "notice": _ADVISORY}
+    if not plan.contrasts:
+        return {**base, "error": "NO_PROBABILITY_CLAIM", "claims": []}
+    try:
+        seed = int(json.loads(sci_ir_json).get("config", {}).get("base_seed", 0))
+        certs = run_contrast_claims(sci_ir_json, plan, alpha=alpha, schedule=schedule, base_seed=seed)
+    except (ContrastError, ValueError, KeyError, TypeError) as exc:
+        return {**base, "error": str(exc)[:300], "claims": []}
+    claims = []
+    for c in certs:
+        claims.append({
+            "claim": c.spec.claim_name, "form": _describe(c.spec), "verdict": c.verdict,
+            "interval": [c.lo, c.hi],
+            "estimates": {n: {"successes": e.successes, "trials": e.trials, "point": e.point, "lo": e.lo, "hi": e.hi}
+                          for n, e in c.estimates.items()},
+            "provenance": {"engine": c.provenance.engine, "base_seed": c.provenance.base_seed, "replicates": c.provenance.replicates,
+                           "looks": c.provenance.looks, "scheduled_looks": c.provenance.scheduled_looks, "alpha": c.provenance.alpha,
+                           "alpha_per_look": c.provenance.alpha_per_look, "model_digest": c.provenance.model_digest}})
+    return {**base, "claims": claims}
+
+
+ADVISORY_FLAG = True
+
+
+def _describe(spec: ContrastSpec) -> str:
+    left = spec.positive if spec.negative is None else f"{spec.positive} - {spec.negative}"
+    op = (">" if spec.strict else ">=") if spec.sense == "ge" else ("<" if spec.strict else "<=")
+    return f"{left} {op} {spec.delta}"
+
+
+def render_statistical_evidence(evidence: dict | None) -> str:
+    """Markdown section for the run report ('' when there is nothing to say)."""
+    if not evidence:
+        return ""
+    lines = ["## Statistical evidence (advisory, not a verdict)", "", str(evidence.get("notice") or _ADVISORY), ""]
+    if evidence.get("error"):
+        lines.append(f"Statistical evidence unavailable: `{evidence['error']}`.")
+        return "\n".join(lines) + "\n"
+    for c in evidence.get("claims", []):
+        prov = c["provenance"]
+        lines.append(f"- **{c['form']}**: {c['verdict']}; certified interval [{c['interval'][0]:.6f}, {c['interval'][1]:.6f}] "
+                     f"({prov['replicates']} replicates, look {prov['looks']} of {prov['scheduled_looks']}, alpha {prov['alpha']}).")
+        for name, est in c["estimates"].items():
+            lines.append(f"  - P({name}) = {est['point']:.6f} ({est['successes']}/{est['trials']}), "
+                         f"interval [{est['lo']:.6f}, {est['hi']:.6f}]")
+        lines.append(f"  - engine `{prov['engine']}`, seed {prov['base_seed']}, model digest `{prov['model_digest'][:16]}`")
+    return "\n".join(lines) + "\n"

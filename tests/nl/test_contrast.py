@@ -95,10 +95,24 @@ def test_an_estimand_no_claim_compares_is_an_error():
     assert err.value.code == "E_CONTRAST_NO_CLAIM"
 
 
-def test_assembly_fails_closed_naming_the_unwired_evidence_route():
-    """A probability is never judged on one draw: until the certified route exists, assembly refuses with a precise reason."""
-    with pytest.raises(AssemblyError, match="E_CONTRAST_EVIDENCE_NOT_WIRED"):
-        assemble_blueprint(_core([claim("P_hi - P_lo", ">=", "0.5", QUOTE, "1", quantifier="point_eval", time_scope="none")]))
+def test_assembly_carries_estimands_as_indicator_observables_and_rewrites_the_claim():
+    """A probability is never a per-draw quantity: assembly adds a structural 0/1 observable per estimand and the claim reads those."""
+    result = assemble_blueprint(_core([claim("P_hi - P_lo", ">=", "0.5", QUOTE, "1", quantifier="point_eval", time_scope="none")]))
+    bp = result.blueprint
+    symbols = {s.name: s for s in bp.symbols}
+    assert {"IND_P_hi", "IND_P_lo"} <= set(symbols) and "P_hi" not in symbols
+    assert symbols["IND_P_hi"].role == "output_metric" and (symbols["IND_P_hi"].domain_low, symbols["IND_P_hi"].domain_high) == ("0", "1")
+    rhs = {e.lhs: e.rhs for e in bp.equations}
+    assert rhs["IND_P_hi"] == "1 - step((0) - (C2 - C1))" and rhs["IND_P_lo"] == "1 - step((0) - (C1 - C2))"
+    assert [c.predicate_expr for c in bp.intent_items if c.role == "HYPOTHESIS_CLAIM"] == ["IND_P_hi - IND_P_lo >= 0.5"]
+    assert not any(f.name in ("P_hi", "P_lo") for f in bp.functionals)
+    assert "probability_estimands:P_hi,P_lo" in result.notes
+
+
+def test_a_probability_estimand_outside_a_monte_carlo_model_is_refused():
+    bad = _core([claim("P_hi - P_lo", ">=", "0.5", QUOTE, "1")]).model_copy(update={"archetype_hint": "PARAM_SWEEP"})
+    with pytest.raises(AssemblyError, match="E_CONTRAST_ARCHETYPE"):
+        assemble_blueprint(bad)
 
 
 def test_assembly_reports_a_malformed_contrast_before_the_unwired_notice():

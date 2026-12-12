@@ -31,7 +31,7 @@ from hypo_verify.nl.contracts import (
     IntentSymbol,
 )
 from hypo_verify.nl.core_schema import CoreQuantity, IntentCore
-from hypo_verify.nl.contrast import ContrastError, plan_contrast
+from hypo_verify.nl.contrast import ContrastError, indicator_symbol, plan_contrast
 from hypo_verify.nl.extrema import GLOBAL_OPS, ExtremumError, bind_global_functional
 
 _ROLE_MAP = {
@@ -288,7 +288,11 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
                        f"origin={e.origin}")
     equations.extend(sampler_equations)
 
-    # ---- probability estimands (`prob_exceed`): parsed and validated exactly, then refused until the evidence route exists ----
+    # ---- probability estimands (`prob_exceed`): each becomes a structural 0/1 indicator observable `IND_<name>` ----
+    # The claim is rewritten over the indicators, so the sealed model is self-describing: `research/mc_replicates.py` reads the
+    # indicators and the contrast claims back out of it. A probability is never a per-draw quantity; the verdict path is unchanged
+    # (a Monte Carlo claim over per-draw symbols ends as a computation with no claim) and the statistical evidence is advisory.
+    estimand_rename: dict[str, str] = {}
     if any(f.op == "prob_exceed" for f in core.functionals):
         try:
             plan = plan_contrast(core)
@@ -298,17 +302,30 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
         unknown = sorted({n for e in plan.estimands for n in referenced_names(e.target)} - {q.name for q in core.quantities})
         if unknown:
             raise AssemblyError(f"E_CONTRAST_TARGET: probability estimand target references undeclared quantities {unknown}")
-        raise AssemblyError(
-            "E_CONTRAST_EVIDENCE_NOT_WIRED: probability estimand(s) " + ", ".join(e.name for e in plan.estimands)
-            + " and the contrast claim(s) " + ", ".join(c.claim_name for c in plan.contrasts)
-            + " are well-formed, but a probability claim may only be certified by an exact interval over many replicates "
-              "(research/mc_contrast.py) and that route is not yet wired into the 8-gate engine "
-              "(docs/audit/p1_7_binomial_mc_design.md, item 2); it is refused rather than judged on a single draw")
+        if core.archetype_hint and core.archetype_hint != "MONTE_CARLO":
+            raise AssemblyError("E_CONTRAST_ARCHETYPE: a probability estimand needs a MONTE_CARLO model")
+        for est in plan.estimands:
+            sym = indicator_symbol(est.name)
+            estimand_rename[est.name] = sym
+            declared_names.add(sym)
+            symbols.append(IntentSymbol(
+                name=sym, role=_ROLE_MAP["observable"], unit="1", value_expr="", domain_low="0", domain_high="1",
+                positivity="unspecified", discrete_values=[], provenance="derived",
+                description=f"per-replicate 0/1 indicator of {est.name} = P({est.target} > {est.level})"))
+            equations.append(IntentEquation(
+                id=_unique(_ident(f"eq_{sym}", "eq"), used_eq_ids), form="algebraic_explicit", lhs=sym, rhs=est.indicator_expr,
+                solve_for="", regime_condition="", provenance="derived"))
+            add_ledger(sym, f"{est.name} is the probability that {est.target} exceeds {est.level}; it is estimated from the mean of the "
+                            f"0/1 indicator {sym} over seeded replicates with an exact Clopper-Pearson interval, never from one draw.",
+                       "probability estimand")
+        notes.append("probability_estimands:" + ",".join(e.name for e in plan.estimands))
 
     # ---- functionals ----
     functionals: list[IntentFunctional] = []
     global_functionals = [f for f in core.functionals if f.op in GLOBAL_OPS]
     for f in core.functionals:
+        if f.op == "prob_exceed":
+            continue  # carried as an indicator observable above
         if f.op in GLOBAL_OPS:
             continue  # certified and bound as a sealed constant below, once the claims that read it are known
         op = _FUNCTIONAL_OP_MAP.get(f.op)
@@ -348,6 +365,8 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
     core_claims = _merge_split_existence(core.claims, notes)
     for c in core_claims:
         predicate = f"{c.lhs.strip()} {c.op} {c.rhs.strip()}".strip() if c.op else c.lhs.strip()
+        for est_name, est_symbol in estimand_rename.items():
+            predicate = _rewrite_word(predicate, est_name, est_symbol)
         for name in sorted(referenced_names(predicate)):
             if name not in declared_names:
                 unresolved.append((f"claim:{c.name}", name))

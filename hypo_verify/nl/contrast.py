@@ -211,3 +211,12 @@ def indicator_equations(plan: ContrastPlan) -> list[tuple[str, str]]:
     """``(symbol, expression)`` pairs the assembler must add so each estimand is a structural 0/1 observable."""
     return [(indicator_symbol(e.name), e.indicator_expr) for e in plan.estimands]
 
+
+def is_statistical_claim(predicate: str) -> bool:
+    """True when a claim reads ONLY probability-estimand indicators (``IND_<name>``): it is a statistical statement about the model's
+    replicate distribution, not a deterministic obligation over one draw, so it is evaluated by `research/mc_replicates.py`
+    and never lowered to a SciIR obligation (the Claim Lock still covers it through the intent blueprint)."""
+    import re
+
+    names = set(re.findall(r"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_]*", predicate))
+    return bool(names) and all(n.startswith(INDICATOR_PREFIX) for n in names)
