@@ -209,6 +209,18 @@ def _brief_diagnostic(d: DiagnosticItem) -> dict[str, Any]:
 _INDEXED_FORM_RE = re.compile(r"(?i)\\sum|\\prod|\bsum_?\{|\bprod_?\{|[\u03a3\u2211\u220f]|\bbinom(?:ial)?\s*\(|\bfactorial\s*\(|\bchoose\s*\(")
 
 
+def _claim_snapshot(blueprint: Any) -> list[dict[str, str]]:
+    """The claims Stage 2 produced, with the quote each one chose (bounded). Diagnostics only: nothing reads this for a verdict.
+
+    A claim that "cannot be bound to its quote" is undiagnosable without the quote the model actually wrote.
+    """
+    try:
+        return [{"id": str(c.id)[:60], "role": str(c.role), "predicate": str(c.predicate_expr)[:200], "unit": str(c.unit)[:40],
+                 "source_quote": str(c.source_quote)[:300]} for c in list(getattr(blueprint, "intent_items", ()) or ())[:12]]
+    except Exception:  # noqa: BLE001 - a diagnostics aid must never break a compile
+        return []
+
+
 def _capability_hint(attempt_log: Any, diagnostics: Any) -> str:
     """Name the unsupported class when the compile errors show an expression form the grammar cannot express."""
     texts = [str(d.get("message") or "") for e in attempt_log or () for d in (e.get("diagnostics") or ())]
@@ -516,6 +528,7 @@ async def run_frontend(
                 "fingerprint": slc.diagnostic_fingerprint,
                 "allowed_targets": list(slc.allowed_patch_targets),
                 "diagnostics": [_brief_diagnostic(d) for d in cres.diagnostics],
+                "claims": _claim_snapshot(active_bp),
                 "outcome": "",
             }
             attempt_log.append(entry)
