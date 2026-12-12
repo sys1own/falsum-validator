@@ -121,7 +121,7 @@ def test_rendered_blocks_are_deterministic_frugal_and_generated_from_the_registr
         assert text == render_manifest_for_prompt(mode)
         assert all(fn_name in text for fn_name in MANIFEST.functions)
         assert all(op in text for op in (*TRAJECTORY_FUNCTIONAL_OPS, *GLOBAL_FUNCTIONAL_OPS))
-        assert len(text) // 4 <= (1270 if mode != "compiler" else 370), (mode, len(text) // 4)
+        assert len(text) // 4 <= (1320 if mode != "compiler" else 370), (mode, len(text) // 4)
     full = render_manifest_for_prompt("planner")
     assert all(t.target_id in full for t in SUPPORTED_TARGETS) and all(u.class_id in full for u in UNSUPPORTED_CLASSES)
     one = render_manifest_for_prompt("compiler", "ODE_TRAJECTORY_CLAIM")
@@ -586,3 +586,14 @@ def test_the_planner_gets_the_probability_estimand_rules_and_the_other_surfaces_
     assert "FOR MONTE_CARLO_PROBABILITY_CONTRAST" not in render_manifest_for_prompt("feasibility")
     assert "Never mention trial or replicate counts" not in render_manifest_for_prompt("feasibility")
     assert "Never mention trial or replicate counts" not in render_manifest_for_prompt("compiler")
+
+
+def test_the_planner_forbids_a_closed_form_pmf_sum_and_the_size_ceiling_is_in_the_public_manifest():
+    """Found live (several draws): Stage 2 and the brief prefer an exact pmf convolution, which at 16 trials expands to ~8000
+    characters and is refused by design. The planner is told to describe the draws instead; the ceiling is stated honestly."""
+    planner = render_manifest_for_prompt("planner")
+    assert "never a closed-form pmf sum or convolution" in planner and "exceeds its size limit" in planner
+    assert "never a closed-form pmf sum" not in render_manifest_for_prompt("feasibility")
+    public = manifest_to_public_dict()
+    guidance = next(u["refusal_guidance"] for u in public["unsupported_classes"] if u["class_id"] == "INDEXED_SUMS_OR_COMBINATORICS")
+    assert "about 11 trials per array" in guidance and "Binomial(n, p)" in guidance

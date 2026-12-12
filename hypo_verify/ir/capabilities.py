@@ -217,7 +217,10 @@ UNSUPPORTED_CLASSES: tuple[UnsupportedClassSpec, ...] = (
         "product over an index, factorials, a sum with a non-literal bound or more than 64 terms, vectors or matrices of unknown length",
         "An expression is one closed-form scalar formula. Sums with integer-literal bounds (sum_{i=1}^{16} (term), at most 64 terms) are "
         "unrolled and comb(n, k) / binom_pmf(k, n, p) with integer arguments are exact; index products, factorials and symbolic bounds "
-        "are not expressible. Write a few explicit terms, or ask for the per-element probability instead.", "COMPUTE_ONLY"),
+        "are not expressible. Write a few explicit terms, or ask for the per-element probability instead. Size ceiling: an exact two-array "
+        "binomial-pmf convolution is practical only up to about 11 trials per array (16 exceeds the expression size limit); for more, "
+        "declare the draws as Binomial(n, p) and ask for the probability P(expression > level), which is sampled and certified.",
+        "COMPUTE_ONLY"),
     UnsupportedClassSpec(
         "EQUILIBRIUM_VALUE_CLAIM", "Claim about the value of an equilibrium or implicit solution",
         "steady-state value, root of an implicit equation, fixed point of a map compared to a threshold",
@@ -382,7 +385,9 @@ def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = N
             lines.append(f"FOR {m.advisory[0].target_id}: each estimand is P(expression > level) over declared random quantities, one per "
                          "setting with that setting's numbers substituted, no conditional notation ('| sigma = ...'). Never mention trial or "
                          "replicate counts or confidence levels. No separate 'contrast estimand': the contrast is only the claim, one "
-                         "sentence 'P_a - P_b >= d' over the named estimands, d verbatim.")
+                         "sentence 'P_a - P_b >= d' over the named estimands, d verbatim. Describe the draws (each count is one "
+                         "Binomial(n, p), p a closed form) and never a closed-form pmf sum or convolution for the probability: the engine "
+                         "samples, and an exact sum for 16 trials exceeds its size limit.")
     return "\n".join(lines)
 
 

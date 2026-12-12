@@ -242,3 +242,20 @@ through the draws it reads. No definition, two definitions, a definition that re
 all fail exactly as before (tested). The Stage 2 prompt gets the matching one-line rule. Offline, the exact shape of the failed draw
 (two Binomial arms, difference random_vars, estimands over them, a contrast claim) now compiles and its certified interval encloses
 the exact probability difference. Not yet re-run on a live model.
+
+## Update: the closed-form-sum ceiling, stated and steered
+
+After the planner rules and the combined-draws repair, the next live draw compiled past both and failed with
+`equation 'P_low_eq': expands to 8091 characters`: Stage 2 again wrote the exact pmf convolution for the probability, which at 16
+trials is far past the 3000-character expansion cap (and, before that, the 32768-byte expression and 32-slot engine bounds). Refusing
+it there is by design. Two changes, offline only:
+
+1. The planner block for this target now says to describe the draws (each count one `Binomial(n, p)`, `p` a closed form) and never a
+   closed-form pmf sum or convolution for the probability: the engine samples, and an exact sum for 16 trials exceeds its size limit.
+2. The ceiling is part of the public manifest (`INDEXED_SUMS_OR_COMBINATORICS` guidance, README): an exact two-array convolution is
+   practical only up to about 11 trials per array; beyond that, declare `Binomial(n, p)` draws and ask for `P(expression > level)`,
+   which is sampled and certified statistically.
+
+Honest state: across this prompt's live draws the model has failed at six different places, each fixed in turn, and prefers the
+closed form when it is available. These rules reduce that pull; they cannot make it deterministic. A deterministic rewrite of a
+recognised pmf-sum shape back into draws was considered and not built (fragile shape matching in the compile path).
