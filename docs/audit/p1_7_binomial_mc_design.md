@@ -230,3 +230,15 @@ numbers substituted; no conditional notation; no trial, replicate or confidence-
 claim `P_a - P_b >= d` over the named estimands with `d` verbatim. It appears in the planner block only (tested), at a cost of about
 100 tokens (planner block 1254 tokens, limit raised to 1270). This is a prompt change, verified offline only: whether a live planner
 now writes a brief Stage 2 compiles has not been re-run.
+
+## Update: a `random_var` that is a combination of draws becomes an observable (assembly repair)
+
+The live run after the planner rules compiled past the claim and failed on a new Stage 2 slip: the difference of two counts declared as
+`random_var C_low_diff`, which has no distribution (`needs a supported distribution`). `nl/assemble.py:_combined_draw_names` now
+repairs this deterministically, under strict conditions: the role is `random_var`; its distribution does not parse; exactly ONE
+equation defines it; and that equation reads at least one random variable with a supported distribution (or another repaired name, to
+a fixed point). It is then an observable defined by its equation (note `random_var_is_a_combination_of_draws:<name>`), still sampled
+through the draws it reads. No definition, two definitions, a definition that reads no draw, and a bad distribution with no equation
+all fail exactly as before (tested). The Stage 2 prompt gets the matching one-line rule. Offline, the exact shape of the failed draw
+(two Binomial arms, difference random_vars, estimands over them, a contrast claim) now compiles and its certified interval encloses
+the exact probability difference. Not yet re-run on a live model.

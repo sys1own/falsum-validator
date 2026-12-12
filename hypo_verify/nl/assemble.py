@@ -30,7 +30,7 @@ from hypo_verify.nl.contracts import (
     IntentFunctional,
     IntentSymbol,
 )
-from hypo_verify.nl.core_schema import CoreQuantity, IntentCore
+from hypo_verify.nl.core_schema import CoreEquation, CoreQuantity, IntentCore
 from hypo_verify.nl.contrast import ContrastError, claim_reads_sampled_quantity, indicator_symbol, plan_contrast, sampled_names
 from hypo_verify.nl.extrema import GLOBAL_OPS, ExtremumError, bind_global_functional
 from hypo_verify.nl.sum_unroll import SumUnrollError, lower_combinatorics
@@ -87,6 +87,30 @@ def _unique(base: str, used: set[str]) -> str:
 
 def _key(name: str) -> str:
     return re.sub(r"[_\s]", "", name).lower()
+
+
+def _combined_draw_names(core: IntentCore) -> set[str]:
+    """Names declared ``random_var`` without a supported distribution that ONE equation defines from other draws.
+
+    A difference or other combination of draws has no distribution to declare: it is an observable computed from the
+    random variables it reads (directly, or through another such name). The repair needs all of: the role is ``random_var``; its
+    distribution does not parse; exactly one equation defines it; and that equation reads at least one random variable that does have
+    a supported distribution (or another name already found). Anything else is left alone and fails as before."""
+    drawn = {q.name for q in core.quantities if q.role == "random_var" and distribution_to_sampler(q.distribution) is not None}
+    candidates = {q.name for q in core.quantities if q.role == "random_var" and q.name not in drawn}
+    defining: dict[str, list[CoreEquation]] = {}
+    for e in core.equations:
+        defining.setdefault(e.lhs.strip(), []).append(e)
+    found: set[str] = set()
+    changed = True
+    while changed:
+        changed = False
+        for name in sorted(candidates - found):
+            eqs = defining.get(name, [])
+            if len(eqs) == 1 and (referenced_names(eqs[0].rhs) - {name}) & (drawn | found):
+                found.add(name)
+                changed = True
+    return found
 
 
 def referenced_names(text: str) -> set[str]:
@@ -224,7 +248,13 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
     sampler_equations: list[IntentEquation] = []
     random_samplers: dict[str, str] = {}
     used_eq_ids: set[str] = set()
+    combined_draws = _combined_draw_names(core)  # random_vars that are really functions of other draws (observables)
     for q in core.quantities:
+        if q.name in combined_draws:
+            # `D = C2 - C1` declared as a random_var: it has no distribution of its own, the draws are the quantities it is
+            # computed from. It is an observable defined by its equation; its value is still sampled through those draws.
+            q = q.model_copy(update={"role": "observable", "distribution": ""})
+            notes.append(f"random_var_is_a_combination_of_draws:{q.name}")
         declared[q.name] = q
         unit = q.unit.strip() or "1"
         positivity = q.sign if q.sign != "unspecified" else _sign_metadata(q)

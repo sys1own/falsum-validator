@@ -14,7 +14,7 @@ RULES
    derived = defined by one equation; observable = a reported output; random_var = drawn from
    `distribution`, written Normal(mu, sigma), LogNormal(mu, sigma), Uniform(a, b), Exponential(rate) or Binomial(n, p)
    (n an integer literal 1..4096; p a number or a closed form of constants such as normal_cdf((s - theta)/sigma)). A random_var is
-   defined by its `distribution` ALONE: write no equation for it. input_signal =
+   defined by its `distribution` ALONE: write no equation for it; a difference or other combination of draws is an observable defined by its equation, never a random_var. input_signal =
    a forcing function of the independent variable. origin: user_explicit when the prompt states it,
    literature_standard or assumed_default when YOU supplied it, derived when an equation defines it.
    domain_low / domain_high: ONLY bounds the prompt states. Never invent a bound and never write Infinity; a one-sided
