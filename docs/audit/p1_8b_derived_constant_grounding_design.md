@@ -170,3 +170,16 @@ cross-checking"). The gate requires every numeral of the brief to appear in the 
 Change (prompt only, `research/expert_prompt.py`): the template now says the retrieval queries are made of words only, with no digit or
 numeral (tested, including that the rule line itself contains no digit). The fidelity gate is unchanged. The alternative, exempting
 that section from the numeric-literal scan, is more robust but touches the gate and was not done. Not re-run live.
+
+## 12. Update: second live run, and the rule is narrowed
+
+With the no-numerals rule in place the second live run no longer raised `E_NUMERIC_LITERAL_LOST`, but it failed differently:
+`NL_UNGROUNDED_CLAIM` ("claim_1 cannot be bound to its quote"), and the fidelity gate reported the clause "The probability that Z exceeds
+3.0 V is below" as not covered by any bound claim. That draw's Objective spelled its inputs out in words ("three point zero volts"),
+while the claim sentence kept digits, so the likely cause is the no-numerals rule leaking beyond the retrieval section (one draw; not
+confirmed, and I deleted the workspace before reading Stage 2's quote). An offline replay of the same model shape (observable or
+derived tail probability, claim over the quote) compiled and ran to `INCONCLUSIVE_UNVERIFIED`, so this is not the derived-constant
+grounding problem (B1) and I could not reproduce it offline.
+
+Change (prompt only): the rule now says it applies to the queries ONLY and that everywhere else every number stays a digit, copied
+verbatim, never spelled out in words (tested). Not re-run live. Keep a failed run's diagnostics until they are read.

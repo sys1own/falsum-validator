@@ -16,6 +16,13 @@ def test_the_template_forbids_numerals_in_retrieval_queries():
     assert "words only" in line and "NO digit or numeral" in line and "read as a model input" in line
 
 
+def test_the_rule_is_scoped_to_the_queries_and_digits_stay_everywhere_else():
+    """Found live: after the no-numerals rule a brief spelled its inputs out in words ("three point zero volts"), and the claim could not
+    be bound to its quote. The rule must say it covers the queries only and that every other number stays a digit, verbatim."""
+    line = next(l for l in EXPERT_PROMPT_PLANNER_PROMPT.splitlines() if l.startswith("## Literature Retrieval Directives"))
+    assert "applies to the queries ONLY" in line and "every number stays a digit" in line and "never spell a number out in words" in line
+
+
 def test_the_other_sections_keep_their_rules():
     text = EXPERT_PROMPT_PLANNER_PROMPT
     for head in ("## Objective & Quantitative Targets", "## Governing Formulation", "## Verification Protocol"):
