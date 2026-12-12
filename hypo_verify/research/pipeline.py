@@ -672,9 +672,13 @@ class HypothesisPipeline:
                 report_md = f"# {title} ({verdict})\n\n**Violated Boundary:** {violated}\n\n{rationale}\n"
                 if questions:
                     report_md += "\n" + "\n".join(f"- {q}" for q in questions) + "\n"
+                # The compile attempts (diagnostics and the claims/quotes Stage 2 chose) explain WHY a clarification was asked for;
+                # without them a clarification that came from a failed compile is undiagnosable after the fact. Diagnostics only.
+                attempts = list((planned.nl_report or {}).get("attempt_log") or [])[:4]
                 certificate = incomplete_certificate(
                     run_id, question, verdict,
-                    diagnostics={"feasibility": feas.model_dump(mode="json") if hasattr(feas, "model_dump") else str(feas)})
+                    diagnostics={"feasibility": feas.model_dump(mode="json") if hasattr(feas, "model_dump") else str(feas),
+                                 **({"compile_attempts": attempts} if attempts else {})})
                 await self._emit("accelerator_log", "research_completed", dict(
                     epistemic_verdict=verdict, reason=verdict,
                     meaningfulness_certificate=certificate.model_dump(mode="json")))
