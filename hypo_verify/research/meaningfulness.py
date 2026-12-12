@@ -220,6 +220,8 @@ class IhcgGraph(StrictModel):
     forcing_schedule: ForcingSchedule | None = None
     claim_bounds: Bounds | None = None
     claimless: bool = False
+    clock_symbols: tuple[str, ...] = ()           # integration variable: its range is the horizon, not a quantified input
+    unstated_claim_inputs: tuple[str, ...] = ()   # inputs folded into sealed constants over a range the prompt does not state
     h_ihcg: str = ""
 
     @model_serializer(mode="wrap")
@@ -233,11 +235,38 @@ class IhcgGraph(StrictModel):
             data.pop("claim_bounds", None)
         if not self.claimless:
             data.pop("claimless", None)
+        if not self.clock_symbols:
+            data.pop("clock_symbols", None)
+        if not self.unstated_claim_inputs:
+            data.pop("unstated_claim_inputs", None)
         return data
 
     def effective_claim_bounds(self) -> Bounds:
         """Use only explicit claim bounds; None denotes a legacy unsplit graph."""
         return dict(self.omega if self.claim_bounds is None else self.claim_bounds)
+
+    def uncovered_claim_inputs(self) -> tuple[str, ...]:
+        """Inputs whose certified range does not cover the claim's domain; no falsification may rest on one.
+
+        The claim's domain for an input is the range the prompt states (`claim_bounds`); with none it is unbounded, so a
+        swept range supplied by the model covers nothing. None `claim_bounds` denotes a legacy graph whose Omega is the
+        claim box. A fixed-point unknown is searched, not swept: its range matters only to refute an existence claim.
+        """
+        if self.claim_bounds is None:
+            return self.unstated_claim_inputs
+        exempt = set(self.clock_symbols) | set(self.forcing_schedule.symbols if self.forcing_schedule else ())
+        roles = {"CONTROL_PARAM"}
+        if self.archetype == "FIXED_POINT" and self.quantifier_mode == "EXISTS":
+            roles.add("DYNAMIC_STATE")
+        missing = list(self.unstated_claim_inputs)
+        for slot in self.slots:
+            if slot.role not in roles or slot.symbol in exempt:
+                continue
+            lo, hi = self.omega[slot.symbol]
+            claimed = self.claim_bounds.get(slot.symbol)
+            if lo < hi and (claimed is None or claimed[0] < lo or claimed[1] > hi):
+                missing.append(slot.symbol)
+        return tuple(dict.fromkeys(missing))
 
     def assert_sealed(self) -> None:
         if not hmac.compare_digest(self.h_ihcg, _native.py_compute_ihcg_digest(self.model_dump_json())):
@@ -742,6 +771,9 @@ class IhcgCompiler:
         names = {s.symbol for s in graph.slots}
         if graph.claim_bounds is not None and not graph.claim_bounds.keys() <= names:
             raise ValueError("claim_bounds contains undeclared symbols")
+        if graph.clock_symbols and (graph.archetype != "ODE_PDE" or not set(graph.clock_symbols) <= names
+                                    or set(graph.clock_symbols) & set(graph.mechanism_parameters)):
+            raise ValueError("clock_symbols must be unswept declared slots of an ODE model")
         if names != set(graph.omega) or len(names) != len(graph.slots) or len({s.slot_idx for s in graph.slots}) != len(names):
             raise ValueError(f"IHCG slots and Omega must be one-to-one; missing_domain={sorted(names-set(graph.omega))}; undeclared_domain={sorted(set(graph.omega)-names)}; symbols={[s.symbol for s in graph.slots]}; indices={[s.slot_idx for s in graph.slots]}")
         has_hypothesis = any(o.obligation_class == "HYPOTHESIS_TARGET" for o in graph.obligations)
@@ -831,6 +863,10 @@ class IhcgCompiler:
             parent.claim_bounds.get(s) != child.claim_bounds.get(s) for s in parent.omega
         )):
             raise ValueError("stage extension may not change foundation claim bounds")
+        if not set(parent.unstated_claim_inputs) <= set(child.unstated_claim_inputs) or any(
+            (slot.symbol in child.clock_symbols) != (slot.symbol in parent.clock_symbols) for slot in parent.slots
+        ):
+            raise ValueError("stage extension may not change which foundation inputs the prompt bounds")
         if any(child.equations.get(name) != equation for name,equation in parent.equations.items()) or not set(parent.mechanism_parameters) <= set(child.mechanism_parameters):
             raise ValueError("stage extension may not remove foundation equations or mechanisms")
         if not all(o in child.obligations for o in parent.obligations) or not set(parent.environmental_assumptions) <= set(child.environmental_assumptions):

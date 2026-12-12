@@ -146,6 +146,7 @@ def run_mode1_deductive_falsification(ihcg: IhcgGraph, model_eqs: Mapping[str, s
                                      run_carcara: bool = False, *, fidelity: FidelityAudit) -> FalsificationCertificate:
     mode = "MODE1_DEDUCTIVE_MUS"
     if reason := _gate(ihcg, fidelity): return _certificate(mode, ihcg, fidelity, reason)
+    if ihcg.uncovered_claim_inputs(): return _certificate(mode, ihcg, fidelity, "CLAIM_DOMAIN_NOT_COVERED")
     locked = _model_constraints(ihcg)
     if not locked: return _certificate(mode, ihcg, fidelity, "EMPTY_MODEL")
     if model_eqs is not None and ({k: ast.dump(m._parse(v)) for k, v in model_eqs.items()} != {k: ast.dump(m._parse(v)) for k, v in locked.items()}):
@@ -354,6 +355,7 @@ def run_mode2a_counterexample_falsification(ihcg: IhcgGraph, theta_star: Mapping
     if ihcg.quantifier_mode != "FORALL": raise ValueError("Mode 2A requires a universal claim")
     mode = "MODE2A_COUNTEREXAMPLE"
     if reason := _gate(ihcg, fidelity): return _certificate(mode, ihcg, fidelity, reason)
+    if ihcg.uncovered_claim_inputs(): return _certificate(mode, ihcg, fidelity, "CLAIM_DOMAIN_NOT_COVERED")
     if eval_res.epsilon_total != fidelity.epsilon_total: raise ValueError("witness may not reduce the certified error budget")
     try: box = _algebraic_witness_box(ihcg, theta_star)
     except _Unresolved: return _certificate(mode, ihcg, fidelity, "WITNESS_MODEL_NOT_CERTIFIED")
@@ -472,6 +474,7 @@ def run_mode2b_exhaustive_refutation(ihcg: IhcgGraph, margin_spec: MarginSpec, f
     if ihcg.quantifier_mode != "EXISTS": raise ValueError("Mode 2B requires an existential claim")
     mode = "MODE2B_EXHAUSTIVE_ENCLOSURE"
     if reason := _gate(ihcg, fidelity): return _certificate(mode, ihcg, fidelity, reason)
+    if ihcg.uncovered_claim_inputs(): return _certificate(mode, ihcg, fidelity, "CLAIM_DOMAIN_NOT_COVERED")
     limit = dimension_scaled_box_budget(len(ihcg.omega))
     if max_boxes is not None:
         if not 1 <= max_boxes <= 32768: raise ValueError("invalid refutation box budget")

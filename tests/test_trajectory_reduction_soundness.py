@@ -28,7 +28,8 @@ from hypo_verify.schemas.research import ResearchBlueprint
 def _build_abc_chain_blueprint(quantifier: str, comparator: str, rhs: str) -> dict:
     """Build A -> B -> C chain (k1=1, k2 in [0.5, 1.5], t in [0, 10]) with B_max = TRAJECTORY_MAX(B)."""
     quote = f"B_max {comparator} {rhs}"
-    prompt = f"A -> B -> C chain peak B_max over 10 s: {quantifier} {quote}"
+    # k2's range is stated: without it no falsification is drawn, and the "does not falsify" case could not fail
+    prompt = f"A -> B -> C chain with k2 in [0.5, 1.5], peak B_max over 10 s: {quantifier} {quote}"
     start = prompt.index(quote)
     dimless = SiDimension.dimensionless()
     rate_dim = SiDimension(exponents=[(0, 1), (0, 1), (-1, 1), (0, 1), (0, 1), (0, 1), (0, 1)], unit_label="1/s")

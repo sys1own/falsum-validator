@@ -1924,6 +1924,8 @@ def compile_and_preflight_blueprint(
                         named[name] = midpoint
     if evidence.get("claim_bounds") is not None:
         evidence["claim_bounds"] = {name: bounds for name, bounds in evidence["claim_bounds"].items() if name in references}
+    if evidence.get("clock_symbols"):
+        evidence["clock_symbols"] = [name for name in evidence["clock_symbols"] if name in references]
 
     try:
         graph = m.IhcgCompiler().compile_from_spec(

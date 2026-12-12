@@ -29,3 +29,7 @@ NL_AUTOBIND_CONSTANTS: Dict[str, Tuple[float, str, List[int]]] = {
     k: STANDARD_SI_CONSTANTS[k]
     for k in ("R_gas", "F_far", "k_B", "c_light", "N_A", "g_0", "h_planck", "hbar", "sigma_SB")
 }
+
+
+# assumptions-ledger source of a global extremum's searched range: the assembler writes it, lowering checks it against the prompt
+EXTREMUM_BOX = "extremum_box"

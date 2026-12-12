@@ -15,11 +15,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from fractions import Fraction
+import json
 import re
 
 from pydantic import ValidationError
 
-from hypo_verify.ir.constants import NL_AUTOBIND_CONSTANTS
+from hypo_verify.ir.constants import EXTREMUM_BOX, NL_AUTOBIND_CONSTANTS
 from hypo_verify.ir.unit_algebra import UnitAlgebraError, parse_unit_checked
 from hypo_verify.nl.contracts import (
     RESERVED_NAMES,
@@ -404,6 +405,8 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
                            f"[{bound.lower!r}, {bound.upper!r}] from interval branch-and-bound ({bound.boxes_evaluated} boxes); the {bound.side} "
                            f"bound {bound.value!r} is used because it is the end most favourable to the stated claim.",
                    "certified_global_extremum")
+        for n, lo, hi in bound.box:  # structured, so lowering can hold each searched range against the prompt
+            add_ledger(n, json.dumps([lo, hi]), EXTREMUM_BOX)
         notes.append(f"global_{bound.mode}:{f.name}:{bound.side}")
 
     # ---- claims (verbatim: the Claim Lock depends only on these fields) ----

@@ -5,6 +5,7 @@ import ast
 from fractions import Fraction
 from typing import Any, Optional, TYPE_CHECKING
 
+from hypo_verify.ir.constants import EXTREMUM_BOX
 from hypo_verify.ir.function_registry import FUNCTION_REGISTRY, MATH_FUNCS, MAX_BINOMIAL_N, lower_nary_binary_tree
 from hypo_verify.ir.ihcg_bridge import SealedSciIR
 from hypo_verify.ir.schema import SciIR, SlotRole, trajectory_reduction_diagnostics
@@ -640,6 +641,66 @@ def sciir_temporal_scope_diagnostics(ir, user_prompt: str, question_kind: str):
     return check_bound_temporal_scope(user_prompt, obligations, reductions)
 
 
+def _assumed_ranges(ir, symbols, domain, claim_bounds, intervals) -> tuple[set[str], list[str], list[dict[str, str]]]:
+    """Searched ranges the prompt does not state: (names, extremum boxes to seal as unstated, ledger rows).
+
+    A swept input's range is assumed unless the prompt's range for it lies inside. A global extremum folds its box into a
+    constant, so the box must be exactly the stated range: a wider or narrower one changes the constant.
+    """
+    import json as _json
+
+    from hypo_verify.research.claim_ledger import resolve_symbol
+
+    rows: list[dict[str, str]] = []
+    names: set[str] = set()
+    unstated_boxes: list[str] = []
+
+    def row(name: str, value: str, why: str) -> None:
+        names.add(name)
+        rows.append({"kind": "OPERATING_DOMAIN", "symbol_or_field": name, "value_or_expr": value,
+                     "source": "LLM_DOMAIN_DEFAULT", "rationale": why})
+
+    searched = {SlotRole.CONTROL_PARAM}
+    if ir.archetype.value != "ODE_PDE":
+        searched.add(SlotRole.INDEPENDENT_VAR)
+    if ir.archetype.value == "FIXED_POINT":
+        searched.add(SlotRole.STATE)
+    for s in symbols:
+        if s.role not in searched or s.name not in domain:
+            continue
+        lo, hi = domain[s.name]
+        claimed = claim_bounds.get(s.name)
+        if lo < hi and (claimed is None or claimed[0] < lo or claimed[1] > hi):
+            row(s.name, f"[{lo!r}, {hi!r}]", "Assumed range: the prompt does not state it, so no falsification is drawn over it.")
+    for entry in ir.assumptions_ledger:
+        if entry.source != EXTREMUM_BOX:
+            continue
+        name, _, payload = entry.statement.partition(": ")
+        stated = resolve_symbol(name, intervals)
+        try:
+            box = tuple(map(float, _json.loads(payload)))
+        except (ValueError, TypeError):
+            box = ()
+        if stated is None or tuple(intervals[stated]) != box:
+            unstated_boxes.append(name)
+            row(name, payload, "Assumed search box of a global extremum: not the range the prompt states, so no falsification "
+                               "is drawn with the extremum.")
+    return names, unstated_boxes, rows
+
+
+def _model_supplied_rows(ir, disclosed: set[str]) -> list[dict[str, str]]:
+    """Quantities and relations the model supplied itself (`origin=...` notes), beyond the ranges already listed."""
+    rows = []
+    for entry in ir.assumptions_ledger:
+        name, _, text = entry.statement.partition(": ")
+        if entry.source.startswith("origin=") and name not in disclosed:
+            rows.append({"kind": "GOVERNING_EQUATION" if " relation supplied" in text else "SI_CONSTANT",
+                         "symbol_or_field": name, "value_or_expr": text,
+                         "source": "LITERATURE" if "literature_standard" in entry.source else "LLM_DOMAIN_DEFAULT",
+                         "rationale": "Assumed by the model, not stated in the prompt."})
+    return rows
+
+
 def sciir_to_research_blueprint(
     sealed: SealedSciIR,
     *,
@@ -1108,6 +1169,9 @@ def sciir_to_research_blueprint(
         pilot_ledger = [entry for entry in pilot.ledger_entries if entry["symbol"] in missing_states]
         dt, steps = pilot.dt, pilot.steps
 
+    clock_symbols = [s.name for s in symbols_sorted if s.role == SlotRole.INDEPENDENT_VAR and s.name in domain
+                     ] if ir.archetype.value == "ODE_PDE" else []
+    assumed_ranges, unstated_boxes, range_rows = _assumed_ranges(ir, symbols_sorted, domain, claim_bounds, ledger.intervals)
     arch_map = {
         "ODE_PDE": "ODE_PDE",
         "MONTE_CARLO": "MONTE_CARLO",
@@ -1135,6 +1199,10 @@ def sciir_to_research_blueprint(
             "claimless": not any(ob["obligation_class"] == "HYPOTHESIS_TARGET" for ob in ihcg_obligations),
         },
     }
+    if clock_symbols:
+        ihcg_evidence["evidence"]["clock_symbols"] = clock_symbols
+    if unstated_boxes:
+        ihcg_evidence["evidence"]["unstated_claim_inputs"] = unstated_boxes
     if forcing_schedule is not None:
         ihcg_evidence["evidence"]["forcing_schedule"] = forcing_schedule.model_dump(mode="json")
         ihcg_evidence["notes"] = forcing_notes
@@ -1157,7 +1225,7 @@ def sciir_to_research_blueprint(
         "assumptions_ledger": [
             {"kind": "OPERATING_DOMAIN", "symbol_or_field": entry["symbol"], "bounds": entry["box"],
              "source": "COMPILER_PILOT"} for entry in pilot_ledger
-        ],
+        ] + range_rows + _model_supplied_rows(ir, assumed_ranges),
         "contracts": [
             {
                 "contract_id": "c1_sciir_derived",
