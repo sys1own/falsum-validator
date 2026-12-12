@@ -1799,7 +1799,14 @@ def _classify(
         if ihcg.claim_bounds is None:
             queries[name] = solve_query(expression, claim_box, witness=witness, _deadline=deadline)
         else:
-            queries[name] = solve_claim_query(expression, derived_claim_box, _deadline=deadline)
+            result = solve_claim_query(expression, derived_claim_box, _deadline=deadline)
+            swept = any(lo < hi for lo, hi in claim_box.values())  # fixed-input claims stay as decided in P1.8 (A2)
+            if swept and result.status == "UNSAT" and derived_claim_box != claim_box:
+                # An UNSAT that needed a model-derived enclosure is not a model-free UNSAT.
+                free = solve_claim_query(expression, claim_box, _deadline=deadline)
+                if free.status == "SAT":
+                    result = free
+            queries[name] = result
     query("Q1", [base]); query("Q2", [base, hypothesis]); query("Q3", [base, f"not ({hypothesis})"])
     redundant = []
     for i, claim in enumerate(claims):

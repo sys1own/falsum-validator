@@ -195,10 +195,8 @@ def test_a_false_claim_written_in_a_form_is_falsified_and_the_true_one_is_not(ta
     assert _verdict(target, lambda prompt, answer: prompt) != "VERIFIED_FALSIFICATION"
 
 
-def test_an_existence_form_never_corroborates_a_false_claim():
-    # Once the prompt states the parameter box, the engine does not reach falsification for an existence claim. A plain
-    # IntentCore behaves the same way; the guarantee that holds, and that this pins, is that it fails closed.
-    assert _verdict("PARAM_SWEEP_EXISTENCE", _threshold("9", "13")) == "INCONCLUSIVE_UNVERIFIED"
+def test_a_false_existence_claim_in_a_form_is_falsified_and_the_true_one_is_not():
+    assert _verdict("PARAM_SWEEP_EXISTENCE", _threshold("9", "13")) == "VERIFIED_FALSIFICATION"
     assert _verdict("PARAM_SWEEP_EXISTENCE", lambda prompt, answer: prompt) != "VERIFIED_FALSIFICATION"
 
 

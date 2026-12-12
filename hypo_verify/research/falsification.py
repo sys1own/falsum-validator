@@ -201,6 +201,14 @@ def _run_mode1_locked(ihcg, locked, mode, fidelity, deadline, run_carcara):
             first = quickxplain(background+right, left)
             return first+quickxplain(background+first, right)
         core = sorted(quickxplain([], sorted(core)))
+        if not any(k.startswith("model:") for k in core):
+            # The observable's certified range is itself derived from the model, so it can stand in for the model in the
+            # core. Retry without those ranges: UNSAT of a subset of the constraints still refutes the whole set.
+            claimed = ihcg.claim_bounds or {}
+            derived = {f"domain:{n}:{side}" for n in locked if n not in claimed for side in ("lo", "hi")}
+            result, narrower = check([n for n in formulas if n not in derived], True)
+            if result == z3.unsat:
+                core = sorted(quickxplain([], sorted(narrower)))
         minimal = check(core)[0] == z3.unsat and all(check(core[:i]+core[i+1:])[0] == z3.sat for i in range(len(core)))
         if not minimal or "h_user" not in core or not any(k.startswith("model:") for k in core):
             return _certificate(mode, ihcg, fidelity, "UNJUSTIFIED_OR_NONMINIMAL_CORE", model_consistency_status=consistency, solver_calls=calls)

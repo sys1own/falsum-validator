@@ -1,25 +1,28 @@
 # Why a false claim over an algebraic model can end INCONCLUSIVE_UNVERIFIED (2026-12-12)
 
-Baseline `main` @ `7fadcde`. Follow-up to section 5 of `addendum_2026-12-12_front_end.md`. Offline replays of hand-written
-`IntentCore` responses, no LLM calls. **Nothing in the certified path was changed.** Tests:
-`tests/test_existence_falsification_gap.py` (on current code: 12 pass, 6 strict xfails).
+Follow-up to section 5 of `addendum_2026-12-12_front_end.md`. Offline replays of hand-written `IntentCore` responses, no
+LLM calls. Investigated on `7fadcde`.
 
-> **Do not apply the patch on its own. Its soundness argument below was wrong.** The certifiers refute over the certified
-> box, and for an input the prompt does not bound, that box comes from the model's response. Two refusals this patch
-> removes were accidentally protecting true claims. Measured on claims that are true over the unbounded inputs
-> (bounds for x in [2, 4], z in [1, 3] supplied by the response):
->
-> | Claim | Stated in the prompt | Today | Repair (A) | A + B |
-> |---|---|---|---|---|
-> | exists `x + z >= 9` | x only | inconclusive | **falsified** | **falsified** |
-> | exists `x*z >= 20` | x only | inconclusive | **falsified** | **falsified** |
-> | exists `x*z >= 20` | nothing | inconclusive | inconclusive | **falsified** |
-> | exists `x + z >= 9` | nothing | **falsified** | **falsified** | **falsified** |
->
-> The last row is already true of today's code. A stated-domain gate (see `unstated_domain_falsification.md`) has to
-> land first; this patch and that gate have **not** been tested together.
+**Status.** Cause A is fixed (the repair A1 + A2 below), on top of the stated-domain gate of `76f2131`. Cause B is not: its
+gate change needs approval. Tests: `tests/test_existence_falsification_gap.py` (one strict xfail, for cause B).
+
+With the repair in, on top of the gate:
+
+* False claims with a stated box: the three existence cases below are `VERIFIED_FALSIFICATION`. A false "for all" over a
+  product is still `IDENTIFIABILITY_FAILED`.
+* Offline suite (`-m "not live"`): 1198 passed, 1 skipped, 1 xfailed. The one test that pinned this gap
+  (`tests/nl/test_target_schemas.py`) now expects the falsification.
+* True claims: 24 runs over 12 claims with and without a stated box, and four that are true only because an input is
+  unbounded: no `VERIFIED_FALSIFICATION`.
+
+**The repair depends on the gate.** Without it, the certifiers refute over a box the model's response supplied, and two
+refusals the repair removes were accidentally protecting true claims: with only x stated, `x + z >= 9` and `x*z >= 20`
+both came out falsified. The first version of this note argued the patch was sound on its own; that was wrong. Do not
+revert or weaken the gate without revisiting this.
 
 Model: `y = f(x, z)`, x in [2, 4], z in [1, 3].
+
+As found on `7fadcde`, before any fix:
 
 | Claim | Claim sentence only (*) | Prompt states the box | Cause |
 |---|---|---|---|
@@ -29,11 +32,11 @@ Model: `y = f(x, z)`, x in [2, 4], z in [1, 3].
 | for all, `x*z <= 5` | `IDENTIFIABILITY_FAILED` | `IDENTIFIABILITY_FAILED` | B |
 
 (*) With no stated box the inputs are unbounded, so these existence claims are in fact true and "falsified" is wrong.
-Only the "box stated" column holds false claims.
+Only the "box stated" column holds false claims. Since `76f2131` those runs end `CLAIM_DOMAIN_NOT_COVERED`.
 
 There are **two independent causes**. All of it fails closed.
 
-## Cause A: the observable's model-derived range is used as if it were not the model
+## Cause A (fixed): the observable's model-derived range was used as if it were not the model
 
 The range of `x + z` over the box is [3, 7]. It reaches two gates as a plain bound on `y`.
 
@@ -49,7 +52,7 @@ The range of `x + z` over the box is [3, 7]. It reaches two gates as a plain bou
    Mode 1 runs for existence claims only when there are environmental assumptions, so the claim-sentence-only run takes
    Mode 2B, which substitutes the model and ignores the range of `y`.
 
-## Cause B: the identifiability gate requires full rank, also to refute
+## Cause B (open): the identifiability gate requires full rank, also to refute
 
 `default_verification.py` sets `coupling_passed = not dead and rank == len(mechanism_parameters)`. For `y = x*z` (also
 `x*z*5`, `a*b*h`) the relative sensitivities of the two parameters are equal at every anchor, so the rank is 1 although
@@ -63,9 +66,9 @@ cases (`active_coupling = no dead parameter`, `dimensionless_group_collinearity`
 rank demand makes sense for "this mechanism is identified". It adds nothing to the soundness of a counterexample or of an
 exhaustive refutation.
 
-## Proposed fix and soundness argument
+## Fix and soundness argument
 
-Prototyped on a copy; the patch is not committed.
+A1 and A2 are applied. B is only prototyped.
 
 * **A1** (`_classify`). If a query is UNSAT only with the added ranges, ask it again without them, and take that answer if
   it is SAT. A SAT answer is a concrete model of the query without the model, so it is the correct status; an UNKNOWN keeps
@@ -80,33 +83,24 @@ Prototyped on a copy; the patch is not committed.
   establish the refutation from the model and the box; neither uses the sensitivity rank. Verification and boundary routes
   are unchanged.
 
-Neither A nor B may land before the stated-domain gate (warning above). B also relaxes a gate and needs a yes.
+Both rest on the stated-domain gate (`76f2131`). B also relaxes a gate and needs a yes.
 
 **P1.8 note.** The first A1, without the `lo < hi` condition, also turned a false fixed-value claim (`a = 2`, `b = 3`,
 `y = a*b >= 10`) into `VERIFIED_FALSIFICATION`, and two tests in `tests/test_fixed_claim_check.py` caught it. That is
 option A1 of `p1_8_fixed_value_claims_and_capacity_design.md`, which needs an explicit decision (A2, advisory only, was
 built). The condition keeps fixed-input models as they are.
 
-Limit of the argument: Mode 1 and 2B refute over the certified box. The core lowering makes it equal to the claim box for
-claim-bounded symbols, but `IhcgGraph` allows a wider claim box. That exposure exists today (an empty claim box reaches the
-same certifiers); requiring `claim_bounds` within `omega` for falsification would close it and is not in the patch.
+The argument rests on the certified box covering what the prompt claims. `76f2131` enforces that for swept inputs; what
+it does not gate (assumed constants and single values, restrictions stated in words, time windows) is listed in
+`unstated_domain_falsification.md` and applies here too.
 
-## Measured on the prototype
+## B, measured on the prototype
 
-* A1 + A2: the three stated-box cases become `VERIFIED_FALSIFICATION`.
-* A1 + A2 + B: the product cases too.
-* 24 runs over true claims (12 claims, with and without a stated box; corner and near-corner thresholds): no
-  `VERIFIED_FALSIFICATION`. Those claims are true over the box; the runs did not cover claims that are true only because
-  an input is unbounded, which is where the patch fails (warning above).
-* With the corrected test file, the two `test_true_claim_with_one_input_unbounded_is_never_falsified` cases fail on the
-  patched copies, with the repair alone and with A + B.
-* Offline suite (`-m "not live"`), on `7fadcde`, with the first version of the new test file: apart from its strict xfails turning into XPASS, exactly one test
-  fails, with A1 + A2 and with all three (1178 passed, 1 skipped). It is
-  `tests/nl/test_target_schemas.py::test_an_existence_form_never_corroborates_a_false_claim`, which pins this very gap.
-  Landing the fix means updating that assertion and removing the xfail markers it satisfies.
+With B on top of the gate and the repair, a false "for all" `x*z <= 5` with a stated box is `VERIFIED_FALSIFICATION`, the
+last strict xfail passes, and no true claim tried came out falsified.
 
 ## Seen on the way, not addressed
 
 * **Falsification over a box the prompt never states**: confirmed and followed up in `unstated_domain_falsification.md`.
 * A **true** universal claim with a stated box (`x + z <= 8`) is refused at planning as `TAUTOLOGICAL_TARGET /
-  DOMAIN_ENTAILED`, again because the observable's range is read as a domain. Fails closed; the patch does not change it.
+  DOMAIN_ENTAILED`, again because the observable's range is read as a domain. Fails closed; the repair does not change it.

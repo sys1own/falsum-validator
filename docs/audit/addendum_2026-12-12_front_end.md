@@ -96,7 +96,7 @@ Pass 2 used 25 LLM calls (104,915 input, 25,321 output tokens), pass 1 used 32 (
 
 | Finding | Evidence | Note |
 |---|---|---|
-| Falsification of a false **existence** claim is lost when the prompt states the parameter box in words, and for product formulas such as `x*z >= 20`: the run ends `INCONCLUSIVE_UNVERIFIED` (`FINAL_CLAIM_INFEASIBLE`) | *measured*, identical on an untouched export of `ea22875` with a plain `IntentCore` | Fails closed. It is in the certified path, which this change did not touch |
+| Falsification of a false **existence** claim is lost when the prompt states the parameter box in words, and for product formulas such as `x*z >= 20`: the run ends `INCONCLUSIVE_UNVERIFIED` (`FINAL_CLAIM_INFEASIBLE`) | *measured*, identical on an untouched export of `ea22875` with a plain `IntentCore` | **Updated:** the stated-box existence case is fixed; the product case under "for all" is not. See `existence_falsification_gap.md` |
 | Existence claims of different dimensions, split over one quote, are rejoined with claim unit `"1"`, which lowering rejects (`E_CLAIM_UNIT_MISMATCH`) | *measured* offline, *read from code* (`nl/assemble.py`, `nl/lower_sciir.py`) | The forms avoid it by falling back to the full contract |
 | The contrast form's yield after the three lifter changes | *hypothesis*; only in-sample replay so far (9/10) | Needs a fresh recording of N >= 10 draws |
 | Forms improve yield on unambiguous direct prompts | *hypothesis*; not supported by the measurements above | Needs N >= 10 draws per target, forms on against off |
