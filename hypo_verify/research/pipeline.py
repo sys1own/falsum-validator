@@ -1187,12 +1187,25 @@ class HypothesisPipeline:
         import blake3 as _b3
         from .claims import ComputationCertificate, ComputedQuantity, seal_computation_certificate
         quantities: list = []
+        # A value is certified only when a real enclosure of the sealed model contains it. Otherwise it is a kernel float with no
+        # bound, and says so (it used to be written as lo == hi, epsilon 0, "ALGEBRAIC_INTERVAL": a zero-width interval nobody computed).
+        sealed = (self.planner_result if isinstance(self.planner_result, dict) else {}).get("sealed_sciir")
+        boxes = None
+        if sealed is not None:
+            from .fixed_claims import enclosures
+            boxes = enclosures(sealed.ir.to_rust_json())
         for r in state.results:
             for key, value in (getattr(r, "telemetry", {}) or {}).items():
                 if key.startswith("obs_") and isinstance(value, (int, float)) and math.isfinite(float(value)):
-                    fv = float(value)
-                    quantities.append(ComputedQuantity(name=key[4:], expression=key[4:], unit="1", value=fv, lo=fv, hi=fv,
-                                                       epsilon_total=0.0, method="ALGEBRAIC_INTERVAL"))
+                    fv, name = float(value), key[4:]
+                    box = boxes.get(name) if boxes else None
+                    if box is not None and box[0] - 1e-12 * max(1.0, abs(fv)) <= fv <= box[1] + 1e-12 * max(1.0, abs(fv)):
+                        lo, hi = min(box[0], fv), max(box[1], fv)  # the kernel value is reported inside its own enclosure
+                        quantities.append(ComputedQuantity(name=name, expression=name, unit="1", value=fv, lo=lo, hi=hi,
+                                                           epsilon_total=max(fv - lo, hi - fv), method="ALGEBRAIC_INTERVAL"))
+                    else:
+                        quantities.append(ComputedQuantity(name=name, expression=name, unit="1", value=fv, lo=fv, hi=fv,
+                                                           epsilon_total=0.0, method="UNENCLOSED_KERNEL_VALUE"))
         if not quantities:
             return None
         return seal_computation_certificate(ComputationCertificate(

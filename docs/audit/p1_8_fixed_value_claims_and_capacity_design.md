@@ -166,9 +166,15 @@ at least 0.50" is `HOLDS` and "at least 0.95" is `REFUTED`, both with the verdic
 **Correction 1: the exact route did not report certified enclosures.** `pipeline._claimless_certificate` stores each observable as
 `lo = hi = value, epsilon_total = 0.0, method = "ALGEBRAIC_INTERVAL"`: a plain kernel float labelled as a zero-width interval, and the
 report line "carry certified enclosures" repeats it. Earlier notes (including section 1 above and the P1-7 note) said the exact route
-reports certified enclosures; that was an overstatement. The only real enclosure on this route is the A2 claim check. Changing the
-claimless certificate to carry real enclosures is a certification-path change and is NOT done here; it is a recommended follow-up
-(compute each `ComputedQuantity` interval with `_iv`, or label the value an unenclosed float).
+reports certified enclosures; that was an overstatement.
+
+**Fixed (user-approved certification-path change).** `_claimless_certificate` now gives a value a real interval only when the sealed
+model is fixed-input (`fixed_claims.enclosures`, the same outward-rounded evaluator) AND the enclosure contains the kernel value; the
+interval is then the enclosure (union the value) and `epsilon_total` its radius. Every other value (sampled, swept, dynamic, or a kernel
+value outside its own enclosure) is written `lo = hi = value`, `epsilon_total = 0` with the new method `UNENCLOSED_KERNEL_VALUE`, the
+report prints "unenclosed (no certified bound)" instead of a zero-width interval, and the lead line no longer says "certified
+enclosures" when any value is unenclosed. The method set only gained a member, so previously sealed certificates still parse and verify
+(tested). For the exact M = 8 stochastic-resonance model `P_hi` now carries a tight enclosure containing the exact 0.7658227646550253.
 
 **Correction 2: a TRUE fixed-value claim never executes.** When the claim is grounded, the obligation classifier aborts planning with
 `TAUTOLOGICAL_TARGET` (entailed by the model), before any value is computed or reported. A2 therefore also attaches the advisory

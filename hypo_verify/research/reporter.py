@@ -382,7 +382,14 @@ def _verdict_summary(ctx: _ReportContext, verdict_val: str) -> List[str]:
                        f"GCI {_num(_get(fid, 'gci_fine_abs'))}")
         out.append("")
     elif verdict == "COMPUTED_NO_CLAIM":
-        out.append("**Computed without a hypothesis**: the values below carry certified enclosures but no verdict on a claim.")
+        methods = {str(_get(q, "method")) for q in (_get(cert, "quantities") or ())}
+        if "UNENCLOSED_KERNEL_VALUE" in methods:
+            out.append("**Computed without a hypothesis**: the values below are kernel results"
+                       + (" (those marked `ALGEBRAIC_INTERVAL` carry a certified enclosure; the rest are unenclosed floats)"
+                          if len(methods) > 1 else " without a certified enclosure")
+                       + " and carry no verdict on a claim.")
+        else:
+            out.append("**Computed without a hypothesis**: the values below carry certified enclosures but no verdict on a claim.")
         out.append("")
     elif verdict:
         reason = _get(cert, "failure_reason") or _get(f, "failure_reason")

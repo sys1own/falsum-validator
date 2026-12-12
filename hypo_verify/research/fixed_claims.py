@@ -199,3 +199,20 @@ def one_line_summary(check: dict) -> str:
         else:
             parts.append(f"{c['text']}: {c['verdict']}")
     return "advisory claim check, not a verdict: " + "; ".join(parts)
+
+
+def enclosures(sci_ir_json: str) -> dict[str, tuple[float, float]] | None:
+    """Certified enclosure of every symbol of a fixed-input sealed model, or ``None`` when the model is not one.
+
+    Same evaluator and trust boundary as the claim check; the enclosure is of the SEALED model (its doubles), widened one ulp per
+    constant and rounded outward at every operation. ``None`` (never a guess) for random, dynamic or swept models.
+    """
+    try:
+        ir = json.loads(sci_ir_json)
+        fixed = _fixed_model(ir)
+        if isinstance(fixed, str):
+            return None
+        constants, defined = fixed
+        return _solve(constants, defined, {s["name"] for s in ir.get("symbols", [])})
+    except Exception:  # noqa: BLE001 - the caller labels the value unenclosed
+        return None

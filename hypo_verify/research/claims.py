@@ -615,6 +615,8 @@ class ComputedQuantity(_Strict):
         "TRAJECTORY_FUNCTIONAL",
         "FIXED_POINT_KRAWCZYK",
         "MC_EMPIRICAL_BERNSTEIN",
+        # a kernel result with NO certified bound: lo == hi == value only because the schema needs numbers; epsilon_total is not a bound
+        "UNENCLOSED_KERNEL_VALUE",
     ]
     claim_ids: tuple[str, ...] = ()
 

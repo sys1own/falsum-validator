@@ -210,6 +210,9 @@ def render_meaningfulness_certificate(certificate, preserved=None) -> str:
         if getattr(certificate, "quantities", ()):
             lines += ["| Quantity | Value | Interval [lo, hi] | Epsilon | Unit | Method |", "|---|---:|---|---:|---|---|"]
             for q in certificate.quantities:
+                if q.method == "UNENCLOSED_KERNEL_VALUE":  # no certified bound exists; do not print a zero-width interval
+                    lines.append(f"| `{q.name}` | {q.value:.6g} | unenclosed (no certified bound) | n/a | `{q.unit}` | `{q.method}` |")
+                    continue
                 lines.append(
                     f"| `{q.name}` | {q.value:.6g} | [{q.lo:.6g}, {q.hi:.6g}] | {q.epsilon_total:.3g} | `{q.unit}` | `{q.method}` |"
                 )
