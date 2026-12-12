@@ -208,3 +208,7 @@ def test_the_exact_route_computes_the_certified_value_but_does_not_grade_the_cla
     result = asyncio.run(_run_result(prompt, _core_calls(resp)))
     assert type(result).__name__ == "ResearchRunState" and _result_verdict(result) == "COMPUTED_NO_CLAIM"
     assert f"{_exact_gain(m, 0.25, 0.40, 0.20):.6g}" in result.report  # the exact P_hi, to the report's six digits
+    # the advisory claim check (P1-8 A2) states what the fixed inputs show, with an enclosure containing the exact margin
+    [check] = result.claim_check["claims"]
+    exact_margin = _exact_gain(m, 0.25, 0.40, 0.20) - _exact_gain(m, 0.25, 0.40, 0.02) - 0.50
+    assert check["verdict"] == "HOLDS" and check["margin"][0] <= exact_margin <= check["margin"][1]

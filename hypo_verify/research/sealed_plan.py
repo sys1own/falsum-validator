@@ -75,13 +75,23 @@ async def finalize_sealed_blueprint(
             conservation_pools=pools,
         )
         if cls_res.get("abort_tautological"):
+            message = "TAUTOLOGICAL_TARGET: hypothesis obligation is definitional or domain-entailed"
+            diagnostic: dict[str, Any] = {"code": "TAUTOLOGICAL_TARGET", "classifications": cls_res.get("classifications", {})}
+            try:  # advisory only (P1-8 A2): say what the fixed inputs show; the failure itself is unchanged
+                from .fixed_claims import collect_claim_check, one_line_summary
+                check = await asyncio.to_thread(collect_claim_check, sealed.ir.to_rust_json())
+                if check and check.get("claims"):
+                    diagnostic["claim_check"] = check
+                    message += " | " + one_line_summary(check)
+            except Exception:  # noqa: BLE001 - never let an advisory change or hide the failure
+                pass
             raise FormalizationError([{
                 "attempt": 1,
                 "ok": False,
                 "error_type": "TautologicalTargetError",
                 "code": "TAUTOLOGICAL_TARGET",
-                "error": "TAUTOLOGICAL_TARGET: hypothesis obligation is definitional or domain-entailed",
-                "diagnostics": [{"code": "TAUTOLOGICAL_TARGET", "classifications": cls_res.get("classifications", {})}],
+                "error": message,
+                "diagnostics": [diagnostic],
             }])
         if any(v == "UNDECIDED" for v in (cls_res.get("classifications") or {}).values()):
             _classify_undecided = cls_res.get("classifications", {})

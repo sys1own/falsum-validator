@@ -149,3 +149,29 @@ recorded `COMPILER_DERIVED` generator.
 
 The 8-gate fail-closed order, Claim Lock immutability, Vault Manifest v2, the closed set of falsification modes (unless A1 is
 approved as a new mode), the layer DAG, the ban on in-process `exec`/`eval`, and the P1-7 statistical-evidence path.
+
+## 8. Update: A2 built, with two corrections to the evidence above
+
+**Built (A2).** `research/fixed_claims.py` evaluates each prompt claim of a fixed-input sealed model with the engine's own
+outward-rounded interval evaluator (`meaningfulness._iv`, the same trusted boundary as the nontriviality audit; no new arithmetic is
+trusted) and reports `REFUTED` / `HOLDS` / `UNDECIDED` with the enclosure of both sides and of `lhs - rhs`. It runs after the verdict
+and certificate are final (`_attach_claim_check`), adds a report section "Claim check (advisory, not a verdict)" and the payload
+field `claim_check`, and nothing reads it: a test shows the verdict and the certificate receipt are identical with and without it.
+Soundness controls (`tests/test_fixed_claim_check.py`): exact-oracle verdicts, the exact boundary stays `UNDECIDED`, and a randomized
+control against `Fraction` oracles never holds a false claim nor refutes a true one. The check judges the SEALED model (decimal
+constants are stored as doubles; a relative slack of 1e-9 keeps boundary cases conservative). For the exact stochastic-resonance
+model (M = 8) the margin enclosure `[0.265822764654940, 0.265822764655106]` contains the exact 0.265822764655025, so the claim "gain
+at least 0.50" is `HOLDS` and "at least 0.95" is `REFUTED`, both with the verdict still `COMPUTED_NO_CLAIM`.
+
+**Correction 1: the exact route did not report certified enclosures.** `pipeline._claimless_certificate` stores each observable as
+`lo = hi = value, epsilon_total = 0.0, method = "ALGEBRAIC_INTERVAL"`: a plain kernel float labelled as a zero-width interval, and the
+report line "carry certified enclosures" repeats it. Earlier notes (including section 1 above and the P1-7 note) said the exact route
+reports certified enclosures; that was an overstatement. The only real enclosure on this route is the A2 claim check. Changing the
+claimless certificate to carry real enclosures is a certification-path change and is NOT done here; it is a recommended follow-up
+(compute each `ComputedQuantity` interval with `_iv`, or label the value an unenclosed float).
+
+**Correction 2: a TRUE fixed-value claim never executes.** When the claim is grounded, the obligation classifier aborts planning with
+`TAUTOLOGICAL_TARGET` (entailed by the model), before any value is computed or reported. A2 therefore also attaches the advisory
+to that failure (diagnostics `claim_check` and the message suffix "advisory claim check, not a verdict: ..."), so the user learns the
+claim holds and the enclosure; the failure and its code are unchanged. A false claim runs (classified `INFEASIBLE`) and gets the report
+section. Also: `!=` is rejected at lowering ("Inequality '!=' is not supported"), so it never reaches the check.

@@ -211,7 +211,8 @@ Findings (measured, `tests/nl/test_sum_unroll.py`):
    slots against `MAX_VARIABLES = 32`. Arrays of about 11 trials fit (M = 10 compiles; M = 12 does not). Expansion beyond 3000
    characters is refused with the rule and the alternative (`Binomial`, or a sum of independent draws with `prob_exceed`). Raising
    `MAX_VARIABLES` or the expression bound is a trusted-preflight decision and was NOT made.
-3. **The exact route computes but cannot grade.** For M = 8 the run reports P_hi and P_lo with certified enclosures, then ends
+3. **The exact route computes but cannot grade.** For M = 8 the run reports P_hi and P_lo (point values from the kernel; see the
+   correction in `p1_8_fixed_value_claims_and_capacity_design.md`: they are NOT certified enclosures), then ends
    `COMPUTED_NO_CLAIM`. Two independent reasons: the obligation inlines the derived chain, so its numeric literals (coefficients)
    are not in the prompt's quote and the claim is not grounded (`ir/provenance.py` requires the obligation's numbers to be quoted);
    and even a trivially false fixed-value claim (`y = a*b = 6`, claim `y >= 10`) ends `INCONCLUSIVE_UNVERIFIED`, because the engine

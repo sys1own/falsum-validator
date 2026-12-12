@@ -206,6 +206,7 @@ class ResearchRunState:
     last_error: Optional[str] = None
     checkpoint_path: Optional[str] = None
     statistical_evidence: Optional[Dict[str, Any]] = None  # advisory (P1-7): never read by a gate or a verdict
+    claim_check: Optional[Dict[str, Any]] = None  # advisory (P1-8 A2): never read by a gate or a verdict
 
     def snapshot(self) -> Dict[str, Any]:
         bp = self.blueprint
@@ -1272,6 +1273,7 @@ class HypothesisPipeline:
         from .report import render_meaningfulness_certificate
         state.report += "\n\n" + render_meaningfulness_certificate(state.meaningfulness_certificate, state.preserved_vs_enforced)
         await self._attach_statistical_evidence(state)
+        await self._attach_claim_check(state)
         await self.emit_activity("REPORT", "report_generated",
                                  f"Synthesized report ({len(state.report or '')} chars, status {state.status}).")
         report_path: Optional[Path] = None
@@ -1324,6 +1326,7 @@ class HypothesisPipeline:
             "status": state.status, "report": state.report, "run_id": bp.blueprint_id,
             "report_path": str(report_path) if report_path else "",
             "statistical_evidence": state.statistical_evidence,
+            "claim_check": state.claim_check,
             "literature_count": self._literature_count() or len(getattr(bp, "retrieved_sources", []) or [])}
         if extra:
             payload.update(extra)
@@ -1350,6 +1353,24 @@ class HypothesisPipeline:
                 state.report = (state.report or "") + "\n\n" + render_statistical_evidence(evidence)
         except Exception as exc:  # noqa: BLE001 - advisory evidence must never break or alter a run
             await self._emit("accelerator_log", "statistical_evidence_error", {"error": type(exc).__name__})
+
+    async def _attach_claim_check(self, state: ResearchRunState) -> None:
+        """Advisory interval check of the prompt claims of a fixed-input sealed model (P1-8, option A2).
+
+        Runs after the verdict and the certificate are final, appends a clearly labelled report section, and never changes
+        `epistemic_verdict`, the certificate or any gate. Any failure is reported as an advisory error, never raised.
+        """
+        sealed = (self.planner_result if isinstance(self.planner_result, dict) else {}).get("sealed_sciir")
+        if sealed is None:
+            return
+        try:
+            from .fixed_claims import collect_claim_check, render_claim_check
+            check = await asyncio.to_thread(collect_claim_check, sealed.ir.to_rust_json())
+            if check:
+                state.claim_check = check
+                state.report = (state.report or "") + "\n\n" + render_claim_check(check)
+        except Exception as exc:  # noqa: BLE001 - advisory evidence must never break or alter a run
+            await self._emit("accelerator_log", "claim_check_error", {"error": type(exc).__name__})
 
     async def _handle_exception(self, state: ResearchRunState, exc: Exception) -> ResearchRunState:
         from .epistemic import incomplete_certificate
