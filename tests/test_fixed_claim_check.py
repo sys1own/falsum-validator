@@ -93,8 +93,9 @@ def test_it_does_not_apply_and_never_raises(kind):
         assert out is None or out.get("error")
         return
     if kind == "random":
+        # the claim reads only the fixed input `a`; the model also samples `y`, so there is no fixed-input model to enclose
         qs = [q("a", "1", "parameter", "2"), q("y", "1", "observable", "", low="0", high="9")]
-        ir = _sealed(qs, [eq("e", "algebraic_explicit", "y", "a + rand_uniform01()")], ">=", "1", archetype="MONTE_CARLO")
+        ir = _sealed(qs, [eq("e", "algebraic_explicit", "y", "a + rand_uniform01()")], ">=", "1", archetype="MONTE_CARLO", lhs="a")
     elif kind == "free_parameter":
         qs = [q("a", "1", "sweep_param", "", low="0", high="5"), q("y", "1", "observable", "")]
         ir = _sealed(qs, [eq("e", "algebraic_explicit", "y", "a * 2")], ">=", "1", archetype="PARAM_SWEEP")

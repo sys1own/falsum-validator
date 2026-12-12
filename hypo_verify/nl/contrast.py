@@ -220,3 +220,41 @@ def is_statistical_claim(predicate: str) -> bool:
 
     names = set(re.findall(r"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_]*", predicate))
     return bool(names) and all(n.startswith(INDICATOR_PREFIX) for n in names)
+
+
+_RAND_CALL = None
+
+
+def sampled_names(equations: "list[tuple[str, str]]", seeds: "set[str] | frozenset[str]" = frozenset()) -> set[str]:
+    """Names whose value depends on a random draw: ``seeds`` (declared random variables), every equation target whose right side
+    contains a sampler call, and (to a fixed point) every target that reads a sampled name.
+
+    ``equations`` is ``[(lhs, rhs_text)]``. Purely lexical and conservative: a name that merely appears in a right side counts, so a
+    quantity is never wrongly treated as deterministic."""
+    import re
+
+    global _RAND_CALL
+    if _RAND_CALL is None:
+        _RAND_CALL = re.compile(r"\brand_(?:uniform01|normal01|exponential1|binomial)\b|\b(?:Normal|Uniform|Exponential|Binomial|Bernoulli)\s*\(")
+    ident = re.compile(r"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_]*")
+    sampled = set(seeds)
+    changed = True
+    while changed:
+        changed = False
+        for lhs, rhs in equations:
+            if lhs in sampled:
+                continue
+            if _RAND_CALL.search(rhs) or any(n in sampled for n in ident.findall(rhs)):
+                sampled.add(lhs)
+                changed = True
+    return sampled
+
+
+def claim_reads_sampled_quantity(predicate: str, sampled: "set[str]") -> list[str]:
+    """Sampled names a comparison claim reads, unless it is a pure probability-estimand claim (those are certified statistically)."""
+    import re
+
+    if is_statistical_claim(predicate):
+        return []
+    names = set(re.findall(r"(?<![A-Za-z0-9_.])[A-Za-z_][A-Za-z0-9_]*", predicate))
+    return sorted(names & sampled)

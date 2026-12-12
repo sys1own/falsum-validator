@@ -31,7 +31,7 @@ from hypo_verify.nl.contracts import (
     IntentSymbol,
 )
 from hypo_verify.nl.core_schema import CoreQuantity, IntentCore
-from hypo_verify.nl.contrast import ContrastError, indicator_symbol, plan_contrast
+from hypo_verify.nl.contrast import ContrastError, claim_reads_sampled_quantity, indicator_symbol, plan_contrast, sampled_names
 from hypo_verify.nl.extrema import GLOBAL_OPS, ExtremumError, bind_global_functional
 from hypo_verify.nl.sum_unroll import SumUnrollError, lower_combinatorics
 
@@ -391,6 +391,22 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
             id=_unique(_ident(c.name, "claim"), used_claim_ids), role=c.role, predicate_expr=predicate,
             quantifier=c.quantifier, time_scope=c.time_scope, unit=c.claim_unit, config_key=c.config_key,
             provenance="user_explicit" if c.source_quote.strip() else "derived_from_user", source_quote=c.source_quote))
+
+    # ---- a comparison claim must not read a quantity that depends on a random draw (P1-8 / P1-7) ----
+    # A per-draw obligation over a sampled quantity would be judged on ONE replicate, which is not evidence about the model. A
+    # probability is stated with `prob_exceed` (certified statistically, never per draw). Refusing it here is a typed, repairable
+    # message instead of a late solver timeout, and it holds whether the 0/1 indicators are hand-written or estimand-derived.
+    if random_samplers or any(re.search(r"\brand_(?:uniform01|normal01|exponential1|binomial)\b|\b(?:Normal|Uniform|Exponential|Binomial|Bernoulli)\s*\(", e.rhs)
+                              for e in equations):
+        sampled = sampled_names([(e.lhs, e.rhs) for e in equations], seeds=set(random_samplers))
+        for cl in claims:
+            if cl.role == "HYPOTHESIS_CLAIM" and re.search(r"[<>=≤≥]", cl.predicate_expr):
+                hit = claim_reads_sampled_quantity(cl.predicate_expr, sampled)
+                if hit:
+                    # kept under the 300 characters `nl/sample.py` forwards to the re-ask, so the instruction is not cut off
+                    raise AssemblyError(
+                        f"E_CLAIM_OVER_SAMPLED_QUANTITY: claim {cl.id!r} compares {hit} (random draws): judged on one replicate. "
+                        "Use a prob_exceed functional and claim a bound on that probability or on a difference of two probabilities.")
 
     try:
         blueprint = IntentBlueprint(

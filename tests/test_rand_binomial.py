@@ -40,7 +40,7 @@ def _prelude() -> dict:
 def _compile(quantities, equations, quote: str = "x"):
     resp = core(scientific_domain="ENGINEERING_CTRL", problem_summary="binomial", archetype_hint="MONTE_CARLO",
                 quantities=quantities, equations=equations,
-                claims=[claim(f"{quantities[0]['name']} >= 0", "", "", quote, "1", quantifier="point_eval", time_scope="none")])
+                claims=[claim(quantities[0]["name"], "", "", quote, "1", quantifier="none", time_scope="none", role="REQUESTED_QUANTITY")])
     result = nl.compile_blueprint(assemble_blueprint(IntentCore.model_validate(resp)).blueprint.model_dump(mode="json"),
                                   mode="research", user_prompt=quote)
     assert result.ok, [d.math_explanation for d in result.diagnostics]

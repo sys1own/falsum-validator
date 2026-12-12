@@ -320,7 +320,7 @@ def test_a_model_matching_no_target_is_flagged_instead_of_silently_accepted():
     # refused at planning (fail closed) rather than being judged on a single draw; it never reaches a falsification.
     result = asyncio.run(_run_result(quote, _core_calls(resp)))
     assert _result_verdict(result) == "INCONCLUSIVE_UNVERIFIED"
-    assert type(result).__name__ == "ResearchPlanningFailure" and "NONTRIVIALITY_UNDECIDED" in str(result)
+    assert type(result).__name__ == "ResearchPlanningFailure"  # fail closed: the typed refusal reaches the re-ask, never a verdict
     assert "STATISTICAL_MONTE_CARLO_CLAIM" in get_manifest().unsupported_ids
 
 

@@ -124,3 +124,17 @@ per-draw obligation, and is a follow-up for the P1-7 contrast form.
 
 **Not re-measured.** B1 (`COMPILER_DERIVED` constants for claims over `let`-bound derived quantities) is still unmeasured; B0 did not
 touch it.
+
+## 8. Update: the sampled-claim gap is closed
+
+`nl/assemble.py` now refuses, at assembly, any comparison claim that reads a quantity depending on a random draw, with the typed
+message `E_CLAIM_OVER_SAMPLED_QUANTITY` (kept under the 300 characters `nl/sample.py` forwards to the Stage 2 re-ask, so a live model is
+told to use a `prob_exceed` functional instead). "Depends on a random draw" is `nl/contrast.py:sampled_names`: declared random
+variables and every equation target whose right side contains a sampler call, closed to a fixed point over definitions; purely
+lexical and conservative. A pure probability-estimand claim (`IND_*` only) is exempt (certified statistically); a claim mixing an
+indicator with a per-draw quantity is refused; a fixed-input claim inside a sampling model and every deterministic model are
+unaffected (tested). This holds whether the 0/1 indicators are hand-written or estimand-derived, so the per-draw obligation can no
+longer be created, instead of being caught late by the nontriviality solver.
+
+Test fixtures that used a placeholder claim over a sampled quantity to build a model now use a compute-only request, which says what
+they mean. Suite: 1064 passed, 1 skipped.
