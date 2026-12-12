@@ -12,21 +12,42 @@ misfires when the claim reads a DERIVED quantity whose definition was expanded b
 substitutes the definition into the claim text before grounding, and the compiler-generated literals (a `comb(n,k)` integer, an
 unrolled index, a hoisted `BPR_n` probability) are not in the prompt.
 
-## 2. What was measured, and what was not (read before deciding)
+## 2. Pin-down result (reproduced, zero LLM calls; tests in `tests/test_threshold_grounding.py`)
 
-Reproduced in this session, zero LLM calls, on the exact stochastic-resonance fixture (M = 8, claim "gain at least 0.50"):
+**The failure on the exact M = 8 model is NOT the inlined constants. It is a text-versus-number comparison.**
+`bind_obligation_provenance` requires `set(provenance.thresholds) <= quote_numbers` as exact STRINGS, while the expression's numbers are
+compared as `Decimal`. The thresholds come from the claim predicate's own spelling (`nl/lower_sciir.py`, `_NUMBER.findall(predicate)`)
+and the quote numbers include any sign, so a numerically identical threshold written differently does not ground:
 
-- The claim ends `COMPUTED_NO_CLAIM`, and the new advisory claim check states it `HOLDS` with margin 0.2658227646550.
-- In that fixture the claim is written over two OBSERVABLES (`P_hi - P_lo >= 0.5`), which `_inline_lets` does not expand, so the
-  expression handed to grounding has a single number. One grounding pass classified it `HYPOTHESIS_TARGET` and another `AUXILIARY`.
-  Direct calls with the same quote returned `AUXILIARY` for every spelling of the threshold (`0.50`, `0.5`) tried.
+| prompt quote | predicate | result |
+|---|---|---|
+| `0.50` | `>= 0.50` | grounded |
+| `0.50` | `>= 0.5` | AUXILIARY (trailing zero dropped) |
+| `0.5` | `>= 0.50` | AUXILIARY (trailing zero added) |
+| `+0.50` | `>= 0.50` | AUXILIARY (explicit sign; the `test_4` wording "by at least +0.50") |
+| `1e-1` | `>= 0.1` | AUXILIARY (scientific notation) |
+| `0.50` | `>= 0.6`, `0.05`, `5.0`, `-0.50` | AUXILIARY (correct: a different number must never ground) |
 
-So the mechanism recorded in the earlier note (inlined coefficients) is real for claims over `let`-bound derived quantities, but in this
-fixture the deciding difference is something else (the quote's thresholds and number spans, or which of the two passes is authoritative).
-**The first task of B1 is to pin that down with a failing test before any rule changes.** Acting on a mechanism not yet reproduced would
-loosen a security rule for no gain. I did not find it in the time available and say so rather than guess.
+**Why two passes disagreed:** `nl/fidelity.py` and `nl/normalize.py` bind with `thresholds = []`, so the subset test is vacuously true and
+they say `HYPOTHESIS_TARGET`; the authoritative lowering pass in `nl/lower_sciir.py` records the predicate's spelling and says
+`AUXILIARY`. The claim then lowers as an auxiliary obligation and the run is claimless.
+
+**Consequence for the design.** This is a smaller, safer fix than B1 and independent of it: compare thresholds numerically, as the
+expression already is (`Decimal(t) in {Decimal(q)}`, same sign handling). It admits no new number, because the expression check
+already is numeric and the threshold set is still required to be a subset of the quote's values. It does not touch derived constants.
+The inlined-coefficient failure described in section 1 of the parent note still applies to claims over `let`-bound derived quantities
+and remains the job of B1; it has not been re-measured here.
+
+The four `xfail(strict)` cases state the intended behaviour and will fail loudly (flip) when the comparison is made numeric; the
+controls (identical spelling grounds; a different number never grounds) must keep passing.
 
 ## 3. Options
+
+### B0. Compare thresholds numerically (new; recommended first, independent of B1)
+Change `set(thresholds) <= quote_numbers` to a comparison of `Decimal` values with the sign normalised the same way the expression side
+already is. Soundness: the set of admitted numbers is exactly the set of numbers already admitted on the expression side; the
+smuggling controls in `tests/test_threshold_grounding.py` must stay green. Touches `ir/provenance.py` only, but it is the grounding
+rule, so it needs your approval like any certification-path change.
 
 ### B1. Ground the claim's own numbers; record compiler-generated constants separately (recommended, after the pin-down)
 1. Ground the claim against its expression BEFORE `let` inlining: the claim `P_hi - P_lo >= 0.95` has one number, `0.95`, which is quoted.
@@ -70,5 +91,5 @@ target (not claimless) and, with A1, the only route to `VERIFIED_FALSIFICATION` 
 
 ## 6. Decision requested
 
-1. Authorize the pin-down step only (a failing test and a written finding, no rule change). Recommended.
-2. After the finding, decide B1 (and whether to pair it with A1) or B3.
+1. Approve B0 (numeric threshold comparison; one function, the strict xfail tests become ordinary tests). Recommended.
+2. Then decide whether B1 is still needed (re-measure a claim over a `let`-bound derived quantity after B0), and whether to pair it with A1.
