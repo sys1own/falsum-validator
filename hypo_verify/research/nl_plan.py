@@ -106,9 +106,14 @@ def _advisory_notes(target_id: str | None) -> tuple[str, ...]:
     """A compiled model that matches an ADVISORY target carries the statement that no verified verdict is possible."""
     from hypo_verify.ir.capabilities import get_manifest
 
+    from hypo_verify.config import mc_statistical_certification
+
     spec = get_manifest().advisory_target(target_id)
     if spec is None:
         return ()
+    if spec.target_id == "MONTE_CARLO_PROBABILITY_CONTRAST" and mc_statistical_certification():
+        return (f"Capability contract: {spec.target_id} is judged by Statistical Certification (Finite-Sample Clopper-Pearson), "
+                "which is wrong with probability at most alpha and is not a deterministic proof.",)
     return (f"Capability contract: {spec.target_id} is an advisory target. {spec.evidence_note}",)
 
 

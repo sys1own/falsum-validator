@@ -194,6 +194,82 @@ def _fallback_variable_map(bp: ResearchBlueprint) -> Dict[str, int]:
     return dict(list(mapping.items())[:64])
 
 
+def _number(value) -> str:
+    return "n/a" if value is None else f"{float(value):.10g}"
+
+
+def _values(table, units) -> str:
+    """``x = 1.2 m, y = ...`` with each name's SI unit when the model declares one."""
+    units = units or {}
+    return ", ".join(f"`{k}` = {_number(v)}" + (f" {units[k]}" if units.get(k) not in (None, "", "1") else "")
+                     for k, v in sorted((table or {}).items())) or "n/a"
+
+
+def _ranges(table) -> str:
+    return ", ".join(f"`{k}` in [{_number(lo)}, {_number(hi)}]" for k, (lo, hi) in sorted((table or {}).items())) or "n/a"
+
+
+def statistical_mode(certificate) -> bool:
+    """Whether the verdict rests on the finite-sample Clopper-Pearson certification rather than a deterministic proof."""
+    return any(getattr(getattr(certificate, name, None), "mode", None) == "MC_CLOPPER_PEARSON"
+               for name in ("positive_certificate", "falsification_certificate"))
+
+
+def proof_lines(certificate, units=None) -> list:
+    """What the closed (or attempted) proof object established, one block per proof mode. Empty for other routes."""
+    positive = getattr(certificate, "positive_certificate", None)
+    refutation = getattr(certificate, "falsification_certificate", None)
+    mode = getattr(positive, "mode", None) or getattr(refutation, "mode", None)
+    if mode == "MC_CLOPPER_PEARSON":
+        data = positive.model_dump(mode="json") if positive is not None else dict(refutation.statistical or {})
+        interval = data.get("clopper_pearson_interval") or (None, None)
+        return ["**Statistical Certification (Finite-Sample Clopper-Pearson)** - a statistical statement, not a deterministic proof.",
+                f"- **Claim:** `{data.get('statistical_claim')}` (threshold {_number(data.get('threshold'))})",
+                f"- **Confidence level:** {_number(data.get('confidence_level'))}; common-random-number replicates: {data.get('sample_count')}",
+                f"- **Observed contrast:** {_number(data.get('observed_estimate'))}",
+                f"- **Exact confidence interval:** [{_number(interval[0])}, {_number(interval[1])}]"]
+    if mode == "FIXED_POINT_EXHAUSTIVE_ENCLOSURE":
+        lines = [f"**Proof mode:** `{mode}` - every part of the box is excluded or holds an enumerated root "
+                 f"({refutation.boxes_evaluated} boxes)."]
+        if not refutation.equilibria:
+            lines.append("- No equilibrium exists in the box.")
+        for root in refutation.equilibria:
+            holds = {True: "holds", False: "is violated", None: "is undecided"}[root.get("claim_holds")]
+            lines.append(f"- Root {_ranges(root.get('box'))}: {root.get('stability')} (`{root.get('method')}`), claim {holds}")
+        return lines
+    if positive is None:
+        return []
+    lines = [f"**Proof mode:** `{positive.mode}` (deterministic formal certification)"
+             + ("" if positive.passed else f" - not closed: `{positive.failure_reason}`")]
+    if not positive.passed:
+        return lines
+    if positive.mode == "DUAL_MODE1_UNIVERSAL_UNSAT":
+        lines += [f"- **Model consistency:** `{positive.model_consistency_status}` before refuting the negated claim",
+                  f"- **Z3 tier:** `{positive.z3_tier_used}`; checker: `{positive.proof_checker}`; solver calls: {positive.solver_calls}",
+                  "- **Minimal unsatisfiable core (MUS):** " + ", ".join(f"`{c}`" for c in positive.minimal_unsat_core)]
+        lines += [f"  - `{name}`: `{positive.proof_constraints.get(name, '')}`" for name in positive.minimal_unsat_core]
+        lines += [f"- **Proof digest:** `{positive.proof_digest}`", f"- **Domain:** {_ranges(positive.domain)}"]
+    elif positive.mode == "DUAL_MODE2B_UNIVERSAL_INTERVAL":
+        lines += [f"- **Certified margin lower bound over the whole domain:** {_number(positive.certified_margin_lower_bound)}",
+                  f"- **Domain coverage:** {_number(positive.domain_coverage)} of {_ranges(positive.domain)}",
+                  f"- **Boxes evaluated:** {positive.boxes_evaluated}; certified sub-boxes: {positive.certified_subbox_count}"]
+    elif positive.mode == "DUAL_MODE2A_EXISTENCE_WITNESS":
+        lo, hi = positive.witness_margin_interval
+        lines += [f"- **Witness x\\*:** {_values(positive.witness_theta, units)}",
+                  f"- **Outward-rounded margin enclosure [m_lo, m_hi]:** [{_number(lo)}, {_number(hi)}]",
+                  f"- **Enclosed outputs:** {_ranges(positive.witness_enclosure)}",
+                  f"- **Global-extremum enclosure:** {_ranges(positive.constant_enclosures) if positive.constant_enclosures else 'none used'}",
+                  f"- **Domain:** {_ranges(positive.domain)}"]
+    elif positive.mode == "FIXED_POINT_KRAWCZYK_HURWITZ":
+        lines += [f"- **Equilibrium box X:** {_ranges(positive.equilibrium_box)}",
+                  f"- **Krawczyk contraction norm:** {_number(positive.krawczyk_contraction_norm)}",
+                  f"- **Stability:** `{positive.stability_method}`, certified margin {_number(positive.stability_margin)}",
+                  "- **IFT sensitivities dx*/dp:** " + ("; ".join(
+                      f"`{state}`: " + ", ".join(f"{p} {_number(v)}" for p, v in sorted(row.items()))
+                      for state, row in sorted((positive.ift_sensitivities or {}).items())) or "n/a")]
+    return lines
+
+
 def render_meaningfulness_certificate(certificate, preserved=None) -> str:
     from .epistemic import TRUST_BOUNDARY, parse_run_certificate
     certificate = parse_run_certificate(certificate)
@@ -224,6 +300,8 @@ def render_meaningfulness_certificate(certificate, preserved=None) -> str:
         from .meaningfulness import meaningfulness_gates
         lines += ["| Gate | Passed |", "|---|---|"]
         lines += [f"| `{gate}` | {passed} |" for gate, passed in meaningfulness_gates(certificate).items()]
+        if proof := proof_lines(certificate):
+            lines += ["", *proof]
     else: lines += [f"Unverified: {certificate.failure_reason}. No formal hypothesis was fabricated for this legacy run."]
     ident = getattr(certificate, "identifiability_audit", None)
     if ident is not None:

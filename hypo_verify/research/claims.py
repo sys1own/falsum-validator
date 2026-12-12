@@ -481,6 +481,43 @@ def _inline_ast_fixed_point(
     return None  # Cycle detected
 
 
+def holds_only_through_model(
+    expression: str,
+    inlined: str,
+    env_assumptions: _Sequence[str],
+    claim_box: _Mapping[str, tuple[float, float]],
+) -> bool:
+    """True when a claim is certainly not decided by the stated domain alone, nor by algebra alone.
+
+    A compiled static sweep proves its claim with a certificate over the stated domain, so "it follows from the model's
+    equations over that domain" is the result being asked for, not a tautology. Two things stay tautological: a claim
+    the domain entails with every derived quantity left free, and one that holds for all input values whatever they are
+    (``x*x >= 0``). Anything undecided returns False, which keeps the stricter verdict.
+    """
+    from hypo_verify.research import meaningfulness as m
+
+    env = list(env_assumptions)
+    try:
+        tree = m._parse(inlined)
+        if isinstance(tree, _ast.Compare) and len(tree.ops) == 1:
+            import sympy as sp
+
+            gap = sp.simplify(sp.sympify(_ast.unparse(tree.left), rational=True)
+                              - sp.sympify(_ast.unparse(tree.comparators[0]), rational=True))
+            if not gap.free_symbols:  # the two sides differ by a constant: no input can matter
+                return False
+        everywhere = {name: (-1e6, 1e6) for name in m._variables(tree)}
+        if m.solve_query(f"not ({inlined})", everywhere, witness=False, timeout_ms=500).status == "UNSAT":
+            return False
+    except Exception:  # an expression these cannot read is judged by the domain query alone
+        pass
+    try:
+        query = m._and([*env, f"not ({expression})"])
+        return m.solve_claim_query(query, dict(claim_box), timeout_ms=800).status == "SAT"
+    except Exception:
+        return False
+
+
 def classify_obligations(
     obligations: _Sequence[_Mapping[str, _Any]],
     algebraic_defs: _Mapping[str, str],
@@ -488,6 +525,7 @@ def classify_obligations(
     claim_box: _Mapping[str, tuple[float, float]],
     *,
     conservation_pools: set[str] | None = None,
+    model_proof_eligible: bool = False,
 ) -> dict[str, _Any]:
     """UPG-002 obligation classification & auxiliary pruning before preflight/ingest.
 
@@ -559,8 +597,12 @@ def classify_obligations(
                 except Exception:
                     cls = ObligationClass.UNDECIDED
 
-        classes[ob_id] = cls.value
         is_hypothesis = bool(claim_ids) or ob.get("obligation_class") == "HYPOTHESIS_TARGET"
+        if (model_proof_eligible and is_hypothesis and inlined is not None
+                and cls in (ObligationClass.DOMAIN_ENTAILED, ObligationClass.UNDECIDED)
+                and holds_only_through_model(expr_str, inlined, env_assumptions, claim_box)):
+            cls = ObligationClass.NONTRIVIAL
+        classes[ob_id] = cls.value
         if not is_hypothesis:
             # Auxiliary obligation
             if cls in (ObligationClass.DEFINITIONAL, ObligationClass.DOMAIN_ENTAILED):

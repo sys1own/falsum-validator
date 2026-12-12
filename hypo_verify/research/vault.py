@@ -42,6 +42,7 @@ REQUIRED_VAULT_ARTIFACTS = (
 )
 
 _VAULT_WRITE_LOCK = threading.RLock()
+_VERIFIED_VERDICTS = frozenset({"VERIFIED_DISCOVERY", "VERIFIED_BOUNDARY_DISCOVERY", "VERIFIED_FALSIFICATION"})
 
 
 class VaultIntegrityError(ValueError):
@@ -392,6 +393,12 @@ class ResearchVaultManager:
                 certificate = parse_run_certificate(meaningfulness_certificate)
                 if certificate.run_id != safe_id: raise ValueError("certificate run identity mismatch")
                 certificate_data = certificate.model_dump(mode="json")
+                # run ids follow from the prompt: a refused rerun must not erase the verified record, or the Vault
+                # forgets the finding and certifies a renamed copy of it as new
+                if certificate_data["epistemic_verdict"] not in _VERIFIED_VERDICTS:
+                    prior = self._intact_verified_metadata(directory)
+                    if prior is not None:
+                        return {**prior, "retained_prior_record": True}
                 _atomic_write_text(directory / "meaningfulness_certificate.json", certificate.model_dump_json(indent=2))
             module_code = blueprint.unified_module_code or blueprint.code_template or ""
             evidence_section = _evidence_report_section(blueprint)
@@ -451,6 +458,17 @@ class ResearchVaultManager:
                 llm_telemetry=llm_tel,
             )
             return metadata
+
+    def _intact_verified_metadata(self, directory: Path) -> Optional[Dict[str, Any]]:
+        """Metadata of a verified record whose manifest still checks out; ``None`` for anything else."""
+        meta = self._read_metadata(directory)
+        if meta is None or meta.get("epistemic_verdict") not in _VERIFIED_VERDICTS:
+            return None
+        try:
+            verify_vault_manifest(directory)
+        except (OSError, ValueError, VaultIntegrityError):
+            return None
+        return meta
 
     def mark_status(self, run_id: str, status: str) -> bool:
         """Update only the status field of an existing vault entry and re-sign manifest."""

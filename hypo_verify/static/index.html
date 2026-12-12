@@ -254,7 +254,12 @@ function verdictLabel(v) {
 }
 // A refusal or clarification request is reported by its status, not by the placeholder certificate verdict.
 function outcomeOf(r) { const st = String(r.status || '').toUpperCase(); return /^(REFUSED|NEEDS)/.test(st) ? st : (r.epistemic_verdict || r.status || 'INCONCLUSIVE_UNVERIFIED'); }
-function badge(v) { return '<span class="badge ' + verdictClass(v) + '">' + esc(verdictLabel(v)) + '</span>'; }
+// A finite-sample Clopper-Pearson verdict must never read as a deterministic proof.
+function isStatistical(cert) { return !!cert && [cert.positive_certificate, cert.falsification_certificate].some((c) => c && c.mode === 'MC_CLOPPER_PEARSON'); }
+function badge(v, cert) {
+  const note = isStatistical(cert) ? ' (statistical: Clopper-Pearson, not a proof)' : '';
+  return '<span class="badge ' + verdictClass(v) + '">' + esc(verdictLabel(v) + note) + '</span>';
+}
 
 // ---------------------------------------------------------------------------------------------------------
 // Markdown + LaTeX rendering (offline: vendored marked + KaTeX) with an allow-list HTML sanitiser
@@ -475,7 +480,18 @@ async function openCaps() {
     const d = document.createElement('details'); const sm = add(d, 'summary', t.target_id + ' (' + t.archetype + '; ' + t.quantifier_modes.join('/') + ')');
     sm.style.cursor = 'pointer';
     add(d, 'p', t.summary); add(d, 'p', 'Needs: ' + t.required_inputs.join('; ')); add(d, 'p', 'Certifier: ' + t.certifier_summary);
+    if ((t.certified_outcomes || []).length) add(d, 'p', 'Certified outcomes: ' + t.certified_outcomes.join(', ') +
+      ((t.proof_modes || []).length ? ' (positive proof modes: ' + t.proof_modes.join(', ') + ')' : ''));
     add(d, 'p', 'Pattern: ' + t.example_prompt_pattern); body.appendChild(d);
+  });
+  add(body, 'h4', 'Sampled and interval-checked targets');
+  (capsCache.advisory_targets || []).forEach((a) => {
+    const stat = a.statistical_certification;
+    const kind = stat && stat.enabled ? 'statistical certification, not a deterministic proof' : 'advisory, no verified verdict';
+    const d = document.createElement('details'); const sm = add(d, 'summary', a.target_id + ' (' + kind + ')'); sm.style.cursor = 'pointer';
+    add(d, 'p', a.summary); add(d, 'p', 'Needs: ' + a.required_inputs.join('; ')); add(d, 'p', a.evidence_summary);
+    if (stat) add(d, 'p', stat.note + (stat.enabled ? ' Currently enabled.' : ' Currently disabled.'));
+    body.appendChild(d);
   });
   add(body, 'h4', 'Not supported (refused up front)');
   capsCache.unsupported_classes.forEach((u) => {
@@ -495,7 +511,7 @@ function renderClarification(questions, f) {
 function renderReport(msg) {
   const verdict = String(msg.epistemic_verdict || msg.status || 'INCONCLUSIVE_UNVERIFIED').toUpperCase();
   const card = el('<div class="msg"><h4></h4><div class="body"></div><div class="row"></div></div>');
-  card.querySelector('h4').innerHTML = badge(verdict) + ' Research report';
+  card.querySelector('h4').innerHTML = badge(verdict, msg.meaningfulness_certificate) + ' Research report';
   card.querySelector('.body').appendChild(renderMarkdown(msg.report || ''));
   if (msg.run_id) {
     const b = el('<button>Open in vault</button>'); b.onclick = () => openViewer(msg.run_id); card.querySelector('.row').appendChild(b);
@@ -593,7 +609,7 @@ function renderVault(runs) {
     card.querySelector('.title').textContent = run.title || id;
     card.querySelector('.title').onclick = () => openViewer(id);
     const verdict = outcomeOf(run);
-    const meta = card.querySelector('.meta'); meta.innerHTML = badge(verdict);
+    const meta = card.querySelector('.meta'); meta.innerHTML = badge(verdict, run.meaningfulness_certificate);
     meta.appendChild(document.createTextNode(' ' + (run.created_at || '') + (run.manifest_valid === false ? '  manifest invalid' : '')));
     const row = card.querySelector('.row');
     const mk = (label, fn, cls) => { const b = document.createElement('button'); b.textContent = label; if (cls) b.className = cls; b.onclick = fn; row.appendChild(b); };
@@ -629,7 +645,7 @@ async function openViewer(runId) {
     const d = await api('/api/v1/research/vault/' + encodeURIComponent(runId));
     current = d; const m = d.metadata || {}; const bp = d.blueprint || {};
     $('viewer-title').textContent = bp.title || m.title || runId;
-    $('viewer-badge').innerHTML = badge(outcomeOf(m)) + (d.manifest_valid ? ' <span class="pill ok">manifest verified</span>' : ' <span class="pill warn">no manifest</span>');
+    $('viewer-badge').innerHTML = badge(outcomeOf(m), m.meaningfulness_certificate) + (d.manifest_valid ? ' <span class="pill ok">manifest verified</span>' : ' <span class="pill warn">no manifest</span>');
     showTab('report'); $('viewer').showModal();
   } catch (e) {
     addMsg('error', 'Cannot open run ' + runId + ': ' + e.message + (e.detail && e.detail.code ? ' (' + e.detail.code + ')' : ''));

@@ -477,6 +477,38 @@ def _lipschitz_grid(ihcg, spec, fidelity, limit, deadline):
         effective_max_boxes=limit, enclosure_method="LIPSCHITZ_GRID")
 
 
+def _unroll_powers(node):
+    """Small non-negative integer powers as repeated products, so their interval derivatives need no power rule."""
+    class Unroll(ast.NodeTransformer):
+        def visit_BinOp(self,current):
+            self.generic_visit(current)
+            exponent = m._fraction(current.right)
+            if isinstance(current.op,ast.Pow) and exponent is not None and exponent.denominator == 1 and 0 <= exponent <= 16:
+                result = ast.Constant(1)
+                for _ in range(exponent.numerator): result = ast.BinOp(left=result,op=ast.Mult(),right=copy.deepcopy(current.left))
+                return result
+            return current
+    return ast.fix_missing_locations(Unroll().visit(copy.deepcopy(node)))
+
+
+def _native_refute(node, box, eps, max_boxes):
+    """Native interval branch-and-bound over ``box``: ``refuted`` means ``node < -eps`` on every point of it."""
+    names = sorted(m._variables(node))
+    class Rename(ast.NodeTransformer):
+        def visit_Name(self, current):
+            return ast.Name(id=f"x{names.index(current.id)}", ctx=ast.Load()) if current.id in box else current
+    indices = sorted(range(len(names)),key=lambda i:f"x{i}")
+    def refute(expression):
+        renamed = ast.fix_missing_locations(Rename().visit(expression))
+        return json.loads(_native.py_branch_and_bound_refute(m._json(m._csel(renamed)), [box[names[i]][0] for i in indices],
+                            [box[names[i]][1] for i in indices], eps, max_boxes=max_boxes, budget_ms=_mode2b_budget_ms()))
+    try:
+        return refute(_unroll_powers(node))
+    except ValueError:
+        # an unrolled x*x forgets that x^2 >= 0, so sqrt(r^2 + x^2) leaves its domain; the kernel's own ** keeps the sign
+        return refute(copy.deepcopy(node))
+
+
 def run_mode2b_exhaustive_refutation(ihcg: IhcgGraph, margin_spec: MarginSpec, fidelity: FidelityAudit,
                                     max_boxes: int | None = None) -> FalsificationCertificate:
     if ihcg.quantifier_mode != "EXISTS": raise ValueError("Mode 2B requires an existential claim")
@@ -493,23 +525,8 @@ def run_mode2b_exhaustive_refutation(ihcg: IhcgGraph, margin_spec: MarginSpec, f
     if margin_spec.evaluator is not None:
         return _lipschitz_grid(ihcg, margin_spec, fidelity, limit, deadline)
     node = _bound_expression(ihcg, margin_spec.expression)
-    names = sorted(m._variables(node))
-    class Rename(ast.NodeTransformer):
-        def visit_Name(self, current):
-            return ast.Name(id=f"x{names.index(current.id)}", ctx=ast.Load()) if current.id in ihcg.omega else current
-        def visit_BinOp(self,current):
-            self.generic_visit(current)
-            exponent = m._fraction(current.right)
-            if isinstance(current.op,ast.Pow) and exponent is not None and exponent.denominator == 1 and 0 <= exponent <= 16:
-                result = ast.Constant(1)
-                for _ in range(exponent.numerator): result = ast.BinOp(left=result,op=ast.Mult(),right=copy.deepcopy(current.left))
-                return result
-            return current
-    renamed = Rename().visit(node)
-    indices = sorted(range(len(names)),key=lambda i:f"x{i}")
     try:
-        result = json.loads(_native.py_branch_and_bound_refute(m._json(m._csel(renamed)), [ihcg.omega[names[i]][0] for i in indices],
-                            [ihcg.omega[names[i]][1] for i in indices], fidelity.epsilon_total, max_boxes=limit, budget_ms=_mode2b_budget_ms()))
+        result = _native_refute(node, ihcg.omega, fidelity.epsilon_total, limit)
     except ValueError:
         return _certificate(mode, ihcg, fidelity, "NATIVE_INTERVAL_EXTENSION_UNSUPPORTED", effective_max_boxes=limit, unresolved_bound_unbounded=True)
     closed = result["refuted"] and not result["budget_exhausted"]

@@ -175,6 +175,31 @@ class BoundaryClaimForm(_Form):
     report: list[Report]
 
 
+class Unknown(_Wire):
+    name: str
+    unit: str
+    low: str = Field(..., description="Lower end of the range the prompt states for this unknown, or ''")
+    high: str = Field(..., description="Upper end of the range the prompt states for this unknown, or ''")
+
+
+class Balance(_Wire):
+    unknown: str
+    kind: Literal["zero_balance", "fixed_point_map"] = Field(..., description="0 = expr, or unknown = expr")
+    expr: str = Field(..., description="ASCII infix over declared names")
+
+
+class FixedPointStabilityForm(_Form):
+    schema_version: Literal["invar.form.fixed_point.v1"]
+    parameters: list[Given]
+    searched: list[Searched]
+    unknowns: list[Unknown]
+    balances: list[Balance]
+    formulas: list[Formula]
+    conditions: list[Condition]
+    claim_unit: str
+    source_quote: str
+
+
 class MonteCarloContrastForm(_Form):
     schema_version: Literal["invar.form.mc_contrast.v1"]
     parameters: list[Given]
@@ -207,6 +232,7 @@ FORM_BY_TARGET: dict[str, type[_Form]] = {
     "PARAM_SWEEP_GLOBAL_EXTREMUM": SweepClaimForm,
     "ODE_TRAJECTORY_CLAIM": OdeClaimForm,
     "ODE_PARAM_THRESHOLD": OdeClaimForm,
+    "FIXED_POINT_STABILITY": FixedPointStabilityForm,
     "FIXED_POINT_BOUNDARY": BoundaryClaimForm,
     "COMPUTE_ONLY": ComputeOnlyForm,
     "MONTE_CARLO_PROBABILITY_CONTRAST": MonteCarloContrastForm,
@@ -339,6 +365,26 @@ def _lift_boundary(f: BoundaryClaimForm) -> dict[str, Any]:
                  quantities=_searched([f.swept]) + _given(f.parameters) + outputs, equations=equations, claims=claims)
 
 
+def _lift_fixed_point(f: FixedPointStabilityForm) -> dict[str, Any]:
+    _deterministic(*(b.expr for b in f.balances), *(x.expr for x in f.formulas))
+    if not f.unknowns or sorted(b.unknown for b in f.balances) != sorted(u.name for u in f.unknowns):
+        raise AssemblyError("E_FORM_BALANCE: give exactly one balance for each unknown")
+    outputs, equations = _outputs(f.formulas)
+    states = []
+    for u in f.unknowns:
+        try:
+            start = repr((float(u.low) + float(u.high)) / 2)  # the solver's initial guess; the search covers the whole range
+        except ValueError:
+            raise AssemblyError(f"E_FORM_RANGE: unknown {u.name!r} needs the numeric range the prompt states") from None
+        states.append(_q(u.name, u.unit, "state", value=start, low=u.low, high=u.high))
+    balances = [dict(name=f"balance_{b.unknown}", form="implicit_residual" if b.kind == "zero_balance" else "fixed_point_map",
+                     lhs="0" if b.kind == "zero_balance" else b.unknown, rhs=b.expr, solve_for=b.unknown, guard="",
+                     origin="user_explicit") for b in f.balances]
+    return _core(f, question_kind="EXISTENTIAL", archetype="FIXED_POINT",
+                 quantities=states + _given(f.parameters) + _searched(f.searched) + outputs, equations=balances + equations,
+                 claims=[_claim("claim_1", f.conditions, "exists_domain", "none", f.claim_unit, f.source_quote)])
+
+
 def _difference_event(target: str, level: str, declared: set[str]) -> tuple[str, str]:
     """`prob_exceed` takes a number: P(X > Y) is P(X - Y > 0), and so is P((X > Y) > 0). Exact identities, nothing added."""
     comparison = _STRICT_COMPARISON.fullmatch(target)
@@ -403,7 +449,7 @@ def _lift_compute(f: ComputeOnlyForm) -> dict[str, Any]:
                          for i, r in enumerate(f.requested, 1)])
 
 
-_LIFTERS = {SweepClaimForm: _lift_sweep, OdeClaimForm: _lift_ode, BoundaryClaimForm: _lift_boundary,
+_LIFTERS = {FixedPointStabilityForm: _lift_fixed_point, SweepClaimForm: _lift_sweep, OdeClaimForm: _lift_ode, BoundaryClaimForm: _lift_boundary,
             MonteCarloContrastForm: _lift_mc, FixedValueForm: _lift_fixed, ComputeOnlyForm: _lift_compute}
 
 
@@ -448,6 +494,7 @@ def target_form_to_intent_core(payload: dict[str, Any], *, prompt: str | None = 
 
 _TARGET_LINE = re.compile(r"(?im)^\W*target\s*:\s*`?([A-Z][A-Z_]+)`?")
 _ODE = re.compile(r"\bd\s*\(?\s*[A-Za-z]\w*\s*\)?\s*/\s*dt\b")
+_STABLE_POINT = re.compile(r"(?i)\bstable\b[^.?!]{0,60}\b(?:equilibri|steady[- ]state|fixed[- ]point)")
 _EXISTS = re.compile(r"(?i)\b(?:does there exist|is there (?:a|an|any)\b|there exists?\b|does a \w+ exist)")
 _FORALL = re.compile(r"(?i)\bfor (?:every|all)\b")
 _FORALL_PARAM = re.compile(r"(?i)\bfor (?:every|all)\s+(?!t\b)\$?\\?[A-Za-z]\w*\$?\s*(?:in\b|\\in|∈)\s*\$?\[")
@@ -474,6 +521,8 @@ def _lexical_target(prompt: str) -> str | None:
         return None
     if boundary:
         return "FIXED_POINT_BOUNDARY" if box else None
+    if _STABLE_POINT.search(prompt):
+        return "FIXED_POINT_STABILITY" if box and exists and not forall else None
     if ode:
         if _FORALL_PARAM.search(prompt):
             return "ODE_PARAM_THRESHOLD"
@@ -582,6 +631,13 @@ EXAMPLES: dict[str, tuple[str, dict[str, Any]]] = {
              formulas=[_f("p", "1", "6 * x - x^3"), _f("S", "1", "6 - 3 * x^2")], requirement=_c("S", ">", "0"), claim_unit="1",
              source_quote="6 - 3*x^2 > 0 fails",
              report=[dict(quantity="p", source_quote="Locate the drive p at which the branch stops being stable")])),
+    "FIXED_POINT_STABILITY": (
+        "Does there exist a stable equilibrium x in [0, 4] with x >= 1.5 of 0 = a*x - x^3, where a = 4?",
+        dict(_head("invar.form.fixed_point.v1", "stable equilibrium question", "MATHEMATICS"), parameters=[_g("a", "1", "4")],
+             searched=[], unknowns=[dict(name="x", unit="1", low="0", high="4")],
+             balances=[dict(unknown="x", kind="zero_balance", expr="a * x - x^3")], formulas=[],
+             conditions=[_c("x", ">=", "1.5")], claim_unit="1",
+             source_quote="Does there exist a stable equilibrium x in [0, 4] with x >= 1.5")),
     "COMPUTE_ONLY": (
         "Compute the area A = pi*r^2 for r = 2.5 m.",
         dict(_head("invar.form.compute.v1", "disc area", "MATHEMATICS"), parameters=[_g("r", "m", "2.5", "positive")],
@@ -626,6 +682,8 @@ _TARGET_RULES: dict[str, str] = {
                             "from the prompt. A piecewise rate is one rates entry per regime with its guard. searched is [].",
     "ODE_PARAM_THRESHOLD": "The parameter the claim ranges over is in searched, never in parameters. A claim about a state reads "
                            "a functional.",
+    "FIXED_POINT_STABILITY": "unknowns are the quantities solved for, each with the range the prompt states; balances has one "
+                             "entry per unknown. Stability is checked by the engine: never write it as a condition.",
     "FIXED_POINT_BOUNDARY": "swept is the one state or control with its stated interval. Parametrise the equilibrium family by "
                             "it (solve the balance for the control; for a current or speed report its square, unit squared). "
                             "Write margins as explicit algebra, never as d(...)/dx. requirement is the stability or existence "
@@ -663,7 +721,7 @@ def render_stage2_prompt(target_id: str) -> str:
 
 
 __all__ = [
-    "BoundaryClaimForm", "ComputeOnlyForm", "EXAMPLES", "FixedValueForm", "FORM_BY_TARGET", "MonteCarloContrastForm",
+    "BoundaryClaimForm", "ComputeOnlyForm", "EXAMPLES", "FixedPointStabilityForm", "FixedValueForm", "FORM_BY_TARGET", "MonteCarloContrastForm",
     "OdeClaimForm", "OutsideForm", "SweepClaimForm", "classify_target", "form_wire_schema", "is_target_form_payload",
     "render_stage2_prompt", "target_form_to_intent_core",
 ]

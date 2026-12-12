@@ -1266,6 +1266,7 @@ class HypothesisPipeline:
                     bp.blueprint_id, bp.falsifiable_hypothesis,
                     "NO_PROMPT_GROUNDED_HYPOTHESIS" if state.ihcg is not None and state.ihcg.claimless
                     else "FORMAL_IHCG_OR_EXECUTION_EVIDENCE_MISSING")
+        await self._certify_statistical_claim(state)
         # Execute-and-archive identical bytes: fail closed on any digest mismatch.
         if state.executed_module_digest is not None:
             archived = state.blueprint.unified_module_code or state.blueprint.code_template or ""
@@ -1322,14 +1323,17 @@ class HypothesisPipeline:
                 sci_ir=planned.get("sci_ir"), intent_blueprint_jcs=planned.get("intent_blueprint_jcs"),
                 nl_compile_report=planned.get("nl_report"))
             run_dir = vault.run_dir(bp.blueprint_id)
-            report_path = run_dir / "report.md"
+            retained = bool(meta.get("retained_prior_record"))  # the files on disk belong to the earlier verified run
+            report_path = None if retained else run_dir / "report.md"
             archived_file = run_dir / "unified_module.py"
-            if state.executed_module_digest is not None and archived_file.exists():
+            if not retained and state.executed_module_digest is not None and archived_file.exists():
                 on_disk = _sha256(archived_file.read_text(encoding="utf-8"))
                 digest_mismatch = on_disk != state.executed_module_digest
             await self._emit("accelerator_log", "vault_archived", {"run_id": meta.get("run_id"), "status": state.status})
             await self._emit("accelerator_log", "vault_updated", {"run_id": meta.get("run_id"), "status": state.status})
-            await self.emit_activity("VAULT", "vault_saved", f"Archived run `{meta.get('run_id')}` to the Research Vault (status {state.status}).")
+            saved = (f"Kept the earlier verified record of run `{meta.get('run_id')}`; this unverified rerun was not archived over it."
+                     if retained else f"Archived run `{meta.get('run_id')}` to the Research Vault (status {state.status}).")
+            await self.emit_activity("VAULT", "vault_saved", saved)
         except Exception as exc:  # noqa: BLE001 - vault archival is best-effort
             await self._emit("accelerator_log", "vault_archive_error", {"error": str(exc)[:200]})
         if digest_mismatch:
@@ -1349,6 +1353,36 @@ class HypothesisPipeline:
             payload.update(extra)
         await self._emit("accelerator_log", terminal_event, payload)
 
+    async def _certify_statistical_claim(self, state: ResearchRunState) -> None:
+        """Opt-in Clopper-Pearson certification of a Monte Carlo probability claim (`research/mc_certification.py`).
+
+        Off unless `mc_statistical_certification` is set; then a computation-without-a-claim run whose model carries one
+        prompt-grounded probability claim is re-judged by the eight gates. Any failure leaves the run unverified.
+        """
+        from ..config import mc_statistical_certification
+
+        planned = self.planner_result if isinstance(self.planner_result, dict) else {}
+        sealed, jcs = planned.get("sealed_sciir"), planned.get("intent_blueprint_jcs")
+        if (not mc_statistical_certification() or sealed is None or not jcs or state.ihcg is None
+                or state.epistemic_verdict != "COMPUTED_NO_CLAIM"):
+            return
+        from .mc_certification import certify_statistical
+        from .vault import ResearchVaultManager
+        bp = state.blueprint
+        try:
+            certified = await asyncio.to_thread(
+                certify_statistical, graph=state.ihcg, sci_ir_json=sealed.ir.to_rust_json(), blueprint=json.loads(jcs),
+                prompt=bp.research_prompt or bp.falsifiable_hypothesis, run_id=bp.blueprint_id,
+                vault=ResearchVaultManager(self.workspace_root), preserved=state.preserved_vs_enforced,
+                executable_digest=state.executed_module_digest or "0" * 64)
+        except Exception as exc:  # noqa: BLE001 - a certification failure must leave the run as it was
+            await self._emit("accelerator_log", "statistical_certification_error", {"error": type(exc).__name__})
+            return
+        if certified is None:
+            return
+        state.meaningfulness_certificate, state.canonical_signature = certified
+        state.epistemic_verdict = state.status = certified[0].epistemic_verdict.value
+
     async def _attach_statistical_evidence(self, state: ResearchRunState) -> None:
         """Advisory certified-interval evidence for a sealed Monte Carlo model with probability estimands (P1-7).
 
@@ -1357,8 +1391,10 @@ class HypothesisPipeline:
         """
         planned = self.planner_result if isinstance(self.planner_result, dict) else {}
         sealed, jcs = planned.get("sealed_sciir"), planned.get("intent_blueprint_jcs")
-        if sealed is None or not jcs:
-            return
+        cert = state.meaningfulness_certificate
+        proof = getattr(cert, "positive_certificate", None) or getattr(cert, "falsification_certificate", None)
+        if sealed is None or not jcs or getattr(proof, "mode", None) == "MC_CLOPPER_PEARSON":
+            return  # a certified statistical claim already states its interval; the advisory section would contradict it
         try:
             from .mc_replicates import collect_statistical_evidence, render_statistical_evidence
             blueprint = json.loads(jcs)

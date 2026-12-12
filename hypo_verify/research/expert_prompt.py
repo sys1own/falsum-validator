@@ -9,6 +9,7 @@ from __future__ import annotations
 import re
 from typing import Any, Awaitable, Callable, Dict, Optional
 
+from ..config import mc_statistical_certification
 from ..ir.capabilities import get_manifest, render_manifest_for_prompt
 from ..llm.telemetry import llm_call_context
 from ..nl.brief_lint import lint_brief, render_reask
@@ -121,7 +122,8 @@ async def _generate_expert_research_prompt(
         if _is_refusal(heuristic):
             return {"feasibility": heuristic, "expert_prompt": "", "source": "heuristic_offline"}
         raise RuntimeError("expert prompt synthesis failed: no LLM planner configured")
-    prompt = _fill(EXPERT_PROMPT_PLANNER_PROMPT, capabilities=render_manifest_for_prompt("planner", nl_path=_active_nl_path()), question=question)
+    prompt = _fill(EXPERT_PROMPT_PLANNER_PROMPT, capabilities=render_manifest_for_prompt(
+        "planner", nl_path=_active_nl_path(), statistical_certification=mc_statistical_certification()), question=question)
     prompt += format_advisory_hint(heuristic)
     if extra_context:
         prompt += "\n\n" + extra_context

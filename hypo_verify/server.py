@@ -351,9 +351,10 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
     def api_capabilities() -> dict[str, Any]:
         """The code-derived capability contract: supported target classes, unsupported classes, functions and functional ops."""
         from .ir.capabilities import manifest_to_public_dict
+        from .config import mc_statistical_certification
         from .nl.frontend_core import stage2_mode
 
-        return manifest_to_public_dict(stage2_mode())
+        return manifest_to_public_dict(stage2_mode(), statistical_certification=mc_statistical_certification())
 
     @app.post("/api/config")
     def api_config(req: ConfigRequest) -> dict[str, Any]:

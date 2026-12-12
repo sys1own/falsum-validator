@@ -131,12 +131,13 @@ def test_rendered_blocks_are_deterministic_frugal_and_generated_from_the_registr
 def test_a_target_the_legacy_compiler_cannot_express_is_withheld_from_legacy_prompts_only():
     by_id = {t.target_id: t for t in SUPPORTED_TARGETS}
     assert by_id["PARAM_SWEEP_GLOBAL_EXTREMUM"].nl_paths == ("core",)
-    assert all(t.nl_paths == ("core", "legacy") for t in SUPPORTED_TARGETS if t.target_id != "PARAM_SWEEP_GLOBAL_EXTREMUM")
+    core_only = {"PARAM_SWEEP_GLOBAL_EXTREMUM", "FIXED_POINT_STABILITY"}
+    assert all(t.nl_paths == (("core",) if t.target_id in core_only else ("core", "legacy")) for t in SUPPORTED_TARGETS)
     legacy = render_manifest_for_prompt("planner", nl_path="legacy")
     assert "PARAM_SWEEP_GLOBAL_EXTREMUM: NOT available" in legacy and "global_max" not in legacy
     core_text = render_manifest_for_prompt("planner", nl_path="core")
     assert "NOT available" not in core_text and "global_max" in core_text
-    assert manifest_to_public_dict("legacy")["available_target_ids"] == [t for t in MANIFEST.target_ids if t != "PARAM_SWEEP_GLOBAL_EXTREMUM"]
+    assert manifest_to_public_dict("legacy")["available_target_ids"] == [t for t in MANIFEST.target_ids if t not in core_only]
     # the legacy IntentBlueprint wire really has no global op (the reason the target is core-only)
     from hypo_verify.nl.contracts import IntentFunctional
 
@@ -150,6 +151,7 @@ def test_infer_target_id_covers_every_declared_target_and_refuses_the_rest():
         "PARAM_SWEEP_GLOBAL_EXTREMUM": dict(archetype="PARAM_SWEEP", has_claim=True, quantifiers=("exists_domain",), has_global_extremum=True),
         "ODE_TRAJECTORY_CLAIM": dict(archetype="ODE_PDE", has_claim=True, quantifiers=("forall_domain",)),
         "ODE_PARAM_THRESHOLD": dict(archetype="ODE_PDE", has_claim=True, quantifiers=("forall_domain",), searched_params=1),
+        "FIXED_POINT_STABILITY": dict(archetype="FIXED_POINT", has_claim=True, quantifiers=("exists_domain",)),
         "FIXED_POINT_BOUNDARY": dict(archetype="FIXED_POINT", has_claim=True, quantifiers=("boundary_threshold",)),
         "COMPUTE_ONLY": dict(archetype="ALGEBRAIC_CLOSURE", has_claim=False),
     }
@@ -258,6 +260,53 @@ def _compute() -> tuple[str, dict]:
         claims=[claim("y", "", "", quote, "1", quantifier="none", time_scope="none", role="REQUESTED_QUANTITY")])
 
 
+def _fixed_point(rhs: str, thr: str, parameters: tuple, low: str = "0", high: str = "1") -> tuple[str, dict]:
+    quote = f"Does there exist a stable equilibrium x in [{low}, {high}] with x >= {thr} of 0 = {rhs}"
+    quantities = [q("x", "1", "state", str((float(low) + float(high)) / 2), low=low, high=high)]
+    quantities += [q(name, "1", "parameter", value) for name, value in parameters]
+    return quote, core(
+        scientific_domain="MATHEMATICS", problem_summary="stable equilibrium", archetype_hint="FIXED_POINT",
+        quantities=quantities, equations=[eq("f", "implicit_residual", "0", rhs, solve_for="x")],
+        claims=[claim(f"x >= {thr}", "", "", quote, "1", quantifier="exists_domain", time_scope="none")])
+
+
+def _replicator(thr: str) -> tuple[str, dict]:
+    """Replicator-mutator dynamics: one stable equilibrium, x = 0.6296..."""
+    return _fixed_point("x*(1 - x)*(s - c*x) + mu*(1 - 2*x)", thr, (("s", "1.0"), ("c", "1.5"), ("mu", "0.05")))
+
+
+def _pv(op: str, thr: str, quantifier: str) -> tuple[str, dict]:
+    """PV cell output power with a diode term; its maximum over V is 0.5511 W."""
+    lead = "For every" if quantifier == "forall_domain" else "There exists"
+    quote = f"{lead} V in [0, 0.55], the PV cell output power P = V*(1.25 - 1e-9*(exp(V/0.02585) - 1)) satisfies P {op} {thr}"
+    return quote, core(
+        scientific_domain="MATHEMATICS", problem_summary="PV cell power", archetype_hint="PARAM_SWEEP",
+        quantities=[q("V", "1", "sweep_param", "", low="0", high="0.55"), q("P", "1", "observable")],
+        equations=[eq("f", "algebraic_explicit", "P", "V * (1.25 - 1e-9 * (exp(V / 0.02585) - 1))")],
+        claims=[claim(f"P {op} {thr}", "", "", quote, "1", quantifier=quantifier, time_scope="none")])
+
+
+def _rlc(limit: str) -> tuple[str, dict]:
+    """Series RLC current amplitude; it peaks at 2 A at resonance. The denominator is sqrt(R^2 + reactance^2)."""
+    quote = f"For every angular frequency w in [100, 1000] 1/s, I <= {limit} A"
+    return quote, core(
+        scientific_domain="ENGINEERING_CTRL", problem_summary="series resonance", archetype_hint="PARAM_SWEEP",
+        quantities=[q("w", "1/s", "sweep_param", "", low="100", high="1000"), q("V0", "V", "parameter", "10"),
+                    q("R", "ohm", "parameter", "5"), q("L", "H", "parameter", "0.1"), q("Cap", "F", "parameter", "0.0001"),
+                    q("I", "A", "observable")],
+        equations=[eq("f", "algebraic_explicit", "I", "V0 / sqrt(R^2 + (w * L - 1 / (w * Cap))^2)")],
+        claims=[claim("I", "<=", limit, quote, "A", quantifier="forall_domain", time_scope="none")])
+
+
+def _fixed_value() -> tuple[str, dict]:
+    quote = "Is y at least 5"
+    return "A gain a = 2 and b = 3 give y = a * b. Is y at least 5?", core(
+        scientific_domain="MATHEMATICS", problem_summary="fixed value", question_kind="POLAR", archetype_hint="ALGEBRAIC_CLOSURE",
+        quantities=[q("a", "1", "parameter", "2"), q("b", "1", "parameter", "3"), q("y", "1", "observable")],
+        equations=[eq("e", "algebraic_explicit", "y", "a * b")],
+        claims=[claim("y", ">=", "5", quote, "1", quantifier="point_eval", time_scope="none")])
+
+
 # target id -> (false-claim builder, expected verdict for it, true-claim control builder or None)
 MATRIX = {
     "PARAM_SWEEP_EXISTENCE": (lambda: _exist("5"), "VERIFIED_FALSIFICATION", lambda: _exist("1.5")),
@@ -265,6 +314,7 @@ MATRIX = {
     "PARAM_SWEEP_GLOBAL_EXTREMUM": (lambda: _extremum("0.70"), "VERIFIED_FALSIFICATION", lambda: _extremum("0.60")),
     "ODE_TRAJECTORY_CLAIM": (lambda: _ode("2.0"), "VERIFIED_FALSIFICATION", lambda: _ode("1.0")),
     "ODE_PARAM_THRESHOLD": (lambda: _ode_param("1.0"), "VERIFIED_FALSIFICATION", lambda: _ode_param("0.3")),
+    "FIXED_POINT_STABILITY": (lambda: _replicator("0.9"), "VERIFIED_FALSIFICATION", lambda: _replicator("0.5")),
     "COMPUTE_ONLY": (_compute, "COMPUTED_NO_CLAIM", None),
 }
 
@@ -274,6 +324,121 @@ def test_matrix_covers_every_declared_target_exactly_once():
     for spec in SUPPORTED_TARGETS:
         expected = MATRIX[spec.target_id][1] if spec.target_id in MATRIX else "VERIFIED_BOUNDARY_DISCOVERY"
         assert spec.expected_verdict_false_claim == expected, spec.target_id
+    proven = {t.target_id for t in SUPPORTED_TARGETS if t.expected_verdict_true_claim == "VERIFIED_DISCOVERY"}
+    assert proven == {target for target, _ in PROVEN.values()}
+    for spec in SUPPORTED_TARGETS:
+        modes = {mode for name, (target, mode) in PROVEN.items() if target == spec.target_id}
+        assert set(spec.proof_modes) == modes, spec.target_id
+
+
+# --- positive verification matrix --------------------------------------------------------------------------------------
+# true claim -> (target id, the proof mode that must close it)
+PROVEN = {
+    "universal_polynomial": ("PARAM_SWEEP_UNIVERSAL", "DUAL_MODE1_UNIVERSAL_UNSAT"),
+    "universal_transcendental": ("PARAM_SWEEP_UNIVERSAL", "DUAL_MODE2B_UNIVERSAL_INTERVAL"),
+    "universal_radical_denominator": ("PARAM_SWEEP_UNIVERSAL", "DUAL_MODE2B_UNIVERSAL_INTERVAL"),
+    "existence_transcendental": ("PARAM_SWEEP_EXISTENCE", "DUAL_MODE2A_EXISTENCE_WITNESS"),
+    "extremum_trade_off": ("PARAM_SWEEP_GLOBAL_EXTREMUM", "DUAL_MODE2A_EXISTENCE_WITNESS"),
+    "stable_equilibrium": ("FIXED_POINT_STABILITY", "FIXED_POINT_KRAWCZYK_HURWITZ"),
+}
+_PROVEN_CASES = {
+    "universal_polynomial": lambda: _universal("5"),
+    "universal_transcendental": lambda: _pv("<=", "0.56", "forall_domain"),
+    "universal_radical_denominator": lambda: _rlc("2.5"),
+    "existence_transcendental": lambda: _pv(">=", "0.50", "exists_domain"),
+    "extremum_trade_off": lambda: _extremum("0.60"),
+    "stable_equilibrium": lambda: _replicator("0.5"),
+}
+
+
+def _certificate(case: tuple[str, dict]):
+    result = asyncio.run(_run_result(case[0], _core_calls(case[1])))
+    return result, result.meaningfulness_certificate
+
+
+@pytest.mark.serial
+@pytest.mark.parametrize("name", sorted(PROVEN))
+def test_a_true_claim_is_verified_by_its_proof_mode_and_passes_all_eight_gates(name):
+    from hypo_verify.research.meaningfulness import meaningfulness_gates, verify_certificate_receipt
+
+    result, certificate = _certificate(_PROVEN_CASES[name]())
+    assert result.epistemic_verdict == "VERIFIED_DISCOVERY", (name, certificate.failure_reason)
+    gates = meaningfulness_gates(certificate)
+    assert len(gates) == 8 and all(gates.values()), gates
+    proof = certificate.positive_certificate
+    assert proof.mode == PROVEN[name][1] and proof.passed and proof.certification_basis == "DETERMINISTIC_FORMAL"
+    assert proof.ihcg_digest == certificate.ihcg_anchor.ihcg_digest and verify_certificate_receipt(certificate)
+    assert f"**Proof mode:** `{proof.mode}`" in result.report and "Statistical Certification" not in result.report
+
+
+@pytest.mark.serial
+@pytest.mark.parametrize("case, mode", [
+    (lambda: _pv("<=", "0.45", "forall_domain"), "MODE2A_COUNTEREXAMPLE"),
+    (lambda: _rlc("1.5"), "MODE2A_COUNTEREXAMPLE"),
+    (lambda: _exist("5"), None),
+    (lambda: _replicator("0.9"), "FIXED_POINT_EXHAUSTIVE_ENCLOSURE"),
+    (lambda: _fixed_point("r*(x - a)", "0.1", (("r", "2.0"), ("a", "0.5"))), "FIXED_POINT_EXHAUSTIVE_ENCLOSURE"),  # unstable
+    (lambda: _fixed_point("x^2 - x + k", "0.1", (("k", "1.0"),)), "FIXED_POINT_EXHAUSTIVE_ENCLOSURE"),  # no equilibrium
+])
+def test_a_false_claim_is_falsified_with_a_closed_certificate(case, mode):
+    result, certificate = _certificate(case())
+    assert result.epistemic_verdict == "VERIFIED_FALSIFICATION", certificate.failure_reason
+    refutation = certificate.falsification_certificate
+    assert refutation.passed and (mode is None or refutation.mode == mode)
+    assert certificate.positive_certificate is None
+
+
+@pytest.mark.serial
+@pytest.mark.parametrize("flag, delta, verdict", [
+    ("1", "0.5", "VERIFIED_DISCOVERY"),
+    ("1", "0.7", "VERIFIED_FALSIFICATION"),
+    ("1", "0.6317", "INCONCLUSIVE_UNVERIFIED"),  # inside the Monte Carlo resolution of the true difference
+    ("0", "0.5", "COMPUTED_NO_CLAIM"),
+])
+def test_statistical_certification_is_opt_in_and_labelled(flag, delta, verdict, monkeypatch):
+    from hypo_verify.research.meaningfulness import meaningfulness_gates
+    from tests.test_trap_positive_verification import _contrast
+
+    monkeypatch.setenv("HYPO_MC_STATISTICAL_CERTIFICATION", flag)
+    result, certificate = _certificate(_contrast(delta))
+    assert result.epistemic_verdict == verdict
+    if flag == "0":
+        assert "## Statistical evidence (advisory, not a verdict)" in result.report
+        return
+    proof = certificate.positive_certificate or certificate.falsification_certificate
+    assert proof.mode == "MC_CLOPPER_PEARSON"
+    assert "Statistical Certification (Finite-Sample Clopper-Pearson)" in result.report
+    assert "## Statistical evidence (advisory" not in result.report
+    if verdict == "VERIFIED_DISCOVERY":
+        assert all(meaningfulness_gates(certificate).values())
+        assert proof.certification_basis == "STATISTICAL_CLOPPER_PEARSON" and proof.confidence_level == 0.99
+        lo, hi = proof.clopper_pearson_interval
+        assert 0.5 < lo < hi and proof.sample_count > 0
+
+
+def test_every_surface_says_whether_statistical_certification_is_on(monkeypatch):
+    for enabled in (False, True):
+        monkeypatch.setenv("HYPO_MC_STATISTICAL_CERTIFICATION", "1" if enabled else "0")
+        with TestClient(create_app()) as client:
+            public = client.get("/api/v1/capabilities").json()
+        entry = next(a for a in public["advisory_targets"] if a["target_id"] == "MONTE_CARLO_PROBABILITY_CONTRAST")
+        assert entry["certified_verdict_possible"] is enabled and entry["statistical_certification"]["enabled"] is enabled
+        assert "not a deterministic proof" in entry["statistical_certification"]["note"]
+        text = render_manifest_for_prompt("feasibility", statistical_certification=enabled)
+        assert ("Clopper-Pearson statistical certification" in text) is enabled
+
+
+@pytest.mark.serial
+@pytest.mark.parametrize("case, verdict", [
+    (lambda: _ode("1.0"), "INCONCLUSIVE_UNVERIFIED"),       # a sampled trajectory is not a whole-domain proof
+    (lambda: _ode_param("0.3"), "INCONCLUSIVE_UNVERIFIED"),
+    (_fixed_value, "INCONCLUSIVE_UNVERIFIED"),
+    (_compute, "COMPUTED_NO_CLAIM"),
+])
+def test_targets_without_a_positive_proof_stay_fail_closed(case, verdict):
+    prompt, resp = case()
+    result = asyncio.run(_run_result(prompt, _core_calls(resp)))
+    assert _result_verdict(result) == verdict
 
 
 @pytest.mark.serial

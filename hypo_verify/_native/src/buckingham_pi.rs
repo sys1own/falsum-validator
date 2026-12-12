@@ -479,6 +479,9 @@ impl Value {
             || self.form.coefficient().map_or(false, |x| x.n != 0)
             || self.bounds.map_or(false, |(lo, hi)| lo.is_finite() && hi.is_finite() && (lo > 0.0 || hi < 0.0))
     }
+    fn known_nonnegative(&self) -> bool {
+        self.positive || self.bounds.map_or(false, |(lo, _)| lo >= 0.0)
+    }
     fn lower(e: &Expr, variables: &BTreeMap<String, Value>) -> Result<Self> {
         let (op, args) = match e {
             Expr::Number(x) => return Ok(Self::scalar(Polynomial::constant(*x))),
@@ -534,7 +537,10 @@ impl Value {
                     } else {
                         args[0].dimension.clone()
                     },
-                    positive: (op == "+" && args[0].positive && args[1].positive)
+                    // strictly positive + nonnegative is strictly positive: R^2 + X^2 has a nonzero square root for R != 0
+                    positive: (op == "+"
+                        && ((args[0].positive && args[1].known_nonnegative())
+                            || (args[1].positive && args[0].known_nonnegative())))
                         || bounds.map_or(false, |(lo, _)| lo > 0.0),
                     bounds,
                 })
@@ -592,7 +598,8 @@ impl Value {
                         .map(|x| x.mul(e))
                         .collect::<Result<_>>()?,
                     positive: args[0].positive || e.n == 0,
-                    bounds: None,
+                    // an even integer power of a real is nonnegative; the open upper end keeps it out of interval arithmetic
+                    bounds: (e.d == 1 && e.n > 0 && e.n % 2 == 0).then_some((0.0, f64::INFINITY)),
                 })
             }
             "sqrt" | "safe_sqrt" => {
@@ -1320,6 +1327,22 @@ mod tests {
         let mut bad_scale = original;
         bad_scale.symbols.get_mut("H").unwrap().unit_scale = [0, 1];
         assert!(canonical_system(&[bad_scale], 64).is_err());
+    }
+
+    #[test]
+    fn a_positive_term_plus_an_even_power_is_a_nonzero_denominator() {
+        let signed = |positive: bool| CanonicalSymbol {
+            role: WireRole::ControlParam, si_dim: [0; 7], semantic_tag: 0, unit_scale: [1, 1], positive, domain: None };
+        let symbols = BTreeMap::from([("r".into(), signed(true)), ("x".into(), signed(false)), ("y".into(), signed(false))]);
+        let check = |expr: &str| canonical_system(&[TaggedCselEq { expr: expr.into(), symbols: symbols.clone() }], 64);
+        for expression in ["(- y (/ 1 (sqrt (+ (^ r 2) (^ x 2)))))", "(- y (/ 1 (+ (^ x 4) r)))"] {
+            assert!(check(expression).is_ok(), "{expression}");
+        }
+        // an odd power keeps either sign, and a sum of squares alone may vanish
+        for expression in ["(- y (/ 1 (+ r (^ x 3))))", "(- y (/ 1 (sqrt (+ (^ x 2) (^ x 4)))))", "(- y (/ 1 (^ x 2)))",
+                           "(- y (/ 1 (- r (^ x 2))))"] {
+            assert!(check(expression).is_err(), "{expression}");
+        }
     }
 
     #[test]

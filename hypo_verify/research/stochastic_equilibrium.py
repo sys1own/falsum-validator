@@ -18,6 +18,7 @@ from . import meaningfulness as m
 from .accretion import code_hash
 from .default_verification import _SAFE_DIV_SRC, UnsupportedVerification, _equivalent, _expression, _point_value, _normalize_guarded_divisions
 from .epistemic import ExecutionEvidence
+from .equilibria import fixed_point_eligible, stable_root
 from .evolution import _SymbolicKernel
 from .falsification import WitnessEvaluation, _claim_margin
 
@@ -726,12 +727,12 @@ def _fixed(oracle):
     residuals = [sp.sympify(e.expression,locals=symbols)-(symbols[s] if e.kind == "FIXED_POINT_MAP" else 0) for s,(name,e) in ((s,equations[s]) for s in states)]
     jac = [[sp.diff(e,symbols[s]) for s in states] for e in residuals]
     raw_margin = _claim_margin(graph,substitute_model=False)
-    def solve(parameters):
+    def solve(parameters, start=None):
         controls = {s:parameters.get(s,oracle.base[s]) for s in oracle.controls}
         def executable(z):
             point,_,_ = oracle.execute({**controls,**dict(zip(states,z))})
             return [point[equations[s][0]]-(z[i] if equations[s][1].kind == "FIXED_POINT_MAP" else 0) for i,s in enumerate(states)]
-        z = np.array([oracle.base[s] for s in states])
+        z = np.array([(start or oracle.base)[s] for s in states])
         for _ in range(32):
             point = {**oracle.base,**controls,**dict(zip(states,z))}
             values = np.array(executable(z))
@@ -785,6 +786,8 @@ def _fixed(oracle):
             if any(sum(max(abs(v["lo"]+(1 if i == j else 0)),abs(v["hi"]+(1 if i == j else 0))) for j,v in enumerate(row)) >= 1 for i,row in enumerate(native_jac)):
                 raise UnsupportedVerification("FIXED_POINT_MAP_CONTRACTION_UNPROVEN")
         return point,purity,fidelity,report,native_jac,matrix
+    if fixed_point_eligible(graph):
+        return _compiled_equilibrium(oracle, solve, equations, states)
     point,purity,fidelity,report,jiv,jx = solve({})
     oracle.formal["krawczyk"] = report
     if not fidelity.passed: return _evidence(oracle,point,purity,fidelity)
@@ -819,6 +822,26 @@ def _fixed(oracle):
         return m.SignificanceResult(observables=(_point_value(ast.unparse(raw_margin),observed),),fidelity=f,krawczyk=r,
             stability_matrix=tuple(tuple((v["lo"],v["hi"]) for v in row) for row in j),null_baseline_description=description)
     return _evidence(oracle,point,purity,fidelity,active=active,comparison=(result(point,fidelity,report,jiv),result(null,nf,nr,nj,baseline.description)))
+
+
+def _compiled_equilibrium(oracle, solve, equations, states):
+    """Executed evidence for a compiled stable-equilibrium claim; `research/equilibria.py` decides the claim itself.
+
+    With a certified stable equilibrium the usual Newton, Krawczyk and finite-difference cross-check run at it. With none,
+    the kernel is executed once inside the stated box to bind its arithmetic error, so that a certified absence can be judged.
+    """
+    graph = oracle.graph
+    if found := stable_root(graph):
+        controls, center = found
+        point, purity, fidelity, report, _, _ = solve(controls, start=center)
+        oracle.formal["krawczyk"] = report
+        return _evidence(oracle, point, purity, fidelity)
+    point = {**oracle.base, **{s: (graph.claim_bounds[s][0] + graph.claim_bounds[s][1]) / 2 for s in states}}
+    point, purity, _ = oracle.execute({s: point[s] for s in [*oracle.controls, *states]})
+    box = {s: (v, v) for s, v in point.items()}
+    rounding = _Roundoff(oracle.code, oracle.slots, box, oracle.contract.dt)
+    bound = max(rounding.values[oracle.output_index(equations[s][0])][1] for s in states)
+    return _evidence(oracle, point, purity, _audit(bound + 4 * sys.float_info.epsilon * max(1.0, max(abs(point[s]) for s in states))))
 
 
 def _mc_ensemble(machine, state, code):

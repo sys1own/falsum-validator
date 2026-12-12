@@ -43,10 +43,13 @@ ProgressCallback = Callable[[str, dict[str, Any]], None]
 
 def with_capability_contract(system_prompt: str, matched_target_id: str | None = None) -> str:
     """Append the generated capability block (allowed functions, functional ops, target inputs) to a system prompt."""
+    from hypo_verify.config import mc_statistical_certification
     from hypo_verify.ir.capabilities import render_manifest_for_prompt
     from hypo_verify.nl.frontend_core import stage2_mode
 
-    return f"{system_prompt.rstrip()}\n\n{render_manifest_for_prompt('compiler', matched_target_id, stage2_mode())}\n"
+    block = render_manifest_for_prompt("compiler", matched_target_id, stage2_mode(),
+                                       statistical_certification=mc_statistical_certification())
+    return f"{system_prompt.rstrip()}\n\n{block}\n"
 
 
 _STAGE1_CLASS_RE = re.compile(r"(?im)^[\s>*_-]*unsupported\s+class\s*:?\**\s*`?([A-Z][A-Z_]+)`?")

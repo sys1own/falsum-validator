@@ -432,6 +432,7 @@ def verify_claim_fidelity(
     *,
     equations: Optional[Mapping[str, Any]] = None,
     locked_constants: Optional[Mapping[str, float]] = None,
+    model_proof_eligible: bool = False,
 ) -> List[ClaimFidelityViolation]:
     """Verify obligations against the prompt's ClaimLedger (ARCH-008 / BUG-012).
 
@@ -441,6 +442,7 @@ def verify_claim_fidelity(
     3. Checks that explicit numeric claim thresholds from the prompt are covered
        by at least one HYPOTHESIS_TARGET obligation.
     """
+    from .claims import holds_only_through_model
     from .meaningfulness import _and, _parse, _variables, solve_claim_query
 
     violations: List[ClaimFidelityViolation] = []
@@ -485,6 +487,9 @@ def verify_claim_fidelity(
                     # that none exists) settles nontriviality. Only UNKNOWN stays undecided.
                     if fixed_neg.status in ("UNSAT", "SAT"):
                         q_neg = fixed_neg
+            if (model_proof_eligible and q_neg.status != "SAT"
+                    and holds_only_through_model(expr, inlined_expr, env_list, box)):
+                continue  # true through the model's equations: the result to be proved, not a tautology
             if q_neg.status == "UNSAT":
                 violations.append(ClaimFidelityViolation(
                     code="TAUTOLOGICAL_TARGET",

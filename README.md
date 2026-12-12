@@ -79,18 +79,41 @@ reach a certified verdict is listed as unsupported rather than advertised.
 
 | Target id | Archetype | Quantifier | Functional ops | Certified outcome |
 |---|---|---|---|---|
-| `PARAM_SWEEP_EXISTENCE` | PARAM_SWEEP | EXISTS | none | VERIFIED_FALSIFICATION |
-| `PARAM_SWEEP_UNIVERSAL` | PARAM_SWEEP | FORALL | none | VERIFIED_FALSIFICATION |
-| `PARAM_SWEEP_GLOBAL_EXTREMUM` | PARAM_SWEEP | EXISTS | global_max, global_min | VERIFIED_FALSIFICATION |
+| `PARAM_SWEEP_EXISTENCE` | PARAM_SWEEP | EXISTS | none | VERIFIED_DISCOVERY, VERIFIED_FALSIFICATION |
+| `PARAM_SWEEP_UNIVERSAL` | PARAM_SWEEP | FORALL | none | VERIFIED_DISCOVERY, VERIFIED_FALSIFICATION |
+| `PARAM_SWEEP_GLOBAL_EXTREMUM` | PARAM_SWEEP | EXISTS | global_max, global_min | VERIFIED_DISCOVERY, VERIFIED_FALSIFICATION |
 | `ODE_TRAJECTORY_CLAIM` | ODE_PDE | FORALL | max, min, final, abs_max | VERIFIED_FALSIFICATION |
 | `ODE_PARAM_THRESHOLD` | ODE_PDE | FORALL | max, min, final, abs_max | VERIFIED_FALSIFICATION |
+| `FIXED_POINT_STABILITY` | FIXED_POINT | EXISTS | none | VERIFIED_DISCOVERY, VERIFIED_FALSIFICATION |
 | `FIXED_POINT_BOUNDARY` | PARAM_SWEEP | BOUNDARY | none | VERIFIED_BOUNDARY_DISCOVERY |
 | `COMPUTE_ONLY` | ALGEBRAIC_CLOSURE | COMPUTE_ONLY | none | COMPUTED_NO_CLAIM |
 
 Allowed functions (live from the registry): `abs`, `clamp`, `cos`, `cosh`, `erf`, `erfc`, `exp`, `hill_eq`, `kl_term`, `ln`, `log10`, `logistic_sigmoid`, `max`, `michaelis_menten`, `min`, `norm_cdf`, `normal_cdf`, `pow`, `sin`, `sinh`, `sqrt`, `step`, `tan`, `tanh`. Constants: `pi`, `e_euler`.
 Every claim target also needs one claim with an explicit comparator, threshold and unit, and units for every quantity.
-A true claim ends `INCONCLUSIVE_UNVERIFIED` (no counterexample), never a verification.
-**Advisory target.** `MONTE_CARLO_PROBABILITY_CONTRAST` (MONTE_CARLO; `prob_exceed`, available with the core compiler) compiles and runs a probability over independent seeded draws (a count of identical trials is one `Binomial(n, p)` draw), or the difference of two such probabilities, compared with a threshold. It reports exact Clopper-Pearson intervals as labelled advisory statistical evidence and ends `COMPUTED_NO_CLAIM`: it never produces a `VERIFIED_*` verdict, so it is not in the supported-target table above.
+
+**What a positive verdict rests on.** `VERIFIED_DISCOVERY` needs a closed proof object and all eight gates:
+
+| Proof mode | Claim | What is certified |
+|---|---|---|
+| `DUAL_MODE1_UNIVERSAL_UNSAT` | polynomial, for every point | the model and box are satisfiable, and the negated claim is not (Z3 QF_NRA, minimal core, proof digest) |
+| `DUAL_MODE2B_UNIVERSAL_INTERVAL` | for every point | outward-rounded branch-and-bound gives a strictly positive margin over the whole box |
+| `DUAL_MODE2A_EXISTENCE_WITNESS` | some point | a witness whose outward-rounded margin is strictly positive |
+| `FIXED_POINT_KRAWCZYK_HURWITZ` | a stable equilibrium exists | a Krawczyk box holds exactly one root, which satisfies the claim and is stable |
+
+A claim the domain implies without the model, a model that is inconsistent or does not depend on its inputs, a margin that
+straddles zero, or a solver `UNKNOWN` ends `INCONCLUSIVE_UNVERIFIED`. So does a true claim of either ODE target: a sampled
+trajectory is not a whole-domain proof.
+
+**Advisory target.** `MONTE_CARLO_PROBABILITY_CONTRAST` (MONTE_CARLO; `prob_exceed`, available with the core compiler) compiles and runs a probability over independent seeded draws (a count of identical trials is one `Binomial(n, p)` draw), or the difference of two such probabilities, compared with a threshold. By default it reports exact Clopper-Pearson intervals as labelled advisory statistical evidence and ends `COMPUTED_NO_CLAIM`: without the opt-in below it never produces a `VERIFIED_*` verdict, so it is not in the supported-target table above.
+
+**Statistical certification (opt-in).** With `HYPO_MC_STATISTICAL_CERTIFICATION=1` (default: off; also
+`"mc_statistical_certification": true` in the config file) a `MONTE_CARLO_PROBABILITY_CONTRAST` run can end
+`VERIFIED_DISCOVERY` or `VERIFIED_FALSIFICATION` with proof mode `MC_CLOPPER_PEARSON`, when the exact Clopper-Pearson interval
+(99% confidence, or the confidence the prompt states) lies strictly on one side of the threshold and all eight gates pass. This
+is **not a deterministic proof**: it is wrong with probability up to alpha, and every report, certificate and badge says
+"Statistical Certification (Finite-Sample Clopper-Pearson)". It is off by default so that a `VERIFIED_*` verdict means a
+deterministic proof unless an operator asks otherwise; the claim lock also cannot check that the model assigned the two
+estimands the way the prompt meant them.
 
 **Advisory target.** `FIXED_VALUE_CLAIM_CHECK` (ALGEBRAIC_CLOSURE) is a claim about a value fixed by its numeric inputs and explicit formulas, such as a closed-form Gaussian tail probability, a ratio or a sum, with no random draw and no sweep. The fixed inputs of the sealed model are enclosed with outward-rounded interval arithmetic and the claim is reported as `HOLDS`, `REFUTED` or `UNDECIDED` with the enclosure. The verdict stays `INCONCLUSIVE_UNVERIFIED`: a claim the model entails is refused as tautological (the enclosure is in the message), and a false one is never verified or falsified by the gates. A pure computation with no claim remains `COMPUTE_ONLY`.
 

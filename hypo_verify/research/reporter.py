@@ -318,6 +318,14 @@ def _verdict_summary(ctx: _ReportContext, verdict_val: str) -> List[str]:
         return []
     out: List[str] = []
     hypothesis = ctx.bp.falsifiable_hypothesis
+    from .report import proof_lines
+
+    units = {name: meta.get("unit") for name, meta in ctx.sym_meta.items()}
+    if verdict in {"VERIFIED_DISCOVERY", "VERIFIED_FALSIFICATION"} and (
+            _get(cert, "positive_certificate") is not None and verdict == "VERIFIED_DISCOVERY"
+            or ctx.mode in {"FIXED_POINT_EXHAUSTIVE_ENCLOSURE", "MC_CLOPPER_PEARSON"}):
+        word = "Verified discovery" if verdict == "VERIFIED_DISCOVERY" else "Falsified"
+        return [f"**{word}** for `{hypothesis}`.", "", *proof_lines(cert, units), ""]
     if verdict == "VERIFIED_FALSIFICATION" and f is not None:
         if ctx.mode.startswith("MODE1"):
             consistency = _get(f, "model_consistency_status") or "SAT"
@@ -486,11 +494,15 @@ def generate_comprehensive_research_report(
     lines.append("")
     lines.append(f"**Blueprint:** `{bp.blueprint_id}`  ")
     lines.append(f"**Hypothesis:** {bp.falsifiable_hypothesis}")
+    from .report import statistical_mode
+    from .meaningfulness import STATISTICAL_CERTIFICATION_LABEL
+
+    statistical_suffix = f" - {STATISTICAL_CERTIFICATION_LABEL}" if statistical_mode(certificate) else ""
     lines.append("")
 
     # -- 1. Executive summary & numerical findings ---------------------------
     findings_heading = (
-        "## 1. Executive Summary & Verified Numerical Findings"
+        "## 1. Executive Summary & Verified Numerical Findings" + statistical_suffix
         if is_certified
         else "## 1. Executive Summary & Observed Numerical Findings (Unverified)"
     )
@@ -605,7 +617,7 @@ def generate_comprehensive_research_report(
         lines.append("")
 
     # -- 5. Formal invariant audit & precision shield audit ------------------
-    lines.append("## 5. Formal Invariant Audit & Precision Shield")
+    lines.append("## 5. Formal Invariant Audit & Precision Shield" + statistical_suffix)
     lines.append("")
     lines.append(f"- **Total invariants tested:** {inv_count}")
     lines.extend(_audit_lines(ctx, results, bp, status, is_certified))

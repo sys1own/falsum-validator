@@ -9,6 +9,11 @@
   "pipeline": 2,
   "single": 1
  },
+ "authored_fixed_point_stability": {
+  "n": 3,
+  "pipeline": 2,
+  "single": 1
+ },
  "authored_fixed_value_claim_check": {
   "n": 4,
   "pipeline": 3,

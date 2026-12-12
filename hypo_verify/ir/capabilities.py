@@ -53,6 +53,14 @@ class SupportedTargetSpec:
     expected_verdict_false_claim: str
     #: Stage 2 compilers that can express the target. `legacy` (`HYPO_NL_STAGE2=legacy`) cannot carry global extrema.
     nl_paths: tuple[str, ...] = ("core", "legacy")
+    #: Verdict of a TRUE claim when a positive certificate closes, and the proof modes that can close it. Empty: a true claim
+    #: of this target is never verified (it ends INCONCLUSIVE_UNVERIFIED).
+    expected_verdict_true_claim: str | None = None
+    proof_modes: tuple[str, ...] = ()
+
+    @property
+    def certified_outcomes(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys(v for v in (self.expected_verdict_true_claim, self.expected_verdict_false_claim) if v))
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -60,6 +68,8 @@ class SupportedTargetSpec:
             "summary": self.summary, "required_inputs": list(self.required_inputs),
             "allowed_functional_ops": list(self.allowed_functional_ops), "certifier_summary": self.certifier_summary,
             "example_prompt_pattern": self.example_prompt_pattern, "nl_paths": list(self.nl_paths),
+            "certified_outcomes": list(self.certified_outcomes), "proof_modes": list(self.proof_modes),
+            "certification_basis": "DETERMINISTIC_FORMAL",
         }
 
 
@@ -116,16 +126,20 @@ SUPPORTED_TARGETS: tuple[SupportedTargetSpec, ...] = (
         "Does any point of a bounded box of searched quantities satisfy an algebraic claim?",
         ("algebraic definition of every output", "finite [low, high] for each searched quantity",
          "fixed parameter values", _NUMERIC_CLAIM, _UNITS),
-        (), "Z3 QF_NRA deductive refutation (Mode 1 minimal unsat core) or exhaustive interval refutation (Mode 2B); "
-            "a true claim ends INCONCLUSIVE_UNVERIFIED and is never falsified",
-        "Does there exist x in [a, b] and z in [c, d] with f(x, z) >= threshold?", "VERIFIED_FALSIFICATION"),
+        (), "True: a witness point with a strictly positive outward-rounded margin. False: Z3 QF_NRA deductive refutation "
+            "(minimal unsat core) or exhaustive interval refutation; otherwise INCONCLUSIVE_UNVERIFIED",
+        "Does there exist x in [a, b] and z in [c, d] with f(x, z) >= threshold?", "VERIFIED_FALSIFICATION",
+        expected_verdict_true_claim="VERIFIED_DISCOVERY", proof_modes=("DUAL_MODE2A_EXISTENCE_WITNESS",)),
     SupportedTargetSpec(
         "PARAM_SWEEP_UNIVERSAL", "PARAM_SWEEP", ("FORALL",),
         "Does an algebraic claim hold for every point of a bounded box of searched quantities?",
         ("algebraic definition of every output", "finite [low, high] for each searched quantity",
          "fixed parameter values", _NUMERIC_CLAIM, _UNITS),
-        (), "Z3 QF_NRA counterexample search plus native sweep; certified counterexample gives VERIFIED_FALSIFICATION",
-        "For every x in [a, b], f(x) <= threshold.", "VERIFIED_FALSIFICATION"),
+        (), "True: a satisfiable model with Z3 QF_NRA UNSAT of the negated claim (polynomial) or outward-rounded interval "
+            "branch-and-bound with a strictly positive margin over the whole box. False: a certified counterexample",
+        "For every x in [a, b], f(x) <= threshold.", "VERIFIED_FALSIFICATION",
+        expected_verdict_true_claim="VERIFIED_DISCOVERY",
+        proof_modes=("DUAL_MODE1_UNIVERSAL_UNSAT", "DUAL_MODE2B_UNIVERSAL_INTERVAL")),
     SupportedTargetSpec(
         "PARAM_SWEEP_GLOBAL_EXTREMUM", "PARAM_SWEEP", ("EXISTS",),
         "A claim that reads the certified global maximum or minimum of an output over a bounded parameter box.",
@@ -135,7 +149,7 @@ SUPPORTED_TARGETS: tuple[SupportedTargetSpec, ...] = (
         "Interval branch-and-bound brackets the extremum; the claim-favourable end of the certified bracket is bound, so a "
         "loose or uncertified bracket can never manufacture a falsification",
         "Does a pair in the box reach g >= s while f >= 0.8 * (maximum of f over the box)?", "VERIFIED_FALSIFICATION",
-        nl_paths=("core",)),
+        nl_paths=("core",), expected_verdict_true_claim="VERIFIED_DISCOVERY", proof_modes=("DUAL_MODE2A_EXISTENCE_WITNESS",)),
     SupportedTargetSpec(
         "ODE_TRAJECTORY_CLAIM", "ODE_PDE", ("FORALL",),
         "A claim about the min, max, peak magnitude or final value of a state of an autonomous ODE system, optionally in a window.",
@@ -153,6 +167,15 @@ SUPPORTED_TARGETS: tuple[SupportedTargetSpec, ...] = (
         TRAJECTORY_FUNCTIONAL_OPS,
         "Native integrator over the parameter box with a formal counterexample check",
         "For every p in [a, b], the final value of y obeying d(y)/dt = f(y, p) compares to a threshold.", "VERIFIED_FALSIFICATION"),
+    SupportedTargetSpec(
+        "FIXED_POINT_STABILITY", "FIXED_POINT", ("EXISTS",),
+        "Does a stable equilibrium (or fixed point) satisfying a claim exist inside a stated box of the unknowns?",
+        ("one balance F(x) = 0 or map x = G(x) per unknown", "finite [low, high] range for every unknown",
+         "fixed parameter values", "a claim on the unknowns strictly narrower than their ranges", _NUMERIC_CLAIM, _UNITS),
+        (), "Interval exclusion and Krawczyk enumeration of every root in the box, interval stability test (maps: "
+            "contraction), implicit-function sensitivity; certified absence or instability of every root falsifies",
+        "Does there exist a stable equilibrium x in [a, b] with x >= t of 0 = F(x)?", "VERIFIED_FALSIFICATION",
+        nl_paths=("core",), expected_verdict_true_claim="VERIFIED_DISCOVERY", proof_modes=("FIXED_POINT_KRAWCZYK_HURWITZ",)),
     SupportedTargetSpec(
         "FIXED_POINT_BOUNDARY", "PARAM_SWEEP", ("BOUNDARY",),
         "Where does a stable equilibrium stop existing as one control varies (fold, saddle-node, onset)?",
@@ -258,9 +281,10 @@ UNSUPPORTED_CLASSES: tuple[UnsupportedClassSpec, ...] = (
         "COMPUTE_ONLY"),
     UnsupportedClassSpec(
         "EQUILIBRIUM_VALUE_CLAIM", "Claim about the value of an equilibrium or implicit solution",
-        "steady-state value, root of an implicit equation, fixed point of a map compared to a threshold",
-        "Value claims over implicit solutions are not certified. Ask where the equilibrium stops existing or stops being stable.",
-        "FIXED_POINT_BOUNDARY"),
+        "a claim about every or an unnamed equilibrium ('at steady state X exceeds t'), an implicit root without a stated range",
+        "Ask whether a STABLE equilibrium satisfying the claim exists, with a range for every unknown, or where the equilibrium "
+        "stops existing or stops being stable.",
+        "FIXED_POINT_STABILITY"),
     UnsupportedClassSpec(
         "NON_QUANTITATIVE_OR_UNFALSIFIABLE", "Not a falsifiable quantitative claim",
         "opinion, literary, historical or ethical questions; claims no number can refute",
@@ -339,14 +363,30 @@ DIRECT_PROMPT_STRUCTURE: tuple[tuple[str, str], ...] = (
 )
 
 
-def manifest_to_public_dict(nl_path: str | None = None) -> dict[str, Any]:
+STATISTICAL_CERTIFICATION_NOTE = ("Statistical Certification (Finite-Sample Clopper-Pearson): a verdict that is wrong with "
+                                  "probability at most alpha, not a deterministic proof. Off unless "
+                                  "HYPO_MC_STATISTICAL_CERTIFICATION is set.")
+
+
+def _advisory_public(a: AdvisoryTargetSpec, statistical_certification: bool) -> dict[str, Any]:
+    data = a.to_public_dict()
+    if a.target_id == "MONTE_CARLO_PROBABILITY_CONTRAST":
+        data["certified_verdict_possible"] = statistical_certification
+        data["statistical_certification"] = {
+            "enabled": statistical_certification, "proof_mode": "MC_CLOPPER_PEARSON",
+            "certification_basis": "STATISTICAL_CLOPPER_PEARSON", "env": "HYPO_MC_STATISTICAL_CERTIFICATION",
+            "note": STATISTICAL_CERTIFICATION_NOTE}
+    return data
+
+
+def manifest_to_public_dict(nl_path: str | None = None, *, statistical_certification: bool = False) -> dict[str, Any]:
     m = get_manifest()
     return {
         "version": m.version,
         "active_nl_path": nl_path,
         "available_target_ids": [t.target_id for t in m.targets if nl_path is None or nl_path in t.nl_paths],
         "supported_targets": [t.to_public_dict() for t in m.targets],
-        "advisory_targets": [a.to_public_dict() for a in m.advisory],
+        "advisory_targets": [_advisory_public(a, statistical_certification) for a in m.advisory],
         "unsupported_classes": [u.to_public_dict() for u in m.unsupported],
         "functions": list(m.functions),
         "constants": list(m.constants),
@@ -369,7 +409,8 @@ def _short_triggers(u: UnsupportedClassSpec, limit: int = 4) -> str:
     return ", ".join(u.triggers.split(", ")[:limit])
 
 
-def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = None, nl_path: str | None = None) -> str:
+def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = None, nl_path: str | None = None,
+                               *, statistical_certification: bool = False) -> str:
     """Compact, deterministic capability block for an LLM prompt (feasibility/planner ~600 tokens, compiler ~250).
 
     ``nl_path`` (``"core"`` or ``"legacy"``) restricts the block to what that Stage 2 compiler can express; ``None`` is the full contract.
@@ -387,7 +428,10 @@ def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = N
                  "Out of scope: answer REFUSED_UNSUITABLE and name the id as 'Unsupported class' for: " + "; ".join(
                      f"{u.class_id} ({u.title})" for u in m.unsupported if u.class_id != "NON_QUANTITATIVE_OR_UNFALSIFIABLE") + "."]
         adv = m.advisory_target(target_id) or m.advisory[0]
-        lines.append(adv.compiler_line)
+        line = adv.compiler_line
+        if statistical_certification and adv.target_id == "MONTE_CARLO_PROBABILITY_CONTRAST":
+            line = line.replace("(no verified verdict)", "(statistical certification enabled)")
+        lines.append(line)
         if spec is not None:
             lines.append(f"Target {spec.target_id} [{spec.archetype}; {'/'.join(spec.quantifier_modes)}]. Required inputs: "
                          + "; ".join(spec.required_inputs) + ". Leave a missing required input empty so the compiler asks.")
@@ -400,9 +444,13 @@ def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = N
         ops_t = f" ops={'/'.join(t.allowed_functional_ops)}" if t.allowed_functional_ops else ""
         lines.append(f"- {t.target_id} [{t.archetype}; {'/'.join(t.quantifier_modes)}]{ops_t}: {_own_inputs(t)}")
     for t in withheld:
-        lines.append(f"- {t.target_id}: NOT available in this configuration (needs the core compiler, HYPO_NL_STAGE2=core); "
-                     "state any extremum the claim compares against as a number instead.")
+        lines.append(f"- {t.target_id}: NOT available in this configuration (needs the core compiler, HYPO_NL_STAGE2=core)"
+                     + ("; state any extremum the claim compares against as a number instead." if t.allowed_functional_ops else "."))
     for a in m.advisory:
+        if statistical_certification and a.target_id == "MONTE_CARLO_PROBABILITY_CONTRAST":
+            lines.append(f"- {a.target_id} [{a.archetype}] ACCEPTED: answer OPTIMAL_DIRECT; the verdict is a finite-sample "
+                         f"Clopper-Pearson statistical certification, not a deterministic proof. {a.prompt_line}")
+            continue
         lines.append(f"- {a.target_id} [{a.archetype}] ACCEPTED, ADVISORY: do NOT refuse it for lacking a verified verdict; answer "
                      f"OPTIMAL_DIRECT and state that the result is {a.result_phrase}, not a verified verdict. {a.prompt_line}")
     lines.append(f"Every claim target also needs: {_NUMERIC_CLAIM}; {_UNITS}.")
@@ -449,7 +497,7 @@ def infer_target_id(
     if "boundary_threshold" in qs and archetype in ("FIXED_POINT", "PARAM_SWEEP"):
         return "FIXED_POINT_BOUNDARY"  # the equilibrium family is parametrised by its state, so it seals as a sweep
     if archetype == "FIXED_POINT":
-        return None
+        return "FIXED_POINT_STABILITY" if "exists_domain" in qs else None
     if archetype == "ODE_PDE":
         if searched_params > 0:
             return "ODE_PARAM_THRESHOLD"

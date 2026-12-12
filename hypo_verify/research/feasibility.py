@@ -20,6 +20,7 @@ import json
 import re
 from typing import Any, Callable, Dict, Optional
 
+from ..config import mc_statistical_certification
 from ..ir.capabilities import get_manifest, nearest_target_for, render_manifest_for_prompt
 from ..schemas.research import FeasibilityAssessment, FeasibilityVerdict
 
@@ -569,7 +570,8 @@ async def evaluate_research_feasibility(
     heuristic = _heuristic_verdict(question)
     if llm_complete is not None and use_llm:
         try:
-            prompt = (FEASIBILITY_PROMPT.replace("{capabilities}", render_manifest_for_prompt("feasibility", nl_path=_active_nl_path()))
+            prompt = (FEASIBILITY_PROMPT.replace("{capabilities}", render_manifest_for_prompt(
+                "feasibility", nl_path=_active_nl_path(), statistical_certification=mc_statistical_certification()))
                       .replace("{question}", question) + format_advisory_hint(heuristic))
             raw = await llm_complete(prompt)
             data = _extract_json(str(raw))

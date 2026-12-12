@@ -48,6 +48,8 @@ from . import meaningfulness as m
 from .falsification import (MarginSpec, WitnessEvaluation, certify_phase_boundary, is_equality_boundary,
     run_mode1_deductive_falsification, run_mode2a_counterexample_falsification,
     run_mode2b_exhaustive_refutation)
+from .equilibria import certify_fixed_point, fixed_point_eligible
+from .positive import certify_positive_sweep, static_sweep_eligible
 from .uniqueness import (CanonicalSignatureEngine, ReferenceRegistry,
     check_intra_vault_uniqueness, check_reference_nontriviality,
     find_archived_duplicate, load_verified_vault_entries, si_error_budgets)
@@ -264,6 +266,44 @@ class ExecutionEvidence:
     compared_run_id: str | None = None
 
 
+def _positive_proof_required(graph) -> bool:
+    """A compiled static claim is verified only by a proof certificate, never by one executed point beating a baseline."""
+    return (graph.archetype in {"PARAM_SWEEP", "FIXED_POINT"} and graph.claim_bounds is not None
+            and graph.quantifier_mode in {"FORALL", "EXISTS"})
+
+
+def seal_meaningfulness(verdict, *, graph, formal_uast, vault, kwargs, active_audit=None, significance=None, compared_run_id=None):
+    """``(certificate, signature)``: add the Vault novelty audit and keep ``verdict`` only if all eight gates hold.
+
+    ``graph`` is what the Vault signature is computed from; ``kwargs["ihcg"]`` is what the certificate is anchored to (the
+    same graph, except for sampled models whose samplers the canonicalizer reads through algebraic stand-ins).
+    """
+    active_audit = active_audit or kwargs["identifiability_audit"]
+    signature = CanonicalSignatureEngine().compute_cds(graph, formal_uast, verdict)
+    disc_si,total_si = si_error_budgets(graph,kwargs["fidelity_audit"].epsilon_disc,kwargs["fidelity_audit"].epsilon_total)
+    vault_entries = load_verified_vault_entries(vault)
+    novel = check_intra_vault_uniqueness(signature, graph, verdict, vault_entries,
+        epsilon_disc=disc_si, epsilon_total=total_si, active_audit=active_audit,
+        significance_audit=significance, compared_run_id=compared_run_id)
+    if novel.vault_class in {None, "NOVEL_INDEPENDENT"}:
+        novel = find_archived_duplicate(graph, formal_uast, signature, verdict, vault, vault_entries) or novel
+    reference = check_reference_nontriviality(signature, graph, verdict, ReferenceRegistry(), significance_audit=significance,active_audit=active_audit)
+    uniqueness = m.UniquenessAudit(passed=novel.passed and reference.passed, cds_model_hash=signature.model_hash,
+        cds_claim_hash=signature.claim_hash, cds_full_hash=signature.full_hash, vault_class=novel.vault_class,
+        related_run_id=novel.related_run_id, reference_nontrivial=reference.passed,
+        shbt_open_boundary_closure=reference.shbt_open_boundary_closure)
+    kwargs = dict(kwargs, uniqueness_audit=uniqueness)
+    # Check the conjunction before choosing a verified terminal, not after publishing it.
+    provisional = m.build_meaningfulness_certificate(verdict=m.EpistemicVerdict.INCONCLUSIVE_UNVERIFIED, **kwargs)
+    if verdict != m.EpistemicVerdict.INCONCLUSIVE_UNVERIFIED:
+        candidate = provisional.model_copy(update={"epistemic_verdict": verdict})
+        if not all(m.meaningfulness_gates(candidate).values()): verdict = m.EpistemicVerdict.INCONCLUSIVE_UNVERIFIED
+    if verdict.value != json.loads(signature.domain_and_verdict)["verdict"]:
+        signature = CanonicalSignatureEngine().compute_cds(graph, formal_uast, verdict)
+        kwargs["uniqueness_audit"] = uniqueness.model_copy(update={"cds_full_hash": signature.full_hash})
+    return m.build_meaningfulness_certificate(verdict=verdict, **kwargs), signature
+
+
 def evaluate_execution(blueprint, graph, evidence, *, executable_digest, vault, attempt, precision_refined, preserved):
     if graph.claimless:
         raise ValueError("claimless computation cannot produce a meaningfulness certificate")
@@ -271,12 +311,33 @@ def evaluate_execution(blueprint, graph, evidence, *, executable_digest, vault, 
         raise ValueError("execution evidence does not describe this executable")
     claims = tuple(o.expression for o in graph.obligations if o.obligation_class == "HYPOTHESIS_TARGET")
     lock = verify_blueprint_entailment_lock(blueprint, graph)
+    fidelity = evidence.fidelity
+    if fidelity is None:
+        if evidence.sandbox_runner is None: raise ValueError("compiled fidelity runner is missing")
+        fidelity = m.certify_implementation_fidelity(graph, evidence.formal_uast, evidence.sandbox_runner)
+    fidelity = m.FidelityAudit.model_validate_json(fidelity.model_dump_json())
+    # Positive proof of a static sweep claim (Dual Mode 1 / 2B / 2A). A universal claim the executed point already violates
+    # has nothing to prove, so it goes straight to the counterexample route.
+    positive = None
+    equilibrium = certify_fixed_point(graph, fidelity) if fixed_point_eligible(graph) else None
+    if equilibrium is not None:
+        positive = equilibrium.positive
+    if static_sweep_eligible(graph) and not (graph.quantifier_mode == "FORALL"
+            and evidence.evaluation.signed_margin + evidence.evaluation.epsilon_total < 0):
+        positive = certify_positive_sweep(graph, fidelity)
+    candidate_witness = evidence.theta_star
+    krawczyk = evidence.formal_uast.get("krawczyk") if isinstance(evidence.formal_uast, Mapping) else None
+    if equilibrium is not None:
+        krawczyk, candidate_witness = equilibrium.krawczyk or krawczyk, equilibrium.witness or candidate_witness
+    elif positive is not None and positive.passed:
+        witness = positive.witness_theta or positive.consistency_witness
+        candidate_witness = {**witness, **{name: graph.omega[name][0] for name in (graph.constant_enclosures or {})}}
     from .falsification import _model_constraints
     vacuity = m.classify_contract_vacuity(
         graph,
         list(_model_constraints(graph).values()),
-        candidate_witness=evidence.theta_star,
-        krawczyk=evidence.formal_uast.get("krawczyk") if isinstance(evidence.formal_uast, Mapping) else None,
+        candidate_witness=candidate_witness,
+        krawczyk=krawczyk,
     )
     classification = vacuity.classification
     feasibility = vacuity.queries.get("MODEL_FEASIBILITY")
@@ -288,20 +349,32 @@ def evaluate_execution(blueprint, graph, evidence, *, executable_digest, vault, 
         # branch-and-bound refutation (Mode 2B) settles with its own certificate, so route there instead of healing: a
         # verdict still needs that certificate, and without it the run stays inconclusive.
         classification = "CONSTRAINING"
+    model_free_open = all(vacuity.queries[k].status == "SAT" for k in ("Q1", "Q2", "Q3") if k in vacuity.queries)
+    if classification == "UNKNOWN" and model_free_open and feasibility is not None and feasibility.status == "UNKNOWN":
+        # The contract is constraining without the model; only the model's satisfiability is undecided by the SMT solver.
+        # A certificate that decides it (a certified witness, or certified absence) settles that question.
+        if positive is not None and positive.passed:
+            classification = "CONSTRAINING"
+        elif equilibrium is not None and equilibrium.infeasible:
+            classification = "INFEASIBLE_UNDER_MODEL"
     contract = m.ContractAudit(entailment_locked=lock.entailment_locked, classification=classification,
         z3_logic_tier=vacuity.z3_tier_used, redundant_conjuncts=vacuity.redundant_conjuncts)
     nontrivial = m.verify_claim_nontriviality(graph, claims)
-    fidelity = evidence.fidelity
-    if fidelity is None:
-        if evidence.sandbox_runner is None: raise ValueError("compiled fidelity runner is missing")
-        fidelity = m.certify_implementation_fidelity(graph, evidence.formal_uast, evidence.sandbox_runner)
-    fidelity = m.FidelityAudit.model_validate_json(fidelity.model_dump_json())
     evaluation = evidence.evaluation.model_copy(update={"precision_refined": precision_refined})
-    decision = m.route_post_execution(graph, contract, evidence.purity, fidelity, evidence.identifiability,
+    identifiability_evidence = equilibrium.identifiability if equilibrium is not None else evidence.identifiability
+    decision = m.route_post_execution(graph, contract, evidence.purity, fidelity, identifiability_evidence,
                                     evaluation, min(attempt, 3), 3)
     proof = boundary = significance = None
     verdict = m.EpistemicVerdict.INCONCLUSIVE_UNVERIFIED
     action = decision.action
+    if equilibrium is not None:
+        # An equilibrium claim is decided by the root enumeration alone; a falsification it closes is gated like any other.
+        action = "EQUILIBRIUM_ENUMERATION"
+        if (equilibrium.falsification is not None and evidence.purity.passed and lock.entailment_locked
+                and classification in {"CONSTRAINING", "INFEASIBLE_UNDER_MODEL"} and fidelity.passed
+                and identifiability_evidence.coupling_passed and nontrivial.passed):
+            proof = equilibrium.falsification
+        decision = m.RouteDecision(action="TERMINATE_INCONCLUSIVE", reason=positive.failure_reason if positive else None)
     if action == "RUN_MODE1_FALSIFICATION_CERTIFIER":
         proof = run_mode1_deductive_falsification(graph, fidelity=fidelity)
     elif action == "RUN_MODE2A_COUNTEREXAMPLE_CERTIFIER" and evidence.theta_star is not None:
@@ -322,39 +395,36 @@ def evaluate_execution(blueprint, graph, evidence, *, executable_digest, vault, 
             from .default_verification import certified_valid_domain
             primary = primary.model_copy(update={"valid_domain":certified_valid_domain(graph,boundary)})
         significance = m.certify_archetype_significance(graph.archetype, primary, baseline, evidence.identifiability, graph)
-        if significance.passed and proof is None:
+        if significance.passed and proof is None and not _positive_proof_required(graph):
             if boundary is not None and boundary.passed: verdict = m.EpistemicVerdict.VERIFIED_BOUNDARY_DISCOVERY
             elif action == "RUN_SIGNIFICANCE_AND_UNIQUENESS_GATE": verdict = m.EpistemicVerdict.VERIFIED_DISCOVERY
-    signature = CanonicalSignatureEngine().compute_cds(graph, evidence.formal_uast, verdict)
-    disc_si,total_si = si_error_budgets(graph,fidelity.epsilon_disc,fidelity.epsilon_total)
-    vault_entries = load_verified_vault_entries(vault)
-    novel = check_intra_vault_uniqueness(signature, graph, verdict, vault_entries,
-        epsilon_disc=disc_si, epsilon_total=total_si, active_audit=evidence.identifiability,
-        significance_audit=significance, compared_run_id=evidence.compared_run_id)
-    if novel.vault_class in {None, "NOVEL_INDEPENDENT"}:
-        novel = find_archived_duplicate(graph, evidence.formal_uast, signature, verdict, vault, vault_entries) or novel
-    reference = check_reference_nontriviality(signature, graph, verdict, ReferenceRegistry(), significance_audit=significance,active_audit=evidence.identifiability)
-    uniqueness = m.UniquenessAudit(passed=novel.passed and reference.passed, cds_model_hash=signature.model_hash,
-        cds_claim_hash=signature.claim_hash, cds_full_hash=signature.full_hash, vault_class=novel.vault_class,
-        related_run_id=novel.related_run_id, reference_nontrivial=reference.passed,
-        shbt_open_boundary_closure=reference.shbt_open_boundary_closure)
-    identifiability = evidence.identifiability
+    if positive is not None and positive.passed:
+        if proof is not None and proof.passed:
+            # a proof and a refutation of one sealed claim cannot both be right: neither is reported
+            verdict = m.EpistemicVerdict.INCONCLUSIVE_UNVERIFIED
+            positive = positive.model_copy(update={"failure_reason": "CONTRADICTORY_CERTIFICATES"})
+        elif (decision.action != "RUN_MODE1_FALSIFICATION_CERTIFIER" and evidence.purity.passed and lock.entailment_locked
+                and contract.classification == "CONSTRAINING" and fidelity.passed and identifiability_evidence.coupling_passed
+                and nontrivial.passed):
+            verdict = m.EpistemicVerdict.VERIFIED_DISCOVERY
+            proof = None  # an attempted refutation that did not close says nothing about a proved claim
+    if proof is not None and proof.passed:
+        positive = None
+    identifiability = identifiability_evidence
     if proof and proof.passed and proof.mode == "MODE1_DEDUCTIVE_MUS":
         identifiability = identifiability.model_copy(update={"status": "NOT_APPLICABLE_DEDUCTIVE_CLOSURE"})
     kwargs = dict(run_id=blueprint.blueprint_id, ihcg=graph, contract_audit=contract, nontriviality_audit=nontrivial,
         purity_audit=evidence.purity, fidelity_audit=fidelity, identifiability_audit=identifiability,
-        uniqueness_audit=uniqueness, significance_audit=significance, falsification_certificate=proof,
-        boundary_certificate=boundary, uast_digest=executable_digest, preserved_vs_enforced=preserved)
+        significance_audit=significance, falsification_certificate=proof,
+        boundary_certificate=boundary, positive_certificate=positive, uast_digest=executable_digest, preserved_vs_enforced=preserved)
     if evidence.comparison is not None and boundary is not None and boundary.passed:
         kwargs["certified_valid_domain"] = primary.valid_domain
-    # Check the conjunction before choosing a verified terminal, not after publishing it.
-    provisional = m.build_meaningfulness_certificate(verdict=m.EpistemicVerdict.INCONCLUSIVE_UNVERIFIED, **kwargs)
-    if verdict != m.EpistemicVerdict.INCONCLUSIVE_UNVERIFIED:
-        candidate = provisional.model_copy(update={"epistemic_verdict": verdict})
-        if not all(m.meaningfulness_gates(candidate).values()): verdict = m.EpistemicVerdict.INCONCLUSIVE_UNVERIFIED
-    if verdict.value != json.loads(signature.domain_and_verdict)["verdict"]:
-        signature = CanonicalSignatureEngine().compute_cds(graph, evidence.formal_uast, verdict)
-        kwargs["uniqueness_audit"] = uniqueness.model_copy(update={"cds_full_hash": signature.full_hash})
-    certificate = m.build_meaningfulness_certificate(verdict=verdict, **kwargs)
+    certificate, signature = seal_meaningfulness(verdict, graph=graph, formal_uast=evidence.formal_uast, vault=vault,
+        kwargs=kwargs, active_audit=identifiability_evidence, significance=significance, compared_run_id=evidence.compared_run_id)
+    verdict = certificate.epistemic_verdict
     if not nontrivial.passed: decision = m.RouteDecision(action="TERMINATE_INCONCLUSIVE", reason=nontrivial.failure_reason)
+    elif positive is not None and positive.passed and verdict == m.EpistemicVerdict.VERIFIED_DISCOVERY:
+        decision = m.RouteDecision(action="RUN_SIGNIFICANCE_AND_UNIQUENESS_GATE", halt_healing=True)
+    elif positive is not None and proof is None and decision.action == "RUN_SIGNIFICANCE_AND_UNIQUENESS_GATE":
+        decision = m.RouteDecision(action="TERMINATE_INCONCLUSIVE", reason=positive.failure_reason or "POSITIVE_PROOF_NOT_CLOSED")
     return certificate, signature, decision.model_copy(update={"halt_healing": verdict == m.EpistemicVerdict.VERIFIED_FALSIFICATION})

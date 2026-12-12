@@ -218,7 +218,7 @@
   "repairs": 0,
   "claim_lock": "d9eca2d332090a8dd7fe512bb7560c2b30ee070b15f1210d018c448ad45de89a",
   "blueprint_digest": "a0a7471d7f9e447f0896a38d6c17e417c86aa801fa925dbf4bd6563056df119c",
-  "downstream": "INCONCLUSIVE_UNVERIFIED",
+  "downstream": "VERIFIED_DISCOVERY",
   "input_tokens": 0,
   "output_tokens": 0
  }

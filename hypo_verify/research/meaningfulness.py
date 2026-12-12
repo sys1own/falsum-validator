@@ -222,6 +222,8 @@ class IhcgGraph(StrictModel):
     claimless: bool = False
     clock_symbols: tuple[str, ...] = ()           # integration variable: its range is the horizon, not a quantified input
     unstated_claim_inputs: tuple[str, ...] = ()   # inputs folded into sealed constants over a range the prompt does not state
+    # certified brackets of sealed constants that stand for a computed extremum; a positive proof must hold over the whole bracket
+    constant_enclosures: Bounds | None = None
     h_ihcg: str = ""
 
     @model_serializer(mode="wrap")
@@ -239,6 +241,8 @@ class IhcgGraph(StrictModel):
             data.pop("clock_symbols", None)
         if not self.unstated_claim_inputs:
             data.pop("unstated_claim_inputs", None)
+        if self.constant_enclosures is None:
+            data.pop("constant_enclosures", None)
         return data
 
     def effective_claim_bounds(self) -> Bounds:
@@ -460,7 +464,8 @@ class UniquenessAudit(StrictModel):
 
 
 class FalsificationCertificate(StrictModel):
-    mode: Literal["MODE1_DEDUCTIVE_MUS", "MODE2A_COUNTEREXAMPLE", "MODE2B_EXHAUSTIVE_ENCLOSURE"]
+    mode: Literal["MODE1_DEDUCTIVE_MUS", "MODE2A_COUNTEREXAMPLE", "MODE2B_EXHAUSTIVE_ENCLOSURE",
+                  "FIXED_POINT_EXHAUSTIVE_ENCLOSURE", "MC_CLOPPER_PEARSON"]
     minimal_unsat_core: tuple[str, ...] | None = None
     proof_checker: Literal["z3_quickxplain", "cvc5_alethe_carcara"] | None = None
     proof_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -487,7 +492,16 @@ class FalsificationCertificate(StrictModel):
     external_checker_status: Literal["NOT_REQUESTED", "UNAVAILABLE", "VERIFIED", "FAILED"] = "NOT_REQUESTED"
     unresolved_bound_unbounded: bool = False
     effective_max_boxes: int = Field(default=0, ge=0, le=32768)
-    enclosure_method: Literal["NATIVE_STRICT_F64_THRESHOLD", "LIPSCHITZ_GRID"] | None = None
+    enclosure_method: Literal["NATIVE_STRICT_F64_THRESHOLD", "LIPSCHITZ_GRID", "INTERVAL_ROOT_ENUMERATION"] | None = None
+    equilibria: tuple[dict[str, Any], ...] = ()
+    statistical: dict[str, Any] | None = None  # MC_CLOPPER_PEARSON only: interval, confidence, samples and threshold
+
+    @model_serializer(mode="wrap")
+    def serialize_falsification(self, handler):
+        data = handler(self)
+        for name in ("equilibria", "statistical"):
+            if not data.get(name): data.pop(name, None)
+        return data
 
     @property
     def passed(self) -> bool:
@@ -501,6 +515,17 @@ class FalsificationCertificate(StrictModel):
             return (self.counterexample_theta is not None and self.signed_margin_at_witness is not None
                     and self.witness_margin_interval is not None and self.witness_margin_interval[1] + self.epsilon_total < 0
                     and self.signed_margin_at_witness + self.epsilon_total < 0)
+        if self.mode == "MC_CLOPPER_PEARSON":
+            # a finite-sample statement, not a proof: the whole interval lies on the wrong side of the threshold
+            data = self.statistical or {}
+            interval, threshold = data.get("clopper_pearson_interval"), data.get("threshold")
+            return bool(interval and threshold is not None and data.get("sample_count") and data.get("confidence_level")
+                        and (interval[1] < threshold if data.get("sense") == "ge" else interval[0] > threshold))
+        if self.mode == "FIXED_POINT_EXHAUSTIVE_ENCLOSURE":
+            # the whole box is excluded or holds enumerated roots, each unstable or violating the claim
+            return (self.certified_refuted_volume_fraction == 1 and self.enclosure_method == "INTERVAL_ROOT_ENUMERATION"
+                    and 0 < self.boxes_evaluated <= self.effective_max_boxes
+                    and all(root.get("stability") == "UNSTABLE" or root.get("claim_holds") is False for root in self.equilibria))
         return (self.certified_refuted_volume_fraction == 1 and self.certified_subbox_count > 0
                 and self.certified_subbox_count <= self.boxes_evaluated <= self.effective_max_boxes
                 and not self.unresolved_bound_unbounded and self.max_unresolved_upper_bound is None and self.certified_sup_upper_bound is not None
@@ -579,6 +604,97 @@ class IhcgAnchor(StrictModel):
         return data
 
 
+POSITIVE_PROOF_MODES = (
+    "DUAL_MODE1_UNIVERSAL_UNSAT",
+    "DUAL_MODE2B_UNIVERSAL_INTERVAL",
+    "DUAL_MODE2A_EXISTENCE_WITNESS",
+    "FIXED_POINT_KRAWCZYK_HURWITZ",
+    "MC_CLOPPER_PEARSON",
+)
+STATISTICAL_CERTIFICATION_LABEL = "Statistical Certification (Finite-Sample Clopper-Pearson)"
+
+
+class PositiveCertificate(StrictModel):
+    """The proof object behind a positive verdict: what was certified, over which domain, by which method."""
+
+    mode: Literal[
+        "DUAL_MODE1_UNIVERSAL_UNSAT", "DUAL_MODE2B_UNIVERSAL_INTERVAL", "DUAL_MODE2A_EXISTENCE_WITNESS",
+        "FIXED_POINT_KRAWCZYK_HURWITZ", "MC_CLOPPER_PEARSON",
+    ]
+    certification_basis: Literal["DETERMINISTIC_FORMAL", "STATISTICAL_CLOPPER_PEARSON"]
+    ihcg_digest: str
+    epsilon_total: float = Field(ge=0)
+    fidelity_passed: bool
+    reliability_passed: bool
+    failure_reason: str | None = None
+    domain: Bounds | None = None
+    # Dual Mode 1
+    model_consistency_status: Literal["SAT", "UNSAT", "UNKNOWN"] | None = None
+    consistency_witness: dict[str, float] | None = None
+    minimal_unsat_core: tuple[str, ...] = ()
+    proof_checker: str | None = None
+    proof_digest: str | None = None
+    proof_smt2: str | None = None
+    proof_constraints: dict[str, str] = Field(default_factory=dict)
+    z3_tier_used: Tier | None = None
+    solver_calls: int = 0
+    # Dual Mode 2B
+    certified_margin_lower_bound: float | None = None
+    domain_coverage: float | None = None
+    boxes_evaluated: int = 0
+    certified_subbox_count: int = 0
+    # Dual Mode 2A
+    witness_theta: dict[str, float] | None = None
+    witness_enclosure: Bounds | None = None
+    witness_margin_interval: tuple[float, float] | None = None
+    constant_enclosures: Bounds | None = None
+    # fixed point
+    equilibrium_box: Bounds | None = None
+    krawczyk_contraction_norm: float | None = None
+    stability_method: str | None = None
+    stability_margin: float | None = None
+    ift_sensitivities: dict[str, dict[str, float]] | None = None
+    # statistical
+    confidence_level: float | None = None
+    sample_count: int | None = None
+    clopper_pearson_interval: tuple[float, float] | None = None
+    observed_estimate: float | None = None
+    threshold: float | None = None
+    statistical_claim: str | None = None
+
+    @model_serializer(mode="wrap")
+    def serialize_positive(self, handler):
+        data = handler(self)
+        return {k: v for k, v in data.items() if v not in (None, [], (), {})}
+
+    @model_validator(mode="after")
+    def complete(self):
+        if (self.mode == "MC_CLOPPER_PEARSON") != (self.certification_basis == "STATISTICAL_CLOPPER_PEARSON"):
+            raise ValueError("only the Clopper-Pearson mode is a statistical certification")
+        if not self.passed:
+            return self
+        required = {
+            "DUAL_MODE1_UNIVERSAL_UNSAT": ("model_consistency_status", "proof_digest", "proof_smt2", "domain"),
+            "DUAL_MODE2B_UNIVERSAL_INTERVAL": ("certified_margin_lower_bound", "domain", "domain_coverage", "consistency_witness"),
+            "DUAL_MODE2A_EXISTENCE_WITNESS": ("witness_theta", "witness_enclosure", "witness_margin_interval", "domain"),
+            "FIXED_POINT_KRAWCZYK_HURWITZ": ("equilibrium_box", "krawczyk_contraction_norm", "stability_method", "ift_sensitivities"),
+            "MC_CLOPPER_PEARSON": ("confidence_level", "sample_count", "clopper_pearson_interval", "threshold"),
+        }[self.mode]
+        if missing := [name for name in required if getattr(self, name) in (None, {}, ())]:
+            raise ValueError(f"a passed {self.mode} certificate is missing {missing}")
+        if self.mode == "DUAL_MODE1_UNIVERSAL_UNSAT" and (self.model_consistency_status != "SAT" or not self.minimal_unsat_core):
+            raise ValueError("a universal proof needs a satisfiable model and a non-empty core")
+        if self.certified_margin_lower_bound is not None and self.certified_margin_lower_bound < 0:
+            raise ValueError("a certified margin lower bound must be non-negative")
+        if self.mode == "DUAL_MODE2A_EXISTENCE_WITNESS" and not self.witness_margin_interval[0] > 0:
+            raise ValueError("an existence witness needs a strictly positive margin enclosure")
+        return self
+
+    @property
+    def passed(self) -> bool:
+        return self.failure_reason is None and self.fidelity_passed and self.reliability_passed
+
+
 class MeaningfulnessCertificate(StrictModel):
     schema_version: Literal["1.0.0"] = "1.0.0"
     run_id: str = Field(min_length=1)
@@ -592,6 +708,7 @@ class MeaningfulnessCertificate(StrictModel):
     significance_audit: SignificanceAudit | None = None
     falsification_certificate: FalsificationCertificate | None = None
     boundary_certificate: BoundaryCertificate | None = None
+    positive_certificate: PositiveCertificate | None = None
     certified_valid_domain: Bounds | None = None
     uniqueness_audit: UniquenessAudit
     convergence_reliability_ratio: float | None = None
@@ -609,6 +726,7 @@ class MeaningfulnessCertificate(StrictModel):
     def serialize_certificate(self, handler):
         data = handler(self)
         if data.get("certified_valid_domain") is None: data.pop("certified_valid_domain",None)
+        if data.get("positive_certificate") is None: data.pop("positive_certificate", None)
         if not self.assumptions_ledger: data.pop("assumptions_ledger", None)
         if data.get("failure_reason") is None: data.pop("failure_reason", None)
         return data
@@ -628,8 +746,14 @@ class MeaningfulnessCertificate(StrictModel):
             if self.epistemic_verdict == EpistemicVerdict.VERIFIED_FALSIFICATION:
                 if self.falsification_certificate is None or not self.falsification_certificate.passed:
                     raise ValueError("a closed falsification certificate is mandatory")
+            elif self.positive_certificate is not None:
+                proof = self.positive_certificate
+                if (self.epistemic_verdict != EpistemicVerdict.VERIFIED_DISCOVERY or not proof.passed
+                        or proof.ihcg_digest != self.ihcg_anchor.ihcg_digest
+                        or not math.isclose(proof.epsilon_total, self.fidelity_audit.epsilon_total, rel_tol=1e-14, abs_tol=0)):
+                    raise ValueError("a closed positive certificate bound to this IHCG and uncertainty is mandatory")
             elif not sig or not sig.passed:
-                raise ValueError("discovery requires certified significance")
+                raise ValueError("discovery requires a positive proof certificate or certified significance")
             if self.epistemic_verdict == EpistemicVerdict.VERIFIED_BOUNDARY_DISCOVERY and (self.boundary_certificate is None or not self.boundary_certificate.passed):
                 raise ValueError("a certified boundary bracket is mandatory")
             if self.falsification_certificate is not None and not math.isclose(self.falsification_certificate.epsilon_total, self.fidelity_audit.epsilon_total, rel_tol=1e-14, abs_tol=0):
@@ -655,8 +779,13 @@ def meaningfulness_gates(certificate: MeaningfulnessCertificate) -> dict[str, bo
     if c.epistemic_verdict in {EpistemicVerdict.VERIFIED_FALSIFICATION, EpistemicVerdict.VERIFIED_BOUNDARY_DISCOVERY}:
         reliable = reliable and (c.ihcg_anchor.archetype not in {"ODE_PDE", "PARAM_SWEEP"} or f.convergence_reliability_ratio is not None)
         reliable = reliable and (c.ihcg_anchor.archetype != "MONTE_CARLO" or f.statistical_audit is not None)
+    positive = c.positive_certificate
+    if positive is not None and c.epistemic_verdict == EpistemicVerdict.VERIFIED_DISCOVERY:
+        reliable = reliable and (c.ihcg_anchor.archetype != "PARAM_SWEEP" or f.convergence_reliability_ratio is not None)
     if c.epistemic_verdict == EpistemicVerdict.VERIFIED_FALSIFICATION:
         epistemic = falsification is not None and falsification.passed
+    elif positive is not None and c.epistemic_verdict == EpistemicVerdict.VERIFIED_DISCOVERY:
+        epistemic = positive.passed
     else:
         epistemic = c.significance_audit is not None and c.significance_audit.passed
         if c.epistemic_verdict == EpistemicVerdict.VERIFIED_BOUNDARY_DISCOVERY:
@@ -767,6 +896,8 @@ class IhcgCompiler:
             raise ValueError(f"{temporal[0]['code']}: {temporal[0]['message']}")
         if data.get("claim_bounds") is not None:
             data["claim_bounds"] = _bounds(data["claim_bounds"])
+        if data.get("constant_enclosures") is not None:
+            data["constant_enclosures"] = _bounds(data["constant_enclosures"])
         graph = IhcgGraph.model_validate_json(_json(data))
         names = {s.symbol for s in graph.slots}
         if graph.claim_bounds is not None and not graph.claim_bounds.keys() <= names:
@@ -774,6 +905,11 @@ class IhcgCompiler:
         if graph.clock_symbols and (graph.archetype != "ODE_PDE" or not set(graph.clock_symbols) <= names
                                     or set(graph.clock_symbols) & set(graph.mechanism_parameters)):
             raise ValueError("clock_symbols must be unswept declared slots of an ODE model")
+        if graph.constant_enclosures is not None and any(
+            name not in names or not lo <= graph.omega.get(name, (lo, lo))[0] <= hi
+            for name, (lo, hi) in graph.constant_enclosures.items()
+        ):
+            raise ValueError("constant_enclosures must bracket a declared sealed constant")
         if names != set(graph.omega) or len(names) != len(graph.slots) or len({s.slot_idx for s in graph.slots}) != len(names):
             raise ValueError(f"IHCG slots and Omega must be one-to-one; missing_domain={sorted(names-set(graph.omega))}; undeclared_domain={sorted(set(graph.omega)-names)}; symbols={[s.symbol for s in graph.slots]}; indices={[s.slot_idx for s in graph.slots]}")
         has_hypothesis = any(o.obligation_class == "HYPOTHESIS_TARGET" for o in graph.obligations)
@@ -863,6 +999,8 @@ class IhcgCompiler:
             parent.claim_bounds.get(s) != child.claim_bounds.get(s) for s in parent.omega
         )):
             raise ValueError("stage extension may not change foundation claim bounds")
+        if any((child.constant_enclosures or {}).get(k) != v for k, v in (parent.constant_enclosures or {}).items()):
+            raise ValueError("stage extension may not change certified constant brackets")
         if not set(parent.unstated_claim_inputs) <= set(child.unstated_claim_inputs) or any(
             (slot.symbol in child.clock_symbols) != (slot.symbol in parent.clock_symbols) for slot in parent.slots
         ):
@@ -2672,6 +2810,7 @@ def build_meaningfulness_certificate(*, run_id: str, verdict: EpistemicVerdict, 
                                       falsification_certificate: FalsificationCertificate | None = None,
                                       boundary_certificate: BoundaryCertificate | None = None,
                                       certified_valid_domain: Bounds | None = None,
+                                      positive_certificate: PositiveCertificate | None = None,
                                       preserved_vs_enforced: Mapping[str, PurityAudit] | None = None) -> MeaningfulnessCertificate:
     ihcg.assert_sealed()
     if ihcg.claimless and verdict != EpistemicVerdict.INCONCLUSIVE_UNVERIFIED:
@@ -2695,6 +2834,7 @@ def build_meaningfulness_certificate(*, run_id: str, verdict: EpistemicVerdict, 
             (significance_audit.failure_reason if significance_audit and not significance_audit.passed else None),
             (falsification_certificate.failure_reason if falsification_certificate and falsification_certificate.epistemic_verdict != EpistemicVerdict.VERIFIED_FALSIFICATION else None),
             (boundary_certificate.failure_reason if boundary_certificate and boundary_certificate.epistemic_verdict != EpistemicVerdict.VERIFIED_BOUNDARY_DISCOVERY else None),
+            (positive_certificate.failure_reason if positive_certificate and not positive_certificate.passed else None),
             (f"UNIQUENESS_FAILED:{uniqueness_audit.vault_class or 'UNCLASSIFIED'}" if not uniqueness_audit.passed else None),
             (f"CONTRACT_AUDIT_FAILED:{contract_audit.classification}" if not (contract_audit.entailment_locked and contract_audit.classification == "NON_TRIVIAL") else None),
         ]
@@ -2702,7 +2842,7 @@ def build_meaningfulness_certificate(*, run_id: str, verdict: EpistemicVerdict, 
     certificate = MeaningfulnessCertificate(run_id=run_id, epistemic_verdict=verdict, ihcg_anchor=anchor, contract_audit=contract_audit,
         nontriviality_audit=checked, purity_audit=purity_audit, fidelity_audit=fidelity_audit, identifiability_audit=identifiability_audit,
         significance_audit=significance_audit, falsification_certificate=falsification_certificate, boundary_certificate=boundary_certificate,
-        certified_valid_domain=certified_valid_domain,
+        certified_valid_domain=certified_valid_domain, positive_certificate=positive_certificate,
         uniqueness_audit=uniqueness_audit, convergence_reliability_ratio=fidelity_audit.convergence_reliability_ratio,
         preserved_vs_enforced=dict(preserved_vs_enforced or {purity_audit.domain_tag: purity_audit}),
         relative_effect_size=significance_audit.relative_effect_size if significance_audit else None,

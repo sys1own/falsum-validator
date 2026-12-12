@@ -688,6 +688,24 @@ def _assumed_ranges(ir, symbols, domain, claim_bounds, intervals) -> tuple[set[s
     return names, unstated_boxes, rows
 
 
+def _extremum_brackets(ir, domain) -> dict[str, list[float]]:
+    """Certified `[lower, upper]` of every constant that stands for a global extremum (the sealed value is one end)."""
+    import re as _re
+
+    brackets: dict[str, list[float]] = {}
+    for entry in ir.assumptions_ledger:
+        if entry.source != "certified_global_extremum":
+            continue
+        name, _, text = entry.statement.partition(": ")
+        found = _re.search(r"certified bracket \[([^,\]]+), ([^\]]+)\]", text)
+        lo, hi = map(float, found.groups()) if found else (1.0, 0.0)
+        # the sealed value is one end of the bracket; a proof that used it alone would favour the claim, so never drop one silently
+        if not (name in domain and lo <= domain[name][0] == domain[name][1] <= hi):
+            raise ValueError(f"E_EXTREMUM_BRACKET_UNREADABLE:{name}")
+        brackets[name] = [lo, hi]
+    return brackets
+
+
 def _model_supplied_rows(ir, disclosed: set[str]) -> list[dict[str, str]]:
     """Quantities and relations the model supplied itself (`origin=...` notes), beyond the ranges already listed."""
     rows = []
@@ -1203,6 +1221,8 @@ def sciir_to_research_blueprint(
         ihcg_evidence["evidence"]["clock_symbols"] = clock_symbols
     if unstated_boxes:
         ihcg_evidence["evidence"]["unstated_claim_inputs"] = unstated_boxes
+    if brackets := _extremum_brackets(ir, domain):
+        ihcg_evidence["evidence"]["constant_enclosures"] = brackets
     if forcing_schedule is not None:
         ihcg_evidence["evidence"]["forcing_schedule"] = forcing_schedule.model_dump(mode="json")
         ihcg_evidence["notes"] = forcing_notes

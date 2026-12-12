@@ -25,6 +25,20 @@ def env_get(name: str, default: Optional[str] = None) -> Optional[str]:
     return default
 
 
+# HYPO_MC_STATISTICAL_CERTIFICATION: let an exact Clopper-Pearson interval on seeded replicates certify a Monte Carlo
+# probability contrast. Off by default: such a verdict is a finite-sample statistical statement (wrong with probability up
+# to alpha), not a deterministic proof, so an operator has to ask for it.
+MC_STATISTICAL_CERTIFICATION_DEFAULT = False
+
+
+def mc_statistical_certification(path: Optional[str | Path] = None) -> bool:
+    value = env_get("MC_STATISTICAL_CERTIFICATION")
+    if value is None:
+        stored = load_file_config(path).get("mc_statistical_certification", MC_STATISTICAL_CERTIFICATION_DEFAULT)
+        return stored is True
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
 class Tier(str, Enum):
     """LLM routing tiers for model selection."""
 

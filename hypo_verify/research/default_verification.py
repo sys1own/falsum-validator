@@ -23,6 +23,7 @@ from hypo_verify import _native
 from . import meaningfulness as m
 from .accretion import code_hash
 from .forcing import apply_forcing, forcing_grid, merge_segment_result
+from .positive import seek_violation, static_sweep_eligible
 from .epistemic import ExecutionEvidence
 from .evolution import _SymbolicKernel
 from .falsification import MarginSpec, WitnessEvaluation, _claim_margin, _model_constraints, _is_formula, _ExactTranslator
@@ -1070,6 +1071,8 @@ class DefaultVerificationRunner:
                 for val in (graph.omega[p][1], graph.omega[p][0]):
                     if not math.isclose(val, kernel.base[p], rel_tol=1e-12, abs_tol=1e-12):
                         candidates.append({p: val})
+            if interior := seek_violation(graph):  # e.g. a resonance peak that no endpoint reaches
+                candidates.append(interior)
             for cand_overrides in candidates:
                 try:
                     cand_point, cand_purity = kernel.run(cand_overrides)
@@ -1097,8 +1100,28 @@ class DefaultVerificationRunner:
                                 theta_star=theta_clean,
                                 margin_spec=MarginSpec(expression=ast.unparse(kernel.margin)),
                             )
-        prior_kernel = None
         compared_run_id = (state.blueprint.ihcg_evidence or {}).get("execution",{}).get("compared_run_id")
+        if static_sweep_eligible(graph) and state.research_stage == 1 and not compared_run_id:
+            # A compiled static claim is decided by a proof certificate (`research/positive.py`), so no null-baseline
+            # comparison is built. A baseline point that violates a universal claim is still a counterexample candidate.
+            if graph.quantifier_mode == "FORALL":
+                try:
+                    baseline = m.synthesize_null_baseline(kernel.formal, graph, state.research_stage)
+                    null, null_purity = kernel.run(baseline.parameter_overrides)
+                    null_fidelity = kernel.fidelity(baseline.parameter_overrides, check_guards=False)
+                    null_margin = _point_value(ast.unparse(kernel.raw_margin), null)
+                    if (null_fidelity.passed and null_margin + null_fidelity.epsilon_total < 0
+                            and all(null[k] == v for k, v in graph.control_values.items())
+                            and m._truth(m._parse(m._and(graph.environmental_assumptions)), {s: (v, v) for s, v in null.items()}) is True):
+                        return ExecutionEvidence(executable_digest=code_hash(code), formal_uast=kernel.formal, purity=null_purity,
+                            identifiability=active, evaluation=WitnessEvaluation(signed_margin=null_margin, epsilon_total=null_fidelity.epsilon_total),
+                            fidelity=null_fidelity, theta_star=null, margin_spec=MarginSpec(expression=ast.unparse(kernel.margin)))
+                except (ValueError, KeyError, ZeroDivisionError, OverflowError):
+                    pass  # no usable baseline: the positive certifier decides alone
+            return ExecutionEvidence(executable_digest=code_hash(code), formal_uast=kernel.formal, purity=purity,
+                identifiability=active, evaluation=evaluation, fidelity=fidelity, theta_star=point,
+                margin_spec=MarginSpec(expression=ast.unparse(kernel.margin)))
+        prior_kernel = None
         if state.research_stage > 1:
             foundation = getattr(self.machine,"_verified_foundations",{}).get(state.research_stage-1)
             if foundation is None or foundation[0].h_ihcg != graph.parent_ihcg_digest:

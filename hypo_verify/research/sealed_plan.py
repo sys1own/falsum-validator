@@ -64,6 +64,15 @@ async def finalize_sealed_blueprint(
     claim_box = ihcg_ev["claim_bounds"] if "claim_bounds" in ihcg_ev else (ihcg_pack.get("domain") or {})
     equations = ihcg_ev.get("equations") or {}
     env_assumptions = ihcg_ev.get("environmental_assumptions") or []
+    # A static sweep with stated ranges is verified by a proof certificate, so a claim that is true through the model's
+    # equations must reach the gates instead of being refused here as "domain-entailed".
+    model_proof_eligible = (
+        str(ihcg_pack.get("archetype")) == "PARAM_SWEEP"
+        and ihcg_ev.get("quantifier_mode") in ("FORALL", "EXISTS")
+        and any(float(hi) > float(lo) for lo, hi in (ihcg_ev.get("claim_bounds") or {}).values())
+        and bool(equations)
+        and all(isinstance(v, dict) and v.get("kind", "ALGEBRAIC") == "ALGEBRAIC" for v in equations.values())
+    )
 
     # Step 1: `claims.classify_obligations` (Section 5.6)
     _classify_undecided: dict[str, Any] | None = None
@@ -88,6 +97,7 @@ async def finalize_sealed_blueprint(
             env_assumptions,
             claim_box,
             conservation_pools=pools,
+            model_proof_eligible=model_proof_eligible,
         )
         if cls_res.get("abort_tautological"):
             message = "TAUTOLOGICAL_TARGET: hypothesis obligation is definitional or domain-entailed"
@@ -117,6 +127,7 @@ async def finalize_sealed_blueprint(
         env_assumptions,
         claim_box,
         equations=equations,
+        model_proof_eligible=model_proof_eligible,
         locked_constants={
             symbol.name: ihcg_ev["control_values"][symbol.name]
             for symbol in sealed.ir.symbols
