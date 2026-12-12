@@ -40,7 +40,7 @@ valid ids. The 300-character re-ask truncation is replaced by a digest of the fi
 |---|---|
 | `cargo test --release` (native crate, unchanged) | 62 passed |
 | `ruff check hypo_verify tests --select F821,PLW1514` | clean |
-| `pytest -m "not live" -n 4`, `PYTHONUTF8` empty | 1,166 passed, 1 skipped |
+| `pytest -m "not live" -n 4`, `PYTHONUTF8` empty | 1,168 passed, 1 skipped (1,166 before the follow-up) |
 | `tests.audit.draw_replay` | 0 regressions against the baseline |
 
 `tests/audit/draw_replay.py` replays committed draws with no LLM call. **The `authored_*` fixtures are hand-written
@@ -52,10 +52,17 @@ regression checks, not yields.** Only the `recorded_*` fixtures estimate a model
 | full `IntentCore`, after it | 4/20 | 0.08-0.42 |
 | `invar.form.mc_contrast.v1`, as recorded live | 2/10 | 0.06-0.51 |
 | the same 10 draws after two exact lifter identities (in-sample) | 3/10 | 0.11-0.60 |
+| the same 10 draws after unquoted `event_quote`s are also dropped (in-sample, see below) | 9/10 | 0.60-0.98 |
 
-**The contrast form shows no measurable yield gain on this brief.** It did remove the signatures it targeted in these 10
-draws (no hand-expanded `binom_pmf`, no `E_CONTRAST_NO_CLAIM`). All 7 remaining failures are one new signature: the model
-paraphrases the optional `event_quote`, and grounding rejects it (`E_PREDICATE_DRIFT`). Grounding was not relaxed.
+**As recorded live, the contrast form showed no measurable gain on this brief.** It did remove the signatures it targeted
+(no hand-expanded `binom_pmf`, no `E_CONTRAST_NO_CLAIM`), and left one dominant new one: the model paraphrases the optional
+`event_quote`, which grounding rejects (`E_PREDICATE_DRIFT`, 7 of 10 draws).
+
+**Follow-up, same day:** the contrast lifter now drops an `event_quote` that is not in the prompt (by the matcher the
+compiler already applies before grounding, `nl/quote_anchor.py`), as if the model had written `""`, and records it on the
+draw. `nl/fidelity.py` is unchanged, claim quotes are never dropped, and the prompt's clauses are still checked for
+coverage. The same 10 draws then replay at 9/10 (the other fails on an undeclared symbol). **9/10 is in-sample:** all three
+lifter changes were designed from these draws, so it shows the signatures are gone, not what a new recording would give.
 
 ## 4. Live canaries and promotion
 
@@ -91,5 +98,5 @@ Pass 2 used 25 LLM calls (104,915 input, 25,321 output tokens), pass 1 used 32 (
 |---|---|---|
 | Falsification of a false **existence** claim is lost when the prompt states the parameter box in words, and for product formulas such as `x*z >= 20`: the run ends `INCONCLUSIVE_UNVERIFIED` (`FINAL_CLAIM_INFEASIBLE`) | *measured*, identical on an untouched export of `ea22875` with a plain `IntentCore` | Fails closed. It is in the certified path, which this change did not touch |
 | Existence claims of different dimensions, split over one quote, are rejoined with claim unit `"1"`, which lowering rejects (`E_CLAIM_UNIT_MISMATCH`) | *measured* offline, *read from code* (`nl/assemble.py`, `nl/lower_sciir.py`) | The forms avoid it by falling back to the full contract |
-| Paraphrased `event_quote` on the contrast form | *measured*, 7/10 draws | Dropping a non-verbatim optional annotation would assert nothing new, but it changes what reaches the grounding check, so it needs a decision |
+| The contrast form's yield after the three lifter changes | *hypothesis*; only in-sample replay so far (9/10) | Needs a fresh recording of N >= 10 draws |
 | Forms improve yield on unambiguous direct prompts | *hypothesis*; not supported by the measurements above | Needs N >= 10 draws per target, forms on against off |

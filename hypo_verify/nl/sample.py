@@ -257,8 +257,10 @@ def evaluate_payload(index: int, stage: str, parsed: dict[str, Any], *, prompt: 
     cand = Candidate(index=index, stage=stage, parsed=parsed)
     try:
         if is_target_form_payload(parsed) or is_intent_core_payload(parsed):
-            core = (target_form_to_intent_core(parsed) if is_target_form_payload(parsed)
+            notes: list[str] = []
+            core = (target_form_to_intent_core(parsed, prompt=prompt, notes=notes) if is_target_form_payload(parsed)
                     else IntentCore.model_validate(parsed))
+            cand.recovery_steps = tuple(notes)
             asm = assemble_blueprint(core, user_prompt=prompt)
             cand.assembly, cand.blueprint = asm, asm.blueprint
         else:
@@ -313,7 +315,7 @@ async def sample_stage2(
             return cand
         ev = evaluate_payload(i, stage, parsed, prompt=prompt, locked_symbols=locked_symbols)
         ev.input_tokens, ev.output_tokens = cand.input_tokens, cand.output_tokens
-        ev.recovery_steps, ev.tier_used = cand.recovery_steps, cand.tier_used
+        ev.recovery_steps, ev.tier_used = cand.recovery_steps + ev.recovery_steps, cand.tier_used
         return ev
 
     for size in config.waves():

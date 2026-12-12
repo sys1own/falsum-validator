@@ -21,6 +21,7 @@ from hypo_verify.ir.capabilities import get_manifest
 from hypo_verify.nl.assemble import AssemblyError
 from hypo_verify.nl.contracts import _Wire, to_portable_wire_schema
 from hypo_verify.nl.core_schema import IntentCore
+from hypo_verify.nl.quote_anchor import reanchor_quote
 
 FORM_PREFIX = "invar.form."
 _STRICT_COMPARISON = re.compile(r"\s*([^<>=!]+)([<>])([^<>=!]+)\s*")
@@ -406,8 +407,24 @@ _LIFTERS = {SweepClaimForm: _lift_sweep, OdeClaimForm: _lift_ode, BoundaryClaimF
             MonteCarloContrastForm: _lift_mc, FixedValueForm: _lift_fixed, ComputeOnlyForm: _lift_compute}
 
 
-def target_form_to_intent_core(payload: dict[str, Any]) -> IntentCore:
-    """Validate a target form and lift it. Raises pydantic `ValidationError`, `AssemblyError` or `OutsideForm`."""
+def _drop_unquoted_events(form: MonteCarloContrastForm, prompt: str, notes: list[str]) -> MonteCarloContrastForm:
+    """`event_quote` is an optional annotation of what an event means. One that is not in the prompt (by the same matching
+    the compiler applies before grounding) is left out, as if the model had written ''. No claim quote is touched, and the
+    prompt's own clauses are still checked for coverage."""
+    estimands = []
+    for e in form.estimands:
+        if e.event_quote.strip() and reanchor_quote(prompt, e.event_quote) is None:
+            notes.append(f"dropped_unquoted_event:{e.name}")
+            e = e.model_copy(update={"event_quote": ""})
+        estimands.append(e)
+    return form.model_copy(update={"estimands": estimands})
+
+
+def target_form_to_intent_core(payload: dict[str, Any], *, prompt: str | None = None,
+                               notes: list[str] | None = None) -> IntentCore:
+    """Validate a target form and lift it. Raises pydantic `ValidationError`, `AssemblyError` or `OutsideForm`.
+
+    With `prompt`, optional event quotes that are not in it are dropped and recorded in `notes`."""
     model = _FORM_BY_VERSION.get(str(payload.get("schema_version")))
     if model is None:
         raise AssemblyError(f"E_FORM_UNKNOWN: unknown form {payload.get('schema_version')!r}")
@@ -422,6 +439,8 @@ def target_form_to_intent_core(payload: dict[str, Any]) -> IntentCore:
         return IntentCore.model_validate(_core(shell, question_kind="MIXED", archetype="", feasibility_verdict=verdict,
                                                clarification_needed=[note] if verdict == "NEEDS_CLARIFICATION" else []))
     form = model.model_validate(payload)
+    if prompt is not None and isinstance(form, MonteCarloContrastForm):
+        form = _drop_unquoted_events(form, prompt, [] if notes is None else notes)
     return IntentCore.model_validate(_LIFTERS[model](form))
 
 

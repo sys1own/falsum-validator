@@ -232,3 +232,23 @@ def test_only_exact_event_identities_are_rewritten(target, level):
     _, answer = _example("MONTE_CARLO_PROBABILITY_CONTRAST")
     answer["estimands"][0].update(target=target, level=level)
     assert target_form_to_intent_core(answer).functionals[0].target == target
+
+
+def test_an_event_quote_that_is_not_in_the_prompt_is_dropped_and_recorded():
+    prompt, answer = _example("MONTE_CARLO_PROBABILITY_CONTRAST")
+    answer["estimands"][0]["event_quote"] = "the chance that the first count is large"
+    cand = evaluate_payload(0, "t", answer, prompt=prompt)
+    assert cand.clean, cand.error or cand.compile.diagnostics
+    assert cand.recovery_steps == ("dropped_unquoted_event:P_a",)
+
+
+def test_a_quoted_event_is_kept_and_the_claim_quote_is_never_dropped():
+    prompt, answer = _example("MONTE_CARLO_PROBABILITY_CONTRAST")
+    verbatim = prompt.split(".")[0]
+    answer["estimands"][0]["event_quote"] = verbatim
+    core = target_form_to_intent_core(answer, prompt=prompt)
+    assert [c.source_quote for c in core.claims if c.name == "event_P_a"] == [verbatim]
+    answer["contrast_claim"]["source_quote"] = "a paraphrase of the claim"
+    cand = evaluate_payload(0, "t", answer, prompt=prompt)
+    assert not cand.clean and "E_PREDICATE_DRIFT" in {d.error_code for d in cand.compile.diagnostics}
+
