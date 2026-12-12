@@ -70,6 +70,19 @@ four open items below are closed and a matrix fixture reaches a certified verdic
    numbers and integrates STATE is refused (`STOCHASTIC_DYNAMICS_UNSUPPORTED`): a fixed key would repeat the same noise each step.
    Python-kernel draws and native draws still use different key schedules (hazard 3); they must not be mixed in one certificate.
    Tests: `tests/test_mc_stateless_kernel.py`.
+   **Piece 2 (done): replicate runner.** `research/mc_replicates.py::run_contrast_claims(sci_ir_json, plan)` certifies each claim of a
+   `ContrastPlan` against a sealed MONTE_CARLO SciIR whose estimand indicators are the structural observables
+   `nl.contrast.indicator_equations(plan)` produces. Guarantees: (1) one engine per certificate, the native seeded evaluator only
+   (the Python-kernel draws are smoke execution and are never mixed in, which closes hazard 3); (2) exact Clopper-Pearson per
+   estimand on structural 0/1 observables, NaN or non-indicator fails closed; (3) union bound over the estimands of a claim;
+   (4) alpha is spent across a replicate schedule (default 1024, 4096, 16384; Bonferroni `alpha / K` per look), stopping at the first
+   decided look, so peeking cannot inflate the error rate; (5) intervals are widened by 1e-12 before comparison with the exact
+   rational threshold, so float noise can only make a verdict `UNDECIDED`; (6) strict and non-strict, `>=` and `<=`, difference and
+   single-probability claims; (7) verdicts are only `SUPPORTED` / `REFUTED` / `UNDECIDED` with a provenance record (engine, seed,
+   replicates, looks, alpha per look, model digest). It produces no gate verdict. Tests (`tests/test_mc_replicates.py`) use models with
+   exactly known probabilities: true and false claims, a claim set exactly at the true difference that must stay `UNDECIDED` for all
+   four sense/strictness combinations and several seeds, 40 seeds that must never contradict the truth, schedule escalation, boundary
+   slack, and fail-closed arguments. Not done: nothing calls it yet (assembly still refuses with `E_CONTRAST_EVIDENCE_NOT_WIRED`).
    Item 2 is three pieces, in order: (i, done above) lower `MONTE_CARLO` SciIR to a stateless-intrinsic kernel (SEED slot + counter, including
    `rand_binomial` as an unrolled stateless Bernoulli sum) that the guard accepts; (ii) a replicate runner that feeds
    `mc_contrast.certify_native_contrast`; (iii) the contrast verdict inside the 8 gates. None is started.

@@ -197,3 +197,17 @@ def plan_contrast(core: IntentCore) -> ContrastPlan | None:
     if not contrasts:
         raise ContrastError("E_CONTRAST_NO_CLAIM", "a probability estimand is declared but no hypothesis claim compares it")
     return ContrastPlan(estimands, tuple(contrasts))
+
+
+INDICATOR_PREFIX = "IND_"
+
+
+def indicator_symbol(estimand: str) -> str:
+    """Name of the per-replicate 0/1 observable that carries ``estimand`` (assembly adds it; the replicate runner reads it)."""
+    return INDICATOR_PREFIX + estimand
+
+
+def indicator_equations(plan: ContrastPlan) -> list[tuple[str, str]]:
+    """``(symbol, expression)`` pairs the assembler must add so each estimand is a structural 0/1 observable."""
+    return [(indicator_symbol(e.name), e.indicator_expr) for e in plan.estimands]
+
