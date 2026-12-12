@@ -183,3 +183,18 @@ grounding problem (B1) and I could not reproduce it offline.
 
 Change (prompt only): the rule now says it applies to the queries ONLY and that everywhere else every number stays a digit, copied
 verbatim, never spelled out in words (tested). Not re-run live. Keep a failed run's diagnostics until they are read.
+
+## 13. Update: third and fourth live runs, and the planner template is tightened
+
+The stored brief of the fourth run is clean about the claim (one sentence, "The probability that Z exceeds 3.0 V is below 0.03") but
+restates the event elsewhere: the Objective wrote `P(Z > 3.0 V)` and "exceeds the level", the Governing section wrote `P(Z > 3.0)`, and
+the falsification paragraph used a comparator in words ("greater than or equal to the stated threshold"). The fidelity gate listed
+exactly such sentences as testable clauses not covered by any bound claim, and the claim itself failed to bind
+(`E_UNGROUNDED_CLAIM`; once surfaced as a `NEEDS_CLARIFICATION` question). The raw prompt, which states the claim once, compiles.
+The quote Stage 2 chose for the claim was still not captured (the clarification route stored nothing; fixed in `6eae5c4`, not
+re-run live), so "the restated event is what stops the claim binding" is the likely cause, not a confirmed one.
+
+Change (prompt only, `research/expert_prompt.py`): the Objective names each quantity by a symbol or phrase and writes no event,
+threshold or comparator; the Governing section defines the named quantity by its formula and never restates the event; the
+falsification is described without a number, a comparator symbol or any of exceeds / above / below / greater / less / at least /
+at most; the event, comparator and threshold appear once, in the claim sentence. Tested offline. Not re-run live.

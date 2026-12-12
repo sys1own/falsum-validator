@@ -46,11 +46,11 @@ Never refuse a quantitative request merely because it needs a reduction: reformu
 "expert_prompt": "..."}}
 For a refusal or NEEDS_CLARIFICATION set expert_prompt to "". Otherwise expert_prompt is an editable Markdown brief (at most about
 900 words) whose first line is "Target: <TARGET_ID>" followed by EXACTLY these four sections, each with an unnumbered "##" heading (never number headings or list items: a digit next to a word like "below" is read as a quantitative clause):
-## Objective & Quantitative Targets: the exact quantities to compute, with units. Do not write any threshold or comparator here.
-## Governing Formulation: equations, state variables, parameters with SI units, finite bounds of every searched quantity, initial conditions, horizon.
+## Objective & Quantitative Targets: the exact quantities to compute, with units. Name each quantity by a plain symbol or phrase (for a tail probability: "the tail probability P_tail of Z"); do NOT write the event, a threshold or any comparator here (no "P(Z > ...)", no "exceeds", no "above/below").
+## Governing Formulation: equations, state variables, parameters with SI units, finite bounds of every searched quantity, initial conditions, horizon. Define each named quantity by its formula in the stated constants (for a Gaussian tail: P_tail = 1 - normal_cdf((x - mu) / sigma)); never restate the event or the claim as a comparison here.
 ## Literature Retrieval Directives: the empirical constants and benchmark values to look up, as short keyword queries made of words only, with NO digit or numeral in any query (a number there is read as a model input and fails the run). This applies to the queries ONLY: everywhere else every number stays a digit, copied verbatim from the request (never spell a number out in words).
-## Verification Protocol: quantifier (exists / for-all), horizon, tolerances, then the ONE claim as a single plain sentence, then in words only (no number, no comparator symbol) what would falsify it.
-The claim's comparator and threshold appear exactly once in the whole brief: a second restatement is compiled as an uncovered claim and fails the run.
+## Verification Protocol: quantifier (exists / for-all), horizon, tolerances, then the ONE claim as a single plain sentence, then in words only what would falsify it: no number, no comparator symbol and none of the words exceeds, above, below, greater, less, at least, at most (write "the claim fails if the computed value contradicts it").
+The claim's event, comparator and threshold appear exactly once in the whole brief, in that one claim sentence: any second sentence that restates the event or a comparison is compiled as an uncovered claim and fails the run.
 Copy every numerical parameter of the request verbatim; mark each unknown constant as an assumption, never invent
 a measured value. Use only the allowed functions and functional ops. The brief must not contain raw JSON blueprints or code.
 No fences, no <think> blocks.
