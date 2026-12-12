@@ -123,7 +123,8 @@ async def test_fold_formulation_seals_and_certifies_the_analytic_saddle_node(tmp
 
 
 @pytest.mark.asyncio
-async def test_unresolved_compile_names_every_error_code_pass_and_attempt(tmp_path):
+async def test_unresolved_compile_names_every_error_code_pass_and_attempt(tmp_path, monkeypatch):
+    monkeypatch.setenv("HYPO_NL_STAGE2", "legacy")  # the scripted replies are legacy-format blueprints
     events: list[tuple[str, dict]] = []
 
     async def emit(channel, payload):

@@ -51,7 +51,7 @@ class SupportedTargetSpec:
     certifier_summary: str
     example_prompt_pattern: str
     expected_verdict_false_claim: str
-    #: Stage 2 compilers that can express the target. `legacy` (the default, `HYPO_NL_STAGE2` unset) cannot carry global extrema.
+    #: Stage 2 compilers that can express the target. `legacy` (`HYPO_NL_STAGE2=legacy`) cannot carry global extrema.
     nl_paths: tuple[str, ...] = ("core", "legacy")
 
     def to_public_dict(self) -> dict[str, Any]:
@@ -186,12 +186,9 @@ ADVISORY_TARGETS: tuple[AdvisoryTargetSpec, ...] = (
                      "setting, so a contrast across settings fits) or P_a >= d; draws are independent; a count of identical trials is one "
                      "Binomial(n, p) draw. NOT for a probability with a closed form in stated constants (a Gaussian tail "
                      "1 - normal_cdf((x - mu)/sigma)): that is FIXED_VALUE_CLAIM_CHECK; never ask for a second estimand."),
-        planner_rule=("each estimand is P(expression > level) over declared random quantities, one per "
-                      "setting with that setting's numbers substituted, no conditional notation ('| sigma = ...'). Never mention trial or "
-                      "replicate counts or confidence levels. No separate 'contrast estimand': the contrast is only the claim, one "
-                      "sentence 'P_a - P_b >= d' over the named estimands, d verbatim. Describe the draws (each count is one "
-                      "Binomial(n, p), p a closed form) and never a closed-form pmf sum or convolution for the probability: the engine "
-                      "samples, and an exact sum for 16 trials exceeds its size limit."),
+        planner_rule=("each estimand is P(expression > level), one per setting with its numbers substituted. The contrast is only "
+                      "the claim 'P_a - P_b >= d', d verbatim. Each count is one Binomial(n, p), p a closed form; give no formula for "
+                      "a probability, the engine samples it."),
         compiler_line=(f"Advisory MONTE_CARLO_PROBABILITY_CONTRAST (no verified verdict): Binomial(n, p) random_var, n integer 1..4096; "
                        f"{'/'.join(ADVISORY_FUNCTIONAL_OPS)}(expression, exact level), no window; claim P_a - P_b >= d or P_a >= d."),
         evidence_note="The run reports a certified statistical interval (Clopper-Pearson, seeded replicates) but never a verified verdict."),
@@ -209,8 +206,7 @@ ADVISORY_TARGETS: tuple[AdvisoryTargetSpec, ...] = (
         result_phrase="an advisory interval check of the claim (HOLDS, REFUTED or UNDECIDED)",
         prompt_line=("A claim about a value fixed by its inputs (a Gaussian tail 1 - normal_cdf((x - mu)/sigma), a ratio, a sum): state "
                      "the formula and the ONE claim; no random draws, no sweep, no other quantity."),
-        planner_rule=("state the formula once, then the ONE claim with its comparator and number verbatim. Ask for no extra quantity "
-                      "(no standardised or auxiliary forms, no alternative expressions), no random draws, no sweep and no second estimand."),
+        planner_rule="state the formula once, then the ONE claim verbatim; no extra quantity, no random draws, no sweep.",
         compiler_line=("Advisory FIXED_VALUE_CLAIM_CHECK (no verified verdict): declare the inputs as parameters, the claimed quantity as "
                        "one observable with one equation, and the claim as one comparison over that observable; no random_var, no sweep, "
                        "no extra quantities."),
@@ -334,6 +330,15 @@ def get_manifest() -> CapabilityManifest:
         global_functional_ops=GLOBAL_FUNCTIONAL_OPS, unsupported_functional_ops=UNSUPPORTED_FUNCTIONAL_OPS)
 
 
+#: Optional layout for a prompt typed directly (without Plan Mode): one line per part, in this order.
+DIRECT_PROMPT_STRUCTURE: tuple[tuple[str, str], ...] = (
+    ("Model", "the governing formulas or equations, one per quantity"),
+    ("Parameters", "every fixed value with its unit, and initial values"),
+    ("Domain", "a finite [low, high] for each searched quantity, or the time horizon"),
+    ("Claim", "one sentence with the comparator, threshold and unit, stated once"),
+)
+
+
 def manifest_to_public_dict(nl_path: str | None = None) -> dict[str, Any]:
     m = get_manifest()
     return {
@@ -349,6 +354,7 @@ def manifest_to_public_dict(nl_path: str | None = None) -> dict[str, Any]:
                            "advisory": list(ADVISORY_FUNCTIONAL_OPS), "unsupported": list(m.unsupported_functional_ops)},
         "archetypes": list(ARCHETYPES),
         "quantifier_modes": list(QUANTIFIER_MODES),
+        "direct_prompt_structure": [{"part": part, "hint": hint} for part, hint in DIRECT_PROMPT_STRUCTURE],
     }
 
 

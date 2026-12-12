@@ -663,7 +663,7 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
         assume = prior in ("OPTIMAL_DIRECT", "REFORMULATED_SURROGATE")
         from .ir.capabilities import get_manifest
         target = str((req.prior_feasibility or {}).get("matched_target_id") or "").upper()
-        target = target if target in get_manifest().target_ids else None
+        target = target if target in get_manifest().known_target_ids else None
         # Direct mode is task-scoped and stateless: only explicitly attached research ids reach the planner.
         if req.async_plan:
             return _spawn_background(

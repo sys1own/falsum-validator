@@ -12,7 +12,7 @@ import asyncio
 from dataclasses import dataclass, field
 import inspect
 import re
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Iterable, NamedTuple
 
 from pydantic import ValidationError
 
@@ -24,9 +24,84 @@ from hypo_verify.nl.core_schema import IntentCore, is_intent_core_payload
 from hypo_verify.nl.fidelity import _collect_blueprint_numbers, _covered_spans, _span_overlaps_any, _to_fraction
 from hypo_verify.nl.normalize import pre_normalize_raw_blueprint
 from hypo_verify.nl.repair2 import Severity, severity
+from hypo_verify.nl.target_schemas import OutsideForm, is_target_form_payload, target_form_to_intent_core
 
 _NUM_RE = re.compile(r"(?<![A-Za-z0-9_.])[+\-]?(?:\d+\.\d+|\d+|\.\d+)(?:[eE][+\-]?\d+)?")
 _TRIVIAL = frozenset({"0", "1", "2"})
+_ERROR_LIMIT = 600
+DIGEST_LIMIT = 1600
+_CODE_RE = re.compile(r"\bE_[A-Z][A-Z_]+\b")
+_OWNER_RE = re.compile(r"^(equation|claim|functional|random_var|draw|estimand) '([^']+)'")
+
+
+class ErrorItem(NamedTuple):
+    """One concrete reason a draw never reached the compiler."""
+
+    code: str
+    path: str
+    message: str
+
+
+def clip_words(text: str, limit: int) -> str:
+    """Whitespace-collapsed `text`, cut at a word boundary so no name or number is left half written."""
+    text = " ".join(str(text).split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 2].rsplit(" ", 1)[0] + " \u2026"
+
+
+def error_items(exc: Exception) -> tuple[ErrorItem, ...]:
+    """Structured form of a schema / assembly failure (the first 12 entries)."""
+    if isinstance(exc, ValidationError):
+        out = []
+        for e in exc.errors()[:12]:
+            out.append(ErrorItem("E_SCHEMA", ".".join(str(x) for x in e.get("loc", ())), clip_words(e.get("msg", ""), 240)))
+        return tuple(out)
+    message = " ".join(str(exc).split())
+    code = _CODE_RE.search(message)
+    owner = _OWNER_RE.match(message)
+    return (ErrorItem(code.group(0) if code else "E_ASSEMBLY", f"{owner.group(1)}:{owner.group(2)}" if owner else "",
+                      clip_words(message, _ERROR_LIMIT)),)
+
+
+def _declared_names(parsed: dict[str, Any] | None) -> list[str]:
+    names: list[str] = []
+    for key in ("quantities", "functionals", "parameters", "searched", "formulas", "states", "draws", "derived_counts",
+                "estimands", "extrema"):
+        rows = (parsed or {}).get(key)
+        if isinstance(rows, list):
+            names += [str(r.get("name")) for r in rows if isinstance(r, dict) and r.get("name")]
+    return list(dict.fromkeys(names))
+
+
+def structured_error_digest(candidates: "Iterable[Candidate]", limit: int = DIGEST_LIMIT) -> str:
+    """The re-ask message body: the first concrete diagnostic per distinct error code (per field for schema errors) with its
+    path, then the names the model declared. Whole lines only, never cut mid-token."""
+    cands = list(candidates)
+    seen: dict[tuple[str, str], tuple[ErrorItem, int]] = {}
+    for c in cands:
+        items = c.error_items or ((ErrorItem("E_DRAW", "", c.error),) if c.error else ())
+        for it in items:
+            field_name = re.sub(r"\.\d+(?=\.|$)", "", it.path) if it.code == "E_SCHEMA" else ""
+            key = (it.code, field_name)
+            first, count = seen.get(key, (it, 0))
+            seen[key] = (first, count + 1)
+    if not seen:
+        return "No valid JSON object returned"
+    lines = []
+    for it, count in seen.values():
+        where = f" at {it.path}" if it.path else ""
+        more = f" (and {count - 1} more like it)" if count > 1 else ""
+        lines.append(f"- {it.code}{where}: {it.message}{more}")
+    names = next((n for n in (_declared_names(c.parsed) for c in cands) if n), [])
+    if names:
+        lines.append(clip_words("Names you declared (refer only to declared names): " + ", ".join(names[:48]), 500))
+    out: list[str] = []
+    for line in lines:
+        if out and len("\n".join([*out, line])) > limit:
+            break
+        out.append(clip_words(line, limit))
+    return "\n".join(out)
 
 
 @dataclass(frozen=True)
@@ -69,11 +144,13 @@ class Candidate:
     blueprint: IntentBlueprint | None = None
     compile: CompileResult | None = None
     error: str = ""
+    error_items: tuple[ErrorItem, ...] = ()
     input_tokens: int = 0
     output_tokens: int = 0
     recovery_steps: tuple[str, ...] = ()
     refused: str = ""
     tier_used: str = ""
+    outside_form: bool = False
     score: float = float("-inf")
     literal_fidelity: float = 0.0
     clause_coverage: float = 0.0
@@ -175,16 +252,20 @@ def score_candidates(clean: list[Candidate], prompt: str, weights: ScoreWeights)
 
 def evaluate_payload(index: int, stage: str, parsed: dict[str, Any], *, prompt: str,
                      locked_symbols: frozenset[str] = frozenset()) -> Candidate:
-    """parsed Stage 2 JSON -> (assemble) -> compile. Accepts `invar.intent_core.v2` and legacy `invar.intent.v1`."""
+    """parsed Stage 2 JSON -> (lift) -> (assemble) -> compile. Accepts a target form (`invar.form.*`),
+    `invar.intent_core.v2` and legacy `invar.intent.v1`."""
     cand = Candidate(index=index, stage=stage, parsed=parsed)
     try:
-        if is_intent_core_payload(parsed):
-            asm = assemble_blueprint(IntentCore.model_validate(parsed), user_prompt=prompt)
+        if is_target_form_payload(parsed) or is_intent_core_payload(parsed):
+            core = (target_form_to_intent_core(parsed) if is_target_form_payload(parsed)
+                    else IntentCore.model_validate(parsed))
+            asm = assemble_blueprint(core, user_prompt=prompt)
             cand.assembly, cand.blueprint = asm, asm.blueprint
         else:
             cand.blueprint = blueprint_from_wire(pre_normalize_raw_blueprint(parsed), mode="research")
     except (ValidationError, ValueError, AssemblyError) as exc:
-        cand.error = " ".join(str(exc).split())[:300]
+        cand.error, cand.error_items = clip_words(exc, _ERROR_LIMIT), error_items(exc)
+        cand.outside_form = isinstance(exc, OutsideForm)
         return cand
     cand.compile = compile_blueprint(cand.blueprint, mode="research", user_prompt=prompt, locked_symbols=locked_symbols)
     if cand.compile.blueprint is not None:
@@ -218,7 +299,7 @@ async def sample_stage2(
             if inspect.isawaitable(res):
                 res = await res
         except Exception as exc:  # a failing draw is a failed candidate, never a crashed run
-            return Candidate(index=i, stage=stage, error=f"draw failed: {type(exc).__name__}: {exc}"[:300])
+            return Candidate(index=i, stage=stage, error=clip_words(f"draw failed: {type(exc).__name__}: {exc}", _ERROR_LIMIT))
         cand = Candidate(index=i, stage=stage, input_tokens=int(getattr(res, "input_tokens", 0) or 0),
                          output_tokens=int(getattr(res, "output_tokens", 0) or 0),
                          recovery_steps=tuple(getattr(res, "recovery_steps", ()) or ()),
@@ -228,7 +309,7 @@ async def sample_stage2(
             return cand
         parsed = getattr(res, "parsed", None)
         if not getattr(res, "ok", False) or parsed is None:
-            cand.error = str(getattr(res, "error", "") or "no valid JSON object returned")[:300]
+            cand.error = clip_words(getattr(res, "error", "") or "no valid JSON object returned", _ERROR_LIMIT)
             return cand
         ev = evaluate_payload(i, stage, parsed, prompt=prompt, locked_symbols=locked_symbols)
         ev.input_tokens, ev.output_tokens = cand.input_tokens, cand.output_tokens
@@ -247,6 +328,8 @@ async def sample_stage2(
             refusal = refusals[0]
             break
         clean = [c for c in candidates if c.clean]
+        if not clean and any(c.outside_form for c in candidates):
+            break  # the form cannot hold the question: more draws of it would only repeat that
         if clean:
             score_candidates(clean, prompt, config.weights)
             if any(c.literal_fidelity >= 1.0 and c.clause_coverage >= 1.0 for c in clean):

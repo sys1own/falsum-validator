@@ -46,7 +46,7 @@ def test_each_surface_says_the_right_thing_about_each_advisory_target():
         assert "ACCEPTED, ADVISORY" in text and "a certified statistical interval, not a verified verdict" in text  # the MC wording is intact
         assert f"that is {FIXED}" in text  # a closed-form probability is sent here, not to the Monte Carlo target
     planner = render_manifest_for_prompt("planner")
-    assert f"FOR {FIXED}: state the formula once, then the ONE claim" in planner and "Never mention trial or replicate counts" in planner
+    assert f"FOR {FIXED}: state the formula once, then the ONE claim" in planner
     assert f"FOR {FIXED}" not in render_manifest_for_prompt("feasibility")  # the brief-writing rules are for the planner only
     assert "Never mention trial or replicate counts" not in planner.split(f"FOR {FIXED}")[1]  # the wording does not leak across targets
 

@@ -465,6 +465,11 @@ async function openCaps() {
   const add = (parent, tag, text, cls) => { const n = document.createElement(tag); n.textContent = text; if (cls) n.className = cls; parent.appendChild(n); return n; };
   add(body, 'p', 'Contract version ' + capsCache.version + '. Functions: ' + capsCache.functions.join(', ') + '. Functional ops: ' +
     capsCache.functional_ops.trajectory.concat(capsCache.functional_ops.global).join(', ') + '.');
+  const shape = capsCache.direct_prompt_structure || [];
+  if (shape.length) {
+    const d = document.createElement('details'); const sm = add(d, 'summary', 'Direct-Prompt Structure (optional)'); sm.style.cursor = 'pointer';
+    shape.forEach((s) => add(d, 'p', s.part + ': ' + s.hint)); body.appendChild(d);
+  }
   add(body, 'h4', 'Verifiable targets');
   capsCache.supported_targets.forEach((t) => {
     const d = document.createElement('details'); const sm = add(d, 'summary', t.target_id + ' (' + t.archetype + '; ' + t.quantifier_modes.join('/') + ')');

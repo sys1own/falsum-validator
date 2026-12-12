@@ -29,8 +29,10 @@ def _core_mode(monkeypatch):
     monkeypatch.setenv("HYPO_NL_SAMPLE_N", "3")
 
 
-def test_default_mode_is_legacy_until_live_canaries_have_run(monkeypatch) -> None:
+def test_core_is_the_default_and_legacy_stays_selectable(monkeypatch) -> None:
     monkeypatch.delenv("HYPO_NL_STAGE2", raising=False)
+    assert stage2_mode() == "core"
+    monkeypatch.setenv("HYPO_NL_STAGE2", "legacy")
     assert stage2_mode() == "legacy"
     caller = ScriptedCaller({"nl_stage1": [ok(text="derivation")], "nl_stage2": [ok(ALL["trace1"][2])]})
     fe = asyncio.run(run_frontend(ALL["trace1"][1], mode="research", llm_caller=caller))

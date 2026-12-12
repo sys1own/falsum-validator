@@ -252,7 +252,7 @@ class _Recorder(ScriptedCaller):
 
 
 def _run_legacy(caller, monkeypatch, payload: dict):
-    monkeypatch.delenv("HYPO_NL_STAGE2", raising=False)
+    monkeypatch.setenv("HYPO_NL_STAGE2", "legacy")
     counter = {"compiles": 0}
     real = frontend.compile_blueprint
 

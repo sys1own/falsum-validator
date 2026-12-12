@@ -94,7 +94,7 @@ A true claim ends `INCONCLUSIVE_UNVERIFIED` (no counterexample), never a verific
 
 **Advisory target.** `FIXED_VALUE_CLAIM_CHECK` (ALGEBRAIC_CLOSURE) is a claim about a value fixed by its numeric inputs and explicit formulas, such as a closed-form Gaussian tail probability, a ratio or a sum, with no random draw and no sweep. The fixed inputs of the sealed model are enclosed with outward-rounded interval arithmetic and the claim is reported as `HOLDS`, `REFUTED` or `UNDECIDED` with the enclosure. The verdict stays `INCONCLUSIVE_UNVERIFIED`: a claim the model entails is refused as tautological (the enclosure is in the message), and a false one is never verified or falsified by the gates. A pure computation with no claim remains `COMPUTE_ONLY`.
 
-`PARAM_SWEEP_GLOBAL_EXTREMUM` is available only with the core compiler (`HYPO_NL_STAGE2=core`); under the default legacy compiler it is withheld from prompts and `/api/v1/capabilities` marks it unavailable.
+Stage 2 uses the core compiler by default. `HYPO_NL_STAGE2=legacy` selects the previous compiler; `PARAM_SWEEP_GLOBAL_EXTREMUM` is not available under it (it is withheld from prompts and `/api/v1/capabilities` marks it unavailable).
 
 A request outside these targets is refused up front, naming the class and the nearest supported target:
 

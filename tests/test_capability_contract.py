@@ -576,24 +576,23 @@ def test_stage1_surrogate_verdict_naming_an_unsupported_class_is_a_refusal_not_a
 
 
 def test_the_planner_gets_the_probability_estimand_rules_and_the_other_surfaces_do_not():
-    """The planner's brief for the advisory target must state each estimand as P(expression > level) per setting, never mention trial
-    counts or confidence levels, and write the contrast only as one claim over named estimands (found live: a brief with conditional
-    notation, trial counts and a separate 'contrast estimand' left Stage 2 with estimands and no claim, E_CONTRAST_NO_CLAIM)."""
+    """The planner's brief for the advisory target states each estimand as P(expression > level) per setting and writes the
+    contrast as one claim (found live: a separate 'contrast estimand' left Stage 2 with estimands and no claim). Replicate
+    counts and confidence levels are no longer forbidden in prose: `nl/brief_lint.py` removes them."""
     planner = render_manifest_for_prompt("planner")
-    for must in ("P(expression > level)", "one per setting", "no conditional notation", "Never mention trial or replicate counts",
-                 "No separate 'contrast estimand'", "P_a - P_b >= d", "d verbatim"):
+    for must in ("P(expression > level)", "one per setting", "P_a - P_b >= d", "d verbatim"):
         assert must in planner, must
+    assert "Never mention trial or replicate counts" not in planner
     assert "FOR MONTE_CARLO_PROBABILITY_CONTRAST" not in render_manifest_for_prompt("feasibility")
-    assert "Never mention trial or replicate counts" not in render_manifest_for_prompt("feasibility")
-    assert "Never mention trial or replicate counts" not in render_manifest_for_prompt("compiler")
 
 
 def test_the_planner_forbids_a_closed_form_pmf_sum_and_the_size_ceiling_is_in_the_public_manifest():
     """Found live (several draws): Stage 2 and the brief prefer an exact pmf convolution, which at 16 trials expands to ~8000
-    characters and is refused by design. The planner is told to describe the draws instead; the ceiling is stated honestly."""
+    characters and is refused by design. The planner is told to describe the draws instead (and the Monte Carlo target form
+    refuses a hand-written pmf); the ceiling is stated honestly."""
     planner = render_manifest_for_prompt("planner")
-    assert "never a closed-form pmf sum or convolution" in planner and "exceeds its size limit" in planner
-    assert "never a closed-form pmf sum" not in render_manifest_for_prompt("feasibility")
+    assert "give no formula for a probability" in planner and "the engine samples it" in planner
+    assert "give no formula for a probability" not in render_manifest_for_prompt("feasibility")
     public = manifest_to_public_dict()
     guidance = next(u["refusal_guidance"] for u in public["unsupported_classes"] if u["class_id"] == "INDEXED_SUMS_OR_COMBINATORICS")
     assert "about 11 trials per array" in guidance and "Binomial(n, p)" in guidance

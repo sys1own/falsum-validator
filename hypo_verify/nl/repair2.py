@@ -459,10 +459,13 @@ class RepairAttempt:
     outcome: str  # accepted | rolled_back:<why> | rejected:<why> | no_progress
     before: Severity | None = None
     after: Severity | None = None
+    # The diagnostics of the model this attempt was asked to fix.
+    diagnostics: tuple[DiagnosticItem, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {"tier": self.tier, "description": self.description, "outcome": self.outcome,
-                "before": list(self.before) if self.before else None, "after": list(self.after) if self.after else None}
+                "before": list(self.before) if self.before else None, "after": list(self.after) if self.after else None,
+                "diagnostics": [f"{d.error_code}@{d.offending_collection}:{d.offending_id}" for d in self.diagnostics[:8]]}
 
 
 @dataclass(frozen=True)
@@ -487,19 +490,113 @@ MAX_TIER0_ROUNDS = 6
 LLMCall = Callable[[str, list[dict[str, str]], dict[str, Any] | None], Any]
 
 
+# ------------------------------------------------------------------ valid ids, target guard, context slice
+
+_SLICE_LIMIT = 4000
+_INDICATOR = "IND_"
+
+
+def valid_id_inventory(bp: IntentBlueprint) -> dict[str, list[str]]:
+    """Every name an edit operation may act on, exactly as the compiled model spells it (assembly mints equation ids such as
+    `eq_<name>`, so the model that repairs cannot derive them from what Stage 2 wrote)."""
+    return {
+        "equations": [e.id for e in bp.equations],
+        "symbols": [s.name for s in bp.symbols],
+        "functionals": [f.id for f in bp.functionals],
+        "estimands": [s.name[len(_INDICATOR):] for s in bp.symbols if s.name.startswith(_INDICATOR)],
+    }
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _lhs_name(lhs: str) -> str:
+    """`d(q)/dt` -> `q`, `y` -> `y`: the quantity an equation defines ('' for an implicit residual)."""
+    m = re.match(r"^\s*d\(\s*([A-Za-z]\w*)\s*\)\s*/", lhs) or re.match(r"^\s*([A-Za-z]\w*)\s*(?:\[.*\])?\s*$", lhs)
+    return m.group(1) if m else ""
+
+
+def _equation_alias(bp: IntentBlueprint, target: str) -> str | None:
+    """The one equation an unknown id unambiguously means: the omitted `eq_` prefix, a case/underscore variant, or the
+    equation that defines the named quantity. None when zero or several equations qualify."""
+    stem = target[3:] if target.lower().startswith("eq_") else target
+    for wanted in (lambda e: _key(e.id) == _key(target) or _key(e.id) == _key(f"eq_{target}"),
+                   lambda e: bool(_lhs_name(e.lhs)) and _key(_lhs_name(e.lhs)) == _key(stem)):
+        found = [e.id for e in bp.equations if wanted(e)]
+        if found:
+            return found[0] if len(found) == 1 else None
+    return None
+
+
+def resolve_edit_targets(bp: IntentBlueprint, edits: list[TypedEdit]) -> tuple[list[TypedEdit], list[str], list[str]]:
+    """Tier-0 pre-validation of a model-written edit script, before anything is applied.
+
+    Returns (edits to apply, notes for unique alias mappings, reasons for dropped operations). An operation whose target does
+    not exist is mapped only when exactly one existing id qualifies, otherwise dropped with the list of valid ids. Nothing is
+    created, and claims are not addressable by any operation.
+    """
+    ids = valid_id_inventory(bp)
+    eq_ids, symbols = set(ids["equations"]), {_key(n): [] for n in ids["symbols"]}
+    for n in ids["symbols"]:
+        symbols[_key(n)].append(n)
+    declared = set(ids["symbols"])
+    out: list[TypedEdit] = []
+    notes: list[str] = []
+    dropped: list[str] = []
+    for e in edits:
+        field_name = ("target_id" if isinstance(e, RewriteEquation) else "equation_id" if isinstance(e, SelectArchetype)
+                      else "symbol" if isinstance(e, (SetDomain, AssignCoefficientUnit)) else None)
+        if field_name is None:  # DefineSymbol creates a name; BindFunctional may create a functional (both validated on apply)
+            out.append(e)
+            continue
+        target = getattr(e, field_name)
+        if field_name in ("target_id", "equation_id"):
+            if target in eq_ids:
+                out.append(e)
+                continue
+            alias, kind, valid = _equation_alias(bp, target), "equation", ids["equations"]
+        else:
+            if target in declared:
+                out.append(e)
+                continue
+            cands = symbols.get(_key(target), [])
+            alias, kind, valid = (cands[0] if len(cands) == 1 else None), "symbol", ids["symbols"]
+        if alias is None:
+            dropped.append(f"{e.operation}: unknown {kind} {target!r}; valid {kind} ids: {', '.join(valid[:24]) or 'none'}")
+            continue
+        out.append(e.model_copy(update={field_name: alias}))
+        notes.append(f"target_alias:{target}->{alias}")
+    return out, notes, dropped
+
+
 def _slice_context(bp: IntentBlueprint, cres: CompileResult) -> str:
+    """Compact model for the repair call. The id inventory comes first and is never cut; detail is dropped row by row."""
     names: set[str] = set()
     for d in cres.diagnostics:
         names.add(d.offending_id)
         names.update(re.findall(r"'([A-Za-z][A-Za-z0-9_]*)'", d.math_explanation))
-    ctx = {
-        "symbols": [dict(name=s.name, role=s.role, unit=s.unit, value=s.value_expr, low=s.domain_low, high=s.domain_high)
-                    for s in bp.symbols][:40],
-        "equations": [dict(id=e.id, form=e.form, lhs=e.lhs, rhs=e.rhs, guard=e.regime_condition) for e in bp.equations
-                      if e.id in names or any(re.search(rf"\b{re.escape(n)}\b", f"{e.lhs} {e.rhs}") for n in names)][:12],
-        "functionals": [f.model_dump() for f in bp.functionals],
-    }
-    return json.dumps(ctx, separators=(",", ":"), ensure_ascii=True)[:2400]
+
+    def relevant(e: Any) -> bool:
+        return e.id in names or any(re.search(rf"\b{re.escape(n)}\b", f"{e.lhs} {e.rhs}") for n in names)
+
+    ctx: dict[str, Any] = {"valid_ids": valid_id_inventory(bp), "equations": [], "functionals": [], "symbols": []}
+
+    def size() -> int:
+        return len(json.dumps(ctx, separators=(",", ":"), ensure_ascii=True))
+
+    rows: list[tuple[str, dict[str, Any]]] = []
+    ordered = sorted(bp.equations, key=lambda e: not relevant(e))  # the equations named by a diagnostic first
+    rows += [("equations", dict(id=e.id, form=e.form, lhs=e.lhs, rhs=_clip(e.rhs, 240), guard=e.regime_condition))
+             for e in ordered]
+    rows += [("functionals", f.model_dump()) for f in bp.functionals]
+    rows += [("symbols", dict(name=s.name, role=s.role, unit=s.unit, value=s.value_expr, low=s.domain_low, high=s.domain_high))
+             for s in sorted(bp.symbols, key=lambda s: s.name not in names)]
+    for section, row in rows:
+        ctx[section].append(row)
+        if size() > _SLICE_LIMIT:
+            ctx[section].pop()
+    return json.dumps(ctx, separators=(",", ":"), ensure_ascii=True)
 
 
 async def repair_blueprint(
@@ -528,18 +625,19 @@ async def repair_blueprint(
     def transact(candidate: IntentBlueprint, desc: str, tier: Literal[0, 1]) -> bool:
         nonlocal cur_bp, cur
         before = severity(cur, seen_fingerprints=frozenset(seen))
+        asked = cur.diagnostics
         if compute_claim_lock(candidate) != lock0:
-            attempts.append(RepairAttempt(tier, desc, "rolled_back:CLAIM_LOCK_VIOLATION", before, None))
+            attempts.append(RepairAttempt(tier, desc, "rolled_back:CLAIM_LOCK_VIOLATION", before, None, asked))
             return False
         res = recompile(candidate)
         after = severity(res, seen_fingerprints=frozenset(seen))
         if res.ok or after < before:
-            attempts.append(RepairAttempt(tier, desc, "accepted", before, after))
+            attempts.append(RepairAttempt(tier, desc, "accepted", before, after, asked))
             cur_bp, cur = (res.blueprint or candidate), res
             if not res.ok:
                 seen.add(compute_diagnostic_fingerprint(res.diagnostics))
             return True
-        attempts.append(RepairAttempt(tier, desc, "rolled_back:no strict improvement", before, after))
+        attempts.append(RepairAttempt(tier, desc, "rolled_back:no strict improvement", before, after, asked))
         return False
 
     seen.add(compute_diagnostic_fingerprint(cur.diagnostics))
@@ -555,7 +653,7 @@ async def repair_blueprint(
             cand = _apply_ledger_ops(apply_edits(cur_bp, edits, locked_equation_ids=locked_equation_ids, prompt=prompt)
                                      if edits else cur_bp, ledger_ops)
         except EditRejected as exc:
-            attempts.append(RepairAttempt(0, "; ".join(notes), f"rejected:{exc}"))
+            attempts.append(RepairAttempt(0, "; ".join(notes), f"rejected:{exc}", diagnostics=cur.diagnostics))
             break
         if not transact(cand, "; ".join(notes), 0):
             break
@@ -584,25 +682,32 @@ async def repair_blueprint(
         recovery.extend(getattr(res, "recovery_steps", ()) or ())
         if not getattr(res, "ok", False) or getattr(res, "parsed", None) is None:
             last_error = str(getattr(res, "error", "") or "no valid edit script returned")[:160]
-            attempts.append(RepairAttempt(1, f"{stage}: no usable script", f"rejected:{last_error}"))
+            attempts.append(RepairAttempt(1, f"{stage}: no usable script", f"rejected:{last_error}", diagnostics=cur.diagnostics))
             continue
         try:
             script = EditScript.model_validate(res.parsed)
             typed = [to_typed_edit(w) for w in script.edits]
         except (ValidationError, EditRejected) as exc:
             last_error = f"edit script invalid: {str(exc).splitlines()[0][:140]}"
-            attempts.append(RepairAttempt(1, f"{stage}: invalid script", f"rejected:{last_error}"))
+            attempts.append(RepairAttempt(1, f"{stage}: invalid script", f"rejected:{last_error}", diagnostics=cur.diagnostics))
             continue
         if not typed:
-            attempts.append(RepairAttempt(1, f"{stage}: empty script", "no_progress"))
+            attempts.append(RepairAttempt(1, f"{stage}: empty script", "no_progress", diagnostics=cur.diagnostics))
             return Repair2Result(cur_bp, cur, tuple(attempts), llm_calls, in_tok, out_tok, "REPAIR_DECLINED",
                                  tuple(script.residual_clarification[:3]), tuple(recovery))
         desc = f"{stage}: " + ", ".join(f"{t.operation}" for t in typed)
+        typed, alias_notes, dropped = resolve_edit_targets(cur_bp, typed)
+        if alias_notes or dropped:
+            desc += " [" + "; ".join([*alias_notes, *(d.split(";")[0] for d in dropped)]) + "]"
+        if not typed:
+            last_error = _clip("; ".join(dropped), 600)
+            attempts.append(RepairAttempt(1, desc, f"rejected:{last_error}", diagnostics=cur.diagnostics))
+            continue
         try:
             cand = apply_edits(cur_bp, typed, locked_equation_ids=locked_equation_ids, prompt=prompt)
         except EditRejected as exc:
-            last_error = str(exc)[:200]
-            attempts.append(RepairAttempt(1, desc, f"rejected:{last_error}"))
+            last_error = _clip(str(exc), 600)
+            attempts.append(RepairAttempt(1, desc, f"rejected:{last_error}", diagnostics=cur.diagnostics))
             continue
         if transact(cand, desc, 1):
             last_error = ""

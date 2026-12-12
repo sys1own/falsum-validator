@@ -48,6 +48,11 @@ def _make_mock_caller(stage2_payload: dict, *, repair_payload: dict | None = Non
     return _caller, calls
 
 
+@pytest.fixture(autouse=True)
+def _legacy_stage2(monkeypatch):
+    monkeypatch.setenv("HYPO_NL_STAGE2", "legacy")  # the scripted replies are legacy-format blueprints
+
+
 @pytest.mark.asyncio
 async def test_replay_trace1_casual_bioenergetics_claimless_and_no_shbt(monkeypatch) -> None:
     caller, calls = _make_mock_caller(TRACE1)

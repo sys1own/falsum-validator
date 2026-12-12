@@ -17,6 +17,9 @@ OPERATIONS (field `operation`; `target_id` names the thing acted on)
   and window_low "none" to clear a stale window.
 - SelectArchetype: target_id = equation id; form = the equation form that routes the problem correctly.
 
+Every target_id that acts on something existing is copied exactly from `valid_ids` in the compact model. An equation id is
+not its left-hand side: never guess one. Claims are not editable and have no operation.
+
 RULES
 1. You may not edit, add or remove any claim, threshold, comparator or quote. Edits that change a claim are rolled back.
 2. Never invent numbers the prompt does not give. If a missing number is needed and the prompt lacks it, send no edits and

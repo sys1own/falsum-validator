@@ -301,6 +301,7 @@ async def run_frontend(
     tier_used = ""
     recovery_steps: list[str] = []
     stage1_tokens = (0, 0)
+    caller_target, suggested_target = matched_target_id, None
 
     # ---- Stage 1: Free-form scientific / architecture derivation ----
     if not skip_stage1:
@@ -327,6 +328,7 @@ async def run_frontend(
         if s1_res.ok:
             derivation = s1_res.raw_text
             refusal, unsupported, stage1_target = _parse_stage1_capability(derivation)
+            suggested_target = stage1_target
             if stage1_target and not matched_target_id:
                 matched_target_id = stage1_target
             if refusal and unsupported and allow_capability_refusal:
@@ -345,7 +347,7 @@ async def run_frontend(
         return await run_core_stage2(
             prompt_nfc=prompt_nfc, derivation=derivation, llm_caller=llm_caller, locked_symbols=locked_symbols,
             locked_equation_ids=locked_equation_ids, progress_cb=progress_cb, stage1_tokens=stage1_tokens,
-            matched_target_id=matched_target_id)
+            matched_target_id=matched_target_id, caller_target=caller_target, suggested_target=suggested_target)
 
     # ---- Stage 2: Constrained blueprint projection (+ at most 1 schema re-ask) ----
     wire_schema = to_portable_wire_schema(IntentBlueprint)

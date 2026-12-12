@@ -1,8 +1,8 @@
 """Stage 2 + repair through the minimal-core path (`nl/frontend_core.py`, layer 3).
 
 `IntentCore` draws -> deterministic assembly -> compile-in-the-loop sampling -> typed transactional repair.
-`run_frontend` delegates here when the Stage 2 mode is "core" (env `HYPO_NL_STAGE2=core`); the legacy
-`invar.intent.v1` path is untouched and remains the default until the live canary matrix has been run.
+`run_frontend` delegates here by default; `HYPO_NL_STAGE2=legacy` selects the previous `invar.intent.v1` projection,
+which is kept as the fallback.
 """
 from __future__ import annotations
 
@@ -27,8 +27,18 @@ from hypo_verify.nl.frontend import (
     with_capability_contract,
 )
 from hypo_verify.nl.planlint import lint_plan, render_findings
+from hypo_verify.nl.repair import compute_diagnostic_fingerprint
 from hypo_verify.nl.repair2 import Repair2Result, repair_blueprint, severity
-from hypo_verify.nl.sample import Candidate, SamplerConfig, SampleOutcome, evaluate_payload, sample_stage2
+from hypo_verify.nl.sample import (
+    Candidate,
+    SamplerConfig,
+    SampleOutcome,
+    clip_words,
+    evaluate_payload,
+    sample_stage2,
+    structured_error_digest,
+)
+from hypo_verify.nl.target_schemas import classify_target, form_wire_schema, render_stage2_prompt
 
 # An answerable prompt may only end in NEEDS_CLARIFICATION when what is missing is something the USER must supply.
 _CLARIFIABLE = frozenset({"E_UNDERDETERMINED_SYSTEM", "E_DOMAIN_UNBOUND", "E_UNGROUNDED_CLAIM", "E_TEMPORAL_SCOPE_UNBOUND"})
@@ -36,7 +46,12 @@ _CLARIFIABLE = frozenset({"E_UNDERDETERMINED_SYSTEM", "E_DOMAIN_UNBOUND", "E_UNG
 
 def stage2_mode() -> str:
     raw = (os.environ.get("HYPO_NL_STAGE2") or "").strip().lower()
-    return "core" if raw == "core" else "legacy"
+    return "legacy" if raw == "legacy" else "core"
+
+
+def target_forms_enabled() -> bool:
+    """Target-conditioned Stage 2 forms (on by default on the core path; `HYPO_NL_TARGET_FORMS=0` restores the full contract)."""
+    return (os.environ.get("HYPO_NL_TARGET_FORMS") or "").strip().lower() not in ("0", "false", "off", "no")
 
 
 def sampler_config_from_env() -> SamplerConfig:
@@ -72,8 +87,10 @@ def _attempt_log(rep: Repair2Result | None, final_pass: str, diags: tuple[Diagno
     """One entry per repair attempt plus the final compile; the final entry carries the claims and quotes Stage 2 chose (diagnostics only)."""
     log: list[dict[str, Any]] = []
     for i, a in enumerate(rep.attempts if rep else (), 1):
-        log.append({"attempt": i, "pass": f"repair2-tier{a.tier}", "fingerprint": "", "allowed_targets": [],
-                    "diagnostics": [], "outcome": f"{a.description} -> {a.outcome}"})
+        seen = tuple(getattr(a, "diagnostics", ()) or ())
+        log.append({"attempt": i, "pass": f"repair2-tier{a.tier}",
+                    "fingerprint": compute_diagnostic_fingerprint(seen) if seen else "", "allowed_targets": [],
+                    "diagnostics": [_brief_diagnostic(d) for d in seen], "outcome": f"{a.description} -> {a.outcome}"})
     log.append({"attempt": len(log) + 1, "pass": final_pass or "compile", "fingerprint": "", "allowed_targets": [],
                 "diagnostics": [_brief_diagnostic(d) for d in diags], "outcome": f"halted: {halt}" if halt else "",
                 "claims": _claim_snapshot(rep.blueprint) if rep is not None else []})
@@ -90,22 +107,46 @@ async def run_core_stage2(
     progress_cb: ProgressCallback | None,
     stage1_tokens: tuple[int, int] = (0, 0),
     matched_target_id: str | None = None,
+    caller_target: str | None = None,
+    suggested_target: str | None = None,
 ) -> FrontendResult:
     mode = "research"
-    s2_sys = with_capability_contract(load_prompt_text("stage2_core.txt"), matched_target_id)
     plan_findings = lint_plan(prompt_nfc, derivation)
     s2_user = _build_block_b(prompt=prompt_nfc, evidence_bundle="", derivation=derivation) + render_findings(plan_findings)
-    wire_schema = to_portable_wire_schema(IntentCore)
-    base_msgs = [{"role": "system", "content": s2_sys}, {"role": "user", "content": s2_user}]
     cfg = sampler_config_from_env()
 
-    async def draw(i: int):
-        stage = "nl_stage2_core" if i == 0 else "nl_stage2_core_sample"
-        _emit(progress_cb, "nl_stage2_dispatch", {"stage": stage, "draw": i})
-        return await _invoke(llm_caller, stage, list(base_msgs), wire_schema)
+    def contract(target: str | None) -> tuple[list[dict[str, str]], dict[str, Any], str]:
+        """(messages, wire schema, schema name): one target's form, or the full `IntentCore` when no target is clear."""
+        if target is None:
+            system = with_capability_contract(load_prompt_text("stage2_core.txt"), matched_target_id)
+            schema, name = to_portable_wire_schema(IntentCore), "invar.intent_core.v2"
+        else:
+            system, schema = render_stage2_prompt(target), form_wire_schema(target)
+            name = schema["properties"]["schema_version"]["enum"][0]
+        return [{"role": "system", "content": system}, {"role": "user", "content": s2_user}], schema, name
 
-    outcome = await sample_stage2(draw, prompt=prompt_nfc, config=cfg, locked_symbols=locked_symbols,
-                                  progress_cb=lambda e, p: _emit(progress_cb, e, p))
+    async def sample(target: str | None) -> SampleOutcome:
+        msgs, schema, _ = contract(target)
+
+        async def draw(i: int):
+            stage = "nl_stage2_core" if i == 0 else "nl_stage2_core_sample"
+            _emit(progress_cb, "nl_stage2_dispatch", {"stage": stage, "draw": i, "target_form": target or ""})
+            return await _invoke(llm_caller, stage, list(msgs), schema)
+
+        return await sample_stage2(draw, prompt=prompt_nfc, config=cfg, locked_symbols=locked_symbols,
+                                   progress_cb=lambda e, p: _emit(progress_cb, e, p))
+
+    target = classify_target(prompt_nfc, caller_target, suggested=suggested_target) if target_forms_enabled() else None
+    outcome = await sample(target)
+    if target is not None and outcome.chosen is None and any(c.outside_form for c in outcome.candidates):
+        _emit(progress_cb, "nl_target_form_fallback", {"target_form": target})
+        first = outcome
+        target = None
+        outcome = await sample(target)
+        outcome = SampleOutcome(first.candidates + outcome.candidates, outcome.chosen, outcome.best_failed or first.best_failed,
+                                first.waves + outcome.waves, first.input_tokens + outcome.input_tokens,
+                                first.output_tokens + outcome.output_tokens, outcome.early_exit, outcome.refusal)
+    base_msgs, wire_schema, schema_name = contract(target)
     recovery = tuple(s for c in outcome.candidates for s in c.recovery_steps)
     tier_used = next((c.tier_used for c in outcome.candidates if c.tier_used), "")
     common = dict(mode=mode, stage1_markdown=derivation, tier_used=tier_used, recovery_steps=recovery)
@@ -119,9 +160,9 @@ async def run_core_stage2(
     if ch is None and outcome.best_failed is None:
         # nothing reached the compiler: one schema re-ask carrying the first error (mirrors the legacy path)
         reask = True
-        err = next((c.error for c in outcome.candidates if c.error), "No valid JSON object returned")
-        msgs = list(base_msgs) + [{"role": "user", "content": f"Your previous JSON failed validation: {err}\n"
-                                                              "Output a single valid invar.intent_core.v2 json object."}]
+        err = structured_error_digest(outcome.candidates)
+        msgs = list(base_msgs) + [{"role": "user", "content": f"Your previous JSON failed validation:\n{err}\n"
+                                                              f"Output a single valid {schema_name} json object."}]
         res = await _invoke(llm_caller, "nl_stage2_core_reask", msgs, wire_schema)
         if getattr(res, "refused", False):
             return FrontendResult(ok=True, early_verdict="REFUSED_UNSUITABLE",
@@ -136,7 +177,7 @@ async def run_core_stage2(
                 outcome = SampleOutcome(outcome.candidates + (ev,), None, ev, outcome.waves, outcome.input_tokens,
                                         outcome.output_tokens, False)
             else:
-                err = ev.error or err
+                err = structured_error_digest((ev,))
         else:
             err = res.error or err
         if ch is None and outcome.best_failed is None:
@@ -148,7 +189,7 @@ async def run_core_stage2(
                                             valid_options=[]),),
                 attempt_log=({"attempt": 0, "pass": "stage2_schema", "fingerprint": "", "allowed_targets": [],
                               "diagnostics": [{"code": "E_SCHEMA", "collection": "root", "id": "root",
-                                               "message": " ".join(str(err).split())[:240]}],
+                                               "message": clip_words(err, 600)}],
                               "outcome": "halted: Stage 2 output never validated against invar.intent_core.v2"},),
                 halt_reason="stage 2 core validation failed after re-ask",
                 telemetry=_telemetry(outcome, None, stage1_tokens=stage1_tokens, plan=plan_findings, reask=True), **common)
