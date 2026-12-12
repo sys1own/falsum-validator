@@ -86,6 +86,34 @@ four open items below are closed and a matrix fixture reaches a certified verdic
    Item 2 is three pieces, in order: (i, done above) lower `MONTE_CARLO` SciIR to a stateless-intrinsic kernel (SEED slot + counter, including
    `rand_binomial` as an unrolled stateless Bernoulli sum) that the guard accepts; (ii) a replicate runner that feeds
    `mc_contrast.certify_native_contrast`; (iii) the contrast verdict inside the 8 gates. None is started.
+   **Piece 3 findings (investigated, not implemented): what a verified verdict for a probability claim would have to change.**
+   - *Claim never becomes a target.* For the sealed 16-comparator model the claim `Gap >= 0.5` is compiled as an `AUXILIARY`
+     obligation and the IHCG is `claimless`, so the run ends `COMPUTED_NO_CLAIM`. Making a probability claim a
+     `HYPOTHESIS_TARGET` is the first change; it then reaches `phi_lock`, `phi_nonvac` and `phi_nontrivial`, which reason about the
+     obligation symbolically and have no notion of a population probability.
+   - *The terminal verdicts are a closed set.* `VERIFIED_FALSIFICATION` needs a `FalsificationCertificate` whose `mode` is one of
+     `MODE1_DEDUCTIVE_MUS`, `MODE2A_COUNTEREXAMPLE`, `MODE2B_EXHAUSTIVE_ENCLOSURE`, each with its own `passed` rule in
+     `research/meaningfulness.py`; `VERIFIED_DISCOVERY` needs a passing `significance_audit` from a primary-versus-baseline
+     comparison (`_mc_ensemble`: a paired difference of means against a synthesised null). `mc_replicates` fits neither: its
+     refutation is a statistical statement with error <= alpha about one fixed model, not a deductive proof, a witness, or a
+     comparison against a null.
+   - *What the current MC route does.* `_mc_ensemble` and `mc_mean_constraints` obtain the population mean of one uniform-driven
+     sample SYMBOLICALLY (polynomial or rational integration over the uniforms) and hand it to Z3 and the box refuters. A count of
+     discrete Bernoulli trials whose probabilities come from `normal_cdf` has no such closed form.
+   Three ways forward, in order of increasing change to the trust core; the choice is the maintainer's:
+   - **A. Advisory statistical evidence only (no new verdict).** After a sealed MONTE_CARLO run, execute `mc_replicates` and attach
+     its certificate (counts, intervals, verdict, provenance) to the result and report as clearly labelled statistical evidence. The
+     epistemic verdict stays `INCONCLUSIVE_UNVERIFIED` / `COMPUTED_NO_CLAIM`. No gate or certificate schema changes; a user gets the
+     certified interval and the SUPPORTED/REFUTED statement, and the engine never claims more than it proves.
+   - **B. Deterministic exact route for independent binomial structure.** For models that are sums of independent
+     `rand_binomial` terms with constant parameters, enclose the exact probability by interval arithmetic over the discrete
+     convolution (no sampling, no alpha), and certify through the existing deductive modes. Narrow but rigorous.
+   - **C. A new statistical falsification mode.** Add `MODE3_STATISTICAL_CONTRAST` to `FalsificationCertificate` (a closed
+     `Literal`, a `passed` rule, the gates, receipts and `vault verify`), with alpha recorded and a mandatory true-claim control.
+     Broadest, and the only option that changes the certificate schema and the meaning of `VERIFIED_FALSIFICATION` (it would no longer
+     be fully deductive or witness-based).
+   Recommendation: A now (safe, useful, honest), B when the independent-binomial class matters, C only with an explicit decision
+   that a calibrated statistical refutation may carry the same verdict name.
 3. **Nontriviality over a sampled quantity.** The gate cannot decide a claim over a random quantity and refuses it
    (`NONTRIVIALITY_UNDECIDED`). It needs a statistical form: the claim must be refutable and satisfiable on the certified interval,
    not on a single draw.
