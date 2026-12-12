@@ -157,3 +157,16 @@ wording is unchanged and a closed-form probability is explicitly sent to the new
 ALGEBRAIC_CLOSURE model that has a claim to it (a pure computation stays `COMPUTE_ONLY`). The planner is told to state the formula
 once and the one claim, with no auxiliary quantity (the brief that failed asked for a standardised deviation and an erfc form).
 Planner block 1529 tokens (limit 1560). Offline only: whether a live planner now writes a brief that compiles has not been re-run.
+
+## 11. Update: live run of the new target, and the retrieval-numeral finding
+
+One live plan-and-run of the Gaussian-tail prompt (core compiler): the plan now matches `FIXED_VALUE_CLAIM_CHECK` (`OPTIMAL_DIRECT`),
+so the routing fix works, but the brief did not compile. The stored diagnostics show the real cause: attempts 1 and 2 had no diagnostics
+and their repairs were rejected for rewriting equations that do not exist (`eq1`, `eq_prob`); at attempt 3 the fidelity gate raised
+`E_NUMERIC_LITERAL_LOST` for `2.0`, which appeared only in the brief's Literature Retrieval Directives ("... for z = 2.0", "... at 2.0 for
+cross-checking"). The gate requires every numeral of the brief to appear in the compiled model, and a search query is not a model input.
+(The earlier `eq_y`, `eq_z_score` repair failures may have had the same hidden cause; not checked.)
+
+Change (prompt only, `research/expert_prompt.py`): the template now says the retrieval queries are made of words only, with no digit or
+numeral (tested, including that the rule line itself contains no digit). The fidelity gate is unchanged. The alternative, exempting
+that section from the numeric-literal scan, is more robust but touches the gate and was not done. Not re-run live.

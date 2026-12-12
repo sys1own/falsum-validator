@@ -48,7 +48,7 @@ For a refusal or NEEDS_CLARIFICATION set expert_prompt to "". Otherwise expert_p
 900 words) whose first line is "Target: <TARGET_ID>" followed by EXACTLY these four sections, each with an unnumbered "##" heading (never number headings or list items: a digit next to a word like "below" is read as a quantitative clause):
 ## Objective & Quantitative Targets: the exact quantities to compute, with units. Do not write any threshold or comparator here.
 ## Governing Formulation: equations, state variables, parameters with SI units, finite bounds of every searched quantity, initial conditions, horizon.
-## Literature Retrieval Directives: the empirical constants and benchmark values to look up, as short keyword queries.
+## Literature Retrieval Directives: the empirical constants and benchmark values to look up, as short keyword queries made of words only, with NO digit or numeral in any query (a number there is read as a model input and fails the run).
 ## Verification Protocol: quantifier (exists / for-all), horizon, tolerances, then the ONE claim as a single plain sentence, then in words only (no number, no comparator symbol) what would falsify it.
 The claim's comparator and threshold appear exactly once in the whole brief: a second restatement is compiled as an uncovered claim and fails the run.
 Copy every numerical parameter of the request verbatim; mark each unknown constant as an assumption, never invent
