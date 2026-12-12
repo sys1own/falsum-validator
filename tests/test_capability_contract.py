@@ -121,7 +121,7 @@ def test_rendered_blocks_are_deterministic_frugal_and_generated_from_the_registr
         assert text == render_manifest_for_prompt(mode)
         assert all(fn_name in text for fn_name in MANIFEST.functions)
         assert all(op in text for op in (*TRAJECTORY_FUNCTIONAL_OPS, *GLOBAL_FUNCTIONAL_OPS))
-        assert len(text) // 4 <= (1160 if mode != "compiler" else 370), (mode, len(text) // 4)
+        assert len(text) // 4 <= (1270 if mode != "compiler" else 370), (mode, len(text) // 4)
     full = render_manifest_for_prompt("planner")
     assert all(t.target_id in full for t in SUPPORTED_TARGETS) and all(u.class_id in full for u in UNSUPPORTED_CLASSES)
     one = render_manifest_for_prompt("compiler", "ODE_TRAJECTORY_CLAIM")
@@ -573,3 +573,16 @@ def test_stage1_surrogate_verdict_naming_an_unsupported_class_is_a_refusal_not_a
     assert _parse_stage1_capability(named) == ("REFUSED_UNSUITABLE", "INDEXED_SUMS_OR_COMBINATORICS", "COMPUTE_ONLY")
     plain = "## 6. Feasibility\nREFORMULATED_SURROGATE. ok.\n\nMatched target: ODE_TRAJECTORY_CLAIM\nUnsupported class: NONE\n"
     assert _parse_stage1_capability(plain) == (None, None, "ODE_TRAJECTORY_CLAIM")
+
+
+def test_the_planner_gets_the_probability_estimand_rules_and_the_other_surfaces_do_not():
+    """The planner's brief for the advisory target must state each estimand as P(expression > level) per setting, never mention trial
+    counts or confidence levels, and write the contrast only as one claim over named estimands (found live: a brief with conditional
+    notation, trial counts and a separate 'contrast estimand' left Stage 2 with estimands and no claim, E_CONTRAST_NO_CLAIM)."""
+    planner = render_manifest_for_prompt("planner")
+    for must in ("P(expression > level)", "one per setting", "no conditional notation", "Never mention trial or replicate counts",
+                 "No separate 'contrast estimand'", "P_a - P_b >= d", "d verbatim"):
+        assert must in planner, must
+    assert "FOR MONTE_CARLO_PROBABILITY_CONTRAST" not in render_manifest_for_prompt("feasibility")
+    assert "Never mention trial or replicate counts" not in render_manifest_for_prompt("feasibility")
+    assert "Never mention trial or replicate counts" not in render_manifest_for_prompt("compiler")

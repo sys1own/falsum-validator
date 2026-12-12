@@ -218,3 +218,15 @@ Findings (measured, `tests/nl/test_sum_unroll.py`):
    and even a trivially false fixed-value claim (`y = a*b = 6`, claim `y >= 10`) ends `INCONCLUSIVE_UNVERIFIED`, because the engine
    falsifies by counterexample over a free domain and a fixed-parameter value has none. So there is no verdict, advisory or certified,
    on this route; the value itself is the deliverable. This is the same limitation as `EQUILIBRIUM_VALUE_CLAIM`.
+
+## Update: planner rules for the advisory target (after the latest live draw)
+
+The last live run (core compiler) matched the target and failed at Stage 2 with `E_CONTRAST_NO_CLAIM`. The planner's brief wrote the
+estimands in conditional notation (`prob_exceed(C(s2) > C(s1) | sigma = 0.02 V)`), invented trial counts ("n_a identical trials per
+setting... the trial count is an assumption to be declared"), and described a separate "contrast estimand with success indicator",
+with the real claim as one sentence after those. The planner block of the capability contract now carries a rule for this target
+(`ir/capabilities.py`): each estimand is `P(expression > level)` over declared random quantities, one per setting with that setting's
+numbers substituted; no conditional notation; no trial, replicate or confidence-level wording; no separate contrast estimand, only the
+claim `P_a - P_b >= d` over the named estimands with `d` verbatim. It appears in the planner block only (tested), at a cost of about
+100 tokens (planner block 1254 tokens, limit raised to 1270). This is a prompt change, verified offline only: whether a live planner
+now writes a brief Stage 2 compiles has not been re-run.

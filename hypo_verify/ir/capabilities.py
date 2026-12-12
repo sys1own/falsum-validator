@@ -378,6 +378,11 @@ def render_manifest_for_prompt(mode: Mode = "planner", target_id: str | None = N
                      "unsupported_class and, where scientifically valid, propose a reduced-order alternative for the nearest target. "
                      "If a required input is missing and cannot be assumed, use NEEDS_CLARIFICATION + missing_required_inputs. "
                      "Extra keys inside feasibility: matched_target_id, missing_required_inputs (list), unsupported_class.")
+        if m.advisory:
+            lines.append(f"FOR {m.advisory[0].target_id}: each estimand is P(expression > level) over declared random quantities, one per "
+                         "setting with that setting's numbers substituted, no conditional notation ('| sigma = ...'). Never mention trial or "
+                         "replicate counts or confidence levels. No separate 'contrast estimand': the contrast is only the claim, one "
+                         "sentence 'P_a - P_b >= d' over the named estimands, d verbatim.")
     return "\n".join(lines)
 
 
