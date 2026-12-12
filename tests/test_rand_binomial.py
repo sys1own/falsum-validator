@@ -30,7 +30,9 @@ from tests.audit.authored import claim, core, eq, q
 
 
 def _prelude() -> dict:
-    scope: dict = {"math": math}
+    from hypo_verify.algorithms import prng as kr  # parity-tested against the intrinsics the kernel child injects
+
+    scope: dict = {"math": math, "invar_rand_u01": kr.invar_rand_u01, "invar_rand_normal": kr.invar_rand_normal}
     exec(_SPLITMIX64_HELPERS, scope)  # test-only: the helper block is a fixed source constant, not model output
     return scope
 
@@ -86,9 +88,16 @@ def test_valid_call_parses_and_flags_randomness():
 # Python kernel prelude (exact, fail closed)
 # ---------------------------------------------------------------------------------------------------------------------
 def test_python_prelude_draw_is_exact_bounded_and_fails_closed():
-    draw = _prelude()["_splitmix64_binomial"]
+    scope = _prelude()
+    draw = scope["_splitmix64_binomial"]
     n, p, reps = 16, 0.3, 4000
-    counts = [draw(1, n, p) for _ in range(reps)]
+
+    def one_replicate(seed, *args):
+        scope["MC_SEED"] = seed  # one replicate = one seed: the helpers carry no state
+        return draw(*args)
+
+    assert one_replicate(7, 1, n, p) == one_replicate(7, 1, n, p)  # stateless: a repeated call is the same draw
+    counts = [one_replicate(seed, 1, n, p) for seed in range(reps)]
     assert all(0.0 <= c <= n and c == int(c) for c in counts)
     mean = sum(counts) / reps
     assert abs(mean - n * p) < 5 * math.sqrt(n * p * (1 - p) / reps)

@@ -62,7 +62,15 @@ four open items below are closed and a matrix fixture reaches a certified verdic
    - Behind that: `_mc_ensemble` is a difference-of-means design (it needs `mc_difference_bounds`, `mechanism_parameters` and a
      synthesised null baseline) and certifies one margin, not a probability contrast; a claim over a single sampled observable is
      refused by the nontriviality gate (item 3).
-   So item 2 is three pieces, in order: (i) lower `MONTE_CARLO` SciIR to a stateless-intrinsic kernel (SEED slot + counter, including
+   **Piece 1 (done): stateless lowering.** `emit_python_kernel_from_sciir` now emits `invar_rand_u01(MC_SEED, step_key, site)` instead of
+   the dict-backed helpers: `MC_SEED` is a validated module-level integer literal (`mc_seed` argument, one replicate = one seed),
+   the step key separates uniform / normal / exponential / binomial trial `i`, and the site is the SciIR `draw_stream_id`. The pipeline
+   injects the canonical `invar_splitmix64_stateless` / `invar_rand_u01` before the guard, so the kernel passes `PreWrite_Guard` and the
+   sealed 16-comparator model now executes (verdict `COMPUTED_NO_CLAIM`, never a verified verdict). A model that both draws random
+   numbers and integrates STATE is refused (`STOCHASTIC_DYNAMICS_UNSUPPORTED`): a fixed key would repeat the same noise each step.
+   Python-kernel draws and native draws still use different key schedules (hazard 3); they must not be mixed in one certificate.
+   Tests: `tests/test_mc_stateless_kernel.py`.
+   Item 2 is three pieces, in order: (i, done above) lower `MONTE_CARLO` SciIR to a stateless-intrinsic kernel (SEED slot + counter, including
    `rand_binomial` as an unrolled stateless Bernoulli sum) that the guard accepts; (ii) a replicate runner that feeds
    `mc_contrast.certify_native_contrast`; (iii) the contrast verdict inside the 8 gates. None is started.
 3. **Nontriviality over a sampled quantity.** The gate cannot decide a claim over a random quantity and refuses it

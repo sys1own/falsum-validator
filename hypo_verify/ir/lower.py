@@ -14,26 +14,16 @@ if TYPE_CHECKING:
     from hypo_verify.research.meaningfulness import ForcingSchedule
 
 
-_SPLITMIX64_HELPERS = """_SPLITMIX_STATE = {}
-
-def _splitmix64_next(stream_id):
-    z = (_SPLITMIX_STATE.get(stream_id, (int(stream_id) + 1) * 0x9E3779B97F4A7C15) + 0x9E3779B97F4A7C15) & 0xFFFFFFFFFFFFFFFF
-    _SPLITMIX_STATE[stream_id] = z
-    z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & 0xFFFFFFFFFFFFFFFF
-    z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & 0xFFFFFFFFFFFFFFFF
-    return (z ^ (z >> 31)) & 0xFFFFFFFFFFFFFFFF
+_SPLITMIX64_HELPERS = """MC_SEED = 0
 
 def _splitmix64_uniform01(stream_id=0):
-    return ((_splitmix64_next(stream_id) >> 11) + 0.5) * (1.0 / (1 << 53))
+    return invar_rand_u01(MC_SEED, 0, stream_id)
 
 def _splitmix64_normal01(stream_id=0):
-    u1 = max(1e-15, _splitmix64_uniform01(stream_id))
-    u2 = _splitmix64_uniform01(stream_id + 104729)
-    return math.sqrt(-2.0 * math.log(u1)) * math.cos(2.0 * math.pi * u2)
+    return invar_rand_normal(MC_SEED, 1099511627776, stream_id)
 
 def _splitmix64_exponential1(stream_id=0):
-    u = max(1e-15, 1.0 - _splitmix64_uniform01(stream_id))
-    return -math.log(u)
+    return -math.log(1.0 - invar_rand_u01(MC_SEED, 2199023255552, stream_id))
 
 def _splitmix64_binomial(stream_id, n, p, *_extra):
     n_int = int(n) if n == n and abs(n) < 1e9 else 0
@@ -41,7 +31,7 @@ def _splitmix64_binomial(stream_id, n, p, *_extra):
         return float('nan')
     hits = 0
     for i in range(n_int):
-        if _splitmix64_uniform01(stream_id + 15485863 * (i + 1)) < p:
+        if invar_rand_u01(MC_SEED, 3298534883328 + i, stream_id) < p:
             hits += 1
     return float(hits)
 """
@@ -414,7 +404,7 @@ def compile_time_forcing_schedule(
 
 
 def emit_python_kernel_from_sciir(
-    ir: SciIR, *, forcing_rhs: dict[str, str] | None = None, forcing_slots: tuple[str, ...] = (),
+    ir: SciIR, *, forcing_rhs: dict[str, str] | None = None, forcing_slots: tuple[str, ...] = (), mc_seed: int = 0,
 ) -> str:
     """ARCH-006: Deterministically emit a pure v9-friendly Python kernel from SciIR.
 
@@ -424,7 +414,13 @@ def emit_python_kernel_from_sciir(
     - Supports first-class ``TRAJECTORY_MAX`` / ``TRAJECTORY_MIN`` / ``TRAJECTORY_FINAL``
       observable reductions.
     - Control parameters are strictly read-only.
+    - Random draws are STATELESS: ``invar_rand_u01(MC_SEED, step_key, site)``, with ``MC_SEED`` a module-level integer literal
+      (one replicate = one seed). The step key separates distributions and binomial trials, and the site is the SciIR
+      ``draw_stream_id``. There is no mutable state, so the kernel passes the same AST allow-list as every other kernel.
+    - A model that draws random numbers AND integrates STATE is refused: a fixed key would repeat the same noise at every step.
     """
+    if not isinstance(mc_seed, int) or isinstance(mc_seed, bool) or not 0 <= mc_seed < 2**53:
+        raise ValueError("mc_seed must be an integer in [0, 2**53)")
     if diagnostics := trajectory_reduction_diagnostics(ir):
         from .diagnostics import LoweringError
         raise LoweringError(diagnostics)
@@ -618,7 +614,11 @@ def emit_python_kernel_from_sciir(
         lines.append("    pass")
     code = "\n".join(lines) + "\n"
     if "_splitmix64_" in code:
-        code = "import math\n\n" + _SPLITMIX64_HELPERS + "\n" + "\n".join(lines[2:]) + "\n"
+        if state_syms:
+            raise ValueError("STOCHASTIC_DYNAMICS_UNSUPPORTED: random draws inside a model that integrates STATE need step-keyed draws, "
+                             "which stateless per-replicate keys do not provide")
+        helpers = _SPLITMIX64_HELPERS.replace("MC_SEED = 0", f"MC_SEED = {mc_seed}", 1)
+        code = "import math\n\n" + helpers + "\n" + "\n".join(lines[2:]) + "\n"
     return code
 
 
