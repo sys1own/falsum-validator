@@ -81,3 +81,16 @@ async def test_a_clarification_from_a_failed_compile_keeps_the_attempts_in_its_c
     monkeypatch.setattr(HypothesisPipeline, "compile_stage", fake_compile_no_attempts)
     again = await pipe.plan_and_run("A question.")
     assert "compile_attempts" not in again.meaningfulness_certificate.diagnostics  # unchanged when there is nothing to add
+
+
+def test_the_core_attempt_log_carries_the_claims_on_its_final_entry():
+    """Live finding: the core (v2) path built its attempt entries separately and stored no claims, so the quote of an unbound claim was lost."""
+    from hypo_verify.nl.frontend_core import _attempt_log
+
+    bp = SimpleNamespace(intent_items=[_claim("claim_2", "The claim is: P_high - P_low >= 0.50.")])
+    rep = SimpleNamespace(attempts=[SimpleNamespace(tier=1, description="nl_repair_1: DefineSymbol", outcome="rejected")], blueprint=bp)
+    log = _attempt_log(rep, "fidelity", (), "MAX_REPAIRS_REACHED")
+    assert [e["pass"] for e in log] == ["repair2-tier1", "fidelity"]
+    assert "claims" not in log[0]
+    assert log[-1]["claims"][0]["source_quote"] == "The claim is: P_high - P_low >= 0.50."
+    assert _attempt_log(None, "", (), "")[-1]["claims"] == []

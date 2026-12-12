@@ -19,6 +19,7 @@ from hypo_verify.nl.frontend import (
     ProgressCallback,
     _brief_diagnostic,
     _build_block_b,
+    _claim_snapshot,
     _classify_unresolved_reason,
     _emit,
     _invoke,
@@ -68,12 +69,14 @@ def _telemetry(outcome: SampleOutcome | None, rep: Repair2Result | None, *, stag
 
 
 def _attempt_log(rep: Repair2Result | None, final_pass: str, diags: tuple[DiagnosticItem, ...], halt: str) -> tuple[dict[str, Any], ...]:
+    """One entry per repair attempt plus the final compile; the final entry carries the claims and quotes Stage 2 chose (diagnostics only)."""
     log: list[dict[str, Any]] = []
     for i, a in enumerate(rep.attempts if rep else (), 1):
         log.append({"attempt": i, "pass": f"repair2-tier{a.tier}", "fingerprint": "", "allowed_targets": [],
                     "diagnostics": [], "outcome": f"{a.description} -> {a.outcome}"})
     log.append({"attempt": len(log) + 1, "pass": final_pass or "compile", "fingerprint": "", "allowed_targets": [],
-                "diagnostics": [_brief_diagnostic(d) for d in diags], "outcome": f"halted: {halt}" if halt else ""})
+                "diagnostics": [_brief_diagnostic(d) for d in diags], "outcome": f"halted: {halt}" if halt else "",
+                "claims": _claim_snapshot(rep.blueprint) if rep is not None else []})
     return tuple(log)
 
 
