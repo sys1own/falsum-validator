@@ -24,17 +24,14 @@ SR_QUOTE = "increase the single-shot discrimination probability P(C(s2) > C(s1))
 
 
 def _exact_run():
-    def conv(sigma: float) -> str:
-        pe = lambda s: f"(1 - normal_cdf((0.5 - {s}) / {sigma}))"  # noqa: E731
-        return f"sum_{{k=0}}^{{M}} binom_pmf(k, M, {pe(0.40)}) * sum_{{j=0}}^{{k-1}} binom_pmf(j, M, {pe(0.25)})"
+    """Compute-only run of the exact M = 8 model (no claim, so nothing is graded and the certificate is the computation's)."""
+    from tests.nl.test_sum_unroll import _exact_sr_core
 
-    resp = core(scientific_domain="ENGINEERING_CTRL", problem_summary="stochastic resonance threshold array, exact", archetype_hint="",
-                question_kind="POLAR",
-                quantities=[q("M", "1", "parameter", str(M)), q("P_lo", "1", "observable", "", low="0", high="1"),
-                            q("P_hi", "1", "observable", "", low="0", high="1")],
-                equations=[eq("p_lo", "algebraic_explicit", "P_lo", conv(0.02)), eq("p_hi", "algebraic_explicit", "P_hi", conv(0.20))],
-                functionals=[], claims=[claim("P_hi - P_lo", ">=", "0.50", SR_QUOTE, "1", quantifier="point_eval", time_scope="none")])
-    return asyncio.run(_run_result(PROMPT, _core_calls(resp)))
+    quote = "Compute the correct-ordering probability of the two readouts at noise 0.02 V and at 0.20 V"
+    prompt = ("An array of M = 8 identical 1-bit threshold comparators with hard threshold 0.50 V measures two sub-threshold DC signals, "
+              "s1 = 0.25 V and s2 = 0.40 V. " + quote + ".")
+    claims = [claim("P_hi", "", "", quote, "1", quantifier="none", time_scope="none", role="REQUESTED_QUANTITY")]
+    return asyncio.run(_run_result(prompt, _core_calls(_exact_sr_core(M, claims, "COMPUTE"))))
 
 
 def test_a_fixed_input_model_carries_real_enclosures_that_contain_the_exact_values():

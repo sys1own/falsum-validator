@@ -93,3 +93,34 @@ target (not claimless) and, with A1, the only route to `VERIFIED_FALSIFICATION` 
 
 1. Approve B0 (numeric threshold comparison; one function, the strict xfail tests become ordinary tests). Recommended.
 2. Then decide whether B1 is still needed (re-measure a claim over a `let`-bound derived quantity after B0), and whether to pair it with A1.
+
+## 7. Update: B0 implemented, and what it changed (read this)
+
+**Built.** `ir/provenance.py`: the recorded thresholds and the expression's numbers are both compared by `Decimal` VALUE against the
+quote's values (`_decimal`; an unparseable numeral is `None`, which never matches, so it fails closed). The four former `xfail`
+cases are ordinary passing tests, and new smuggling controls pass: a different number, a number outside the quote in either the
+expression or the threshold list, an unparseable threshold, and partial overlap all stay `AUXILIARY`.
+
+**Consequence 1: claims that used to be silently ungrounded are now graded targets, and the engine's existing limits apply to them.**
+The exact M = 8 stochastic-resonance model used to run as a claimless computation (`COMPUTED_NO_CLAIM`) because its claim "+0.50" did
+not match the predicate's "0.50" as text. It now grounds, and the engine treats it as the fixed-value claim it is:
+- a TRUE claim ("at least +0.50") ends `TAUTOLOGICAL_TARGET` (the model entails it), as a planning failure;
+- a FALSE claim ("at least +0.95") ends `NONTRIVIALITY_UNDECIDED` (the solver exhausts its time budget on the large expression);
+- neither is ever verified or falsified (A1 would be needed), and both are fail-closed.
+This is the correct behaviour for a grounded claim, but it removes a side benefit: the computed `P_hi`/`P_lo` values no longer appear
+for a run that states such a claim. To limit the loss, the advisory claim check (A2) is now also attached to the
+`NONTRIVIALITY_UNDECIDED` failure (it was already on one `TAUTOLOGICAL_TARGET` path), so the false claim reports
+"REFUTED (enclosure of the left side [0.765822765, 0.765822765])". A second `TAUTOLOGICAL_TARGET` path
+(`blueprint_compiler` preflight, message "TRIVIAL_DEDUCIBLE_WITHOUT_MODEL") does NOT carry the advisory yet, so the TRUE claim on this
+model reports no enclosure; that is a small follow-up. With no claim (a compute-only request) the values and real enclosures are
+reported as before.
+
+**Consequence 2: B0 exposed a latent hole that the text mismatch had been masking.** A hand-written per-draw claim over sampled
+indicators (`Gap >= 0.5`, `Gap = Ihi - Ilo`) was previously ungrounded by accident when the prompt said "0.50" and the predicate "0.5".
+It now grounds. Planning refuses it (`NONTRIVIALITY_UNDECIDED`, fail closed), so no verdict is produced and no probability is judged on
+one replicate, and the test asserts that. The root issue, that `is_statistical_claim` recognises only estimand-derived indicators
+(`IND_*`) and not hand-written ones, is unchanged; it should be closed by making a claim over a sampled quantity ineligible for a
+per-draw obligation, and is a follow-up for the P1-7 contrast form.
+
+**Not re-measured.** B1 (`COMPILER_DERIVED` constants for claims over `let`-bound derived quantities) is still unmeasured; B0 did not
+touch it.

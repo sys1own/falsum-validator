@@ -186,29 +186,47 @@ def test_an_exact_convolution_too_large_for_the_engine_is_refused_with_the_alter
                                                           functionals=[], archetype_hint="", question_kind="COMPUTE", claims=[])))
 
 
-def test_the_exact_route_computes_the_certified_value_but_does_not_grade_the_claim():
-    """Engine limit, locked so a change is noticed: a claim whose obligation inlines hundreds of pmf coefficients is not grounded in
-    the prompt's numbers, and fixed-value claims are not falsified at all, so the run is a computation with certified enclosures."""
-    m = 8
-    prompt = ("An array of M = 8 identical 1-bit threshold comparators with hard threshold 0.50 V measures two sub-threshold DC signals, "
-              "s1 = 0.25 V and s2 = 0.40 V. Does increasing per-sensor RMS noise tenfold from 0.02 V to 0.20 V increase the single-shot "
-              "discrimination probability P(C(s2) > C(s1)) by at least +0.50?")
-    quote = "increase the single-shot discrimination probability P(C(s2) > C(s1)) by at least +0.50"
-
+def _exact_sr_core(m, claims, question_kind):
     def conv(sigma: float) -> str:
         pe = lambda s: f"(1 - normal_cdf((0.5 - {s}) / {sigma}))"  # noqa: E731
         return f"sum_{{k=0}}^{{M}} binom_pmf(k, M, {pe(0.40)}) * sum_{{j=0}}^{{k-1}} binom_pmf(j, M, {pe(0.25)})"
 
-    resp = core(scientific_domain="ENGINEERING_CTRL", problem_summary="stochastic resonance threshold array, exact", archetype_hint="",
-                question_kind="POLAR",
+    return core(scientific_domain="ENGINEERING_CTRL", problem_summary="stochastic resonance threshold array, exact", archetype_hint="",
+                question_kind=question_kind,
                 quantities=[q("M", "1", "parameter", str(m)), q("P_lo", "1", "observable", "", low="0", high="1"),
                             q("P_hi", "1", "observable", "", low="0", high="1")],
                 equations=[eq("p_lo", "algebraic_explicit", "P_lo", conv(0.02)), eq("p_hi", "algebraic_explicit", "P_hi", conv(0.20))],
-                functionals=[], claims=[claim("P_hi - P_lo", ">=", "0.50", quote, "1", quantifier="point_eval", time_scope="none")])
-    result = asyncio.run(_run_result(prompt, _core_calls(resp)))
+                functionals=[], claims=claims)
+
+
+_SR_PROMPT = ("An array of M = 8 identical 1-bit threshold comparators with hard threshold 0.50 V measures two sub-threshold DC signals, "
+              "s1 = 0.25 V and s2 = 0.40 V. Does increasing per-sensor RMS noise tenfold from 0.02 V to 0.20 V increase the single-shot "
+              "discrimination probability P(C(s2) > C(s1)) by at least +0.50?")
+
+
+def test_the_exact_route_claim_is_now_grounded_and_refused_with_an_advisory_never_graded():
+    """After P1-8 B0 (thresholds compare by value) the claim "+0.50" grounds, so the engine treats it as a fixed-value claim: it is
+    never falsified or verified (engine limit), and the planning failure carries the advisory enclosure statement instead."""
+    m = 8
+    for thr, taut in (("0.95", False), ("0.50", True)):
+        quote = f"increase the single-shot discrimination probability P(C(s2) > C(s1)) by at least +{thr}"
+        resp = _exact_sr_core(m, [claim("P_hi - P_lo", ">=", thr, quote, "1", quantifier="point_eval", time_scope="none")], "POLAR")
+        result = asyncio.run(_run_result(_SR_PROMPT.replace("+0.50", f"+{thr}"), _core_calls(resp)))
+        text = str(result.meaningfulness_certificate)
+        assert type(result).__name__ == "ResearchPlanningFailure" and _result_verdict(result) == "INCONCLUSIVE_UNVERIFIED"
+        assert "VERIFIED_" not in text.replace("INCONCLUSIVE_UNVERIFIED", "")
+        if taut:
+            assert "TAUTOLOGICAL_TARGET" in text
+        else:  # the false claim: the advisory says what the enclosure shows
+            assert "advisory claim check, not a verdict" in text and "REFUTED" in text
+
+
+def test_the_exact_route_computes_certified_values_when_no_claim_is_made():
+    m = 8
+    quote = "Compute the correct-ordering probability of the two readouts at noise 0.02 V and at 0.20 V"
+    prompt = ("An array of M = 8 identical 1-bit threshold comparators with hard threshold 0.50 V measures two sub-threshold DC signals, "
+              "s1 = 0.25 V and s2 = 0.40 V. " + quote + ".")
+    claims = [claim("P_hi", "", "", quote, "1", quantifier="none", time_scope="none", role="REQUESTED_QUANTITY")]
+    result = asyncio.run(_run_result(prompt, _core_calls(_exact_sr_core(m, claims, "COMPUTE"))))
     assert type(result).__name__ == "ResearchRunState" and _result_verdict(result) == "COMPUTED_NO_CLAIM"
     assert f"{_exact_gain(m, 0.25, 0.40, 0.20):.6g}" in result.report  # the exact P_hi, to the report's six digits
-    # the advisory claim check (P1-8 A2) states what the fixed inputs show, with an enclosure containing the exact margin
-    [check] = result.claim_check["claims"]
-    exact_margin = _exact_gain(m, 0.25, 0.40, 0.20) - _exact_gain(m, 0.25, 0.40, 0.02) - 0.50
-    assert check["verdict"] == "HOLDS" and check["margin"][0] <= exact_margin <= check["margin"][1]

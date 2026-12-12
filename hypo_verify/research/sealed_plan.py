@@ -25,6 +25,21 @@ from hypo_verify.research.formalization import FormalizationError
 from hypo_verify.schemas.research import ResearchBlueprint, coerce_assumption_entry
 
 
+async def _with_advisory(sealed: Any, message: str, diagnostic: dict[str, Any]) -> str:
+    """Append the advisory fixed-input claim check (P1-8 A2) to a planning failure's message; the failure and its code are unchanged.
+
+    Never raises and never alters a verdict: any problem leaves the message as it was."""
+    try:
+        from .fixed_claims import collect_claim_check, one_line_summary
+        check = await asyncio.to_thread(collect_claim_check, sealed.ir.to_rust_json())
+        if check and check.get("claims"):
+            diagnostic["claim_check"] = check
+            return message + " | " + one_line_summary(check)
+    except Exception:  # noqa: BLE001 - an advisory must never change or hide the failure
+        pass
+    return message
+
+
 async def finalize_sealed_blueprint(
     *,
     sealed: SealedSciIR,
@@ -77,14 +92,7 @@ async def finalize_sealed_blueprint(
         if cls_res.get("abort_tautological"):
             message = "TAUTOLOGICAL_TARGET: hypothesis obligation is definitional or domain-entailed"
             diagnostic: dict[str, Any] = {"code": "TAUTOLOGICAL_TARGET", "classifications": cls_res.get("classifications", {})}
-            try:  # advisory only (P1-8 A2): say what the fixed inputs show; the failure itself is unchanged
-                from .fixed_claims import collect_claim_check, one_line_summary
-                check = await asyncio.to_thread(collect_claim_check, sealed.ir.to_rust_json())
-                if check and check.get("claims"):
-                    diagnostic["claim_check"] = check
-                    message += " | " + one_line_summary(check)
-            except Exception:  # noqa: BLE001 - never let an advisory change or hide the failure
-                pass
+            message = await _with_advisory(sealed, message, diagnostic)
             raise FormalizationError([{
                 "attempt": 1,
                 "ok": False,
@@ -145,17 +153,22 @@ async def finalize_sealed_blueprint(
             "diagnostics": [{"code": d.code, "message": d.message, "detail": d.detail} for d in fidelity_diags],
         }])
     if any(getattr(d, "code", "") == "NONTRIVIALITY_UNDECIDED" for d in fidelity_diags) or _classify_undecided is not None:
+        diags = (
+            [{"code": d.code, "message": d.message, "detail": d.detail} for d in fidelity_diags]
+            if fidelity_diags
+            else [{"code": "NONTRIVIALITY_UNDECIDED", "classifications": _classify_undecided}]
+        )
+        extra: dict[str, Any] = {}
+        message = await _with_advisory(sealed, "NONTRIVIALITY_UNDECIDED: could not establish claim nontriviality", extra)
+        if extra:
+            diags = diags + [extra]
         raise FormalizationError([{
             "attempt": 1,
             "ok": False,
             "error_type": "NontrivialityUndecidedError",
             "code": "NONTRIVIALITY_UNDECIDED",
-            "error": "NONTRIVIALITY_UNDECIDED: could not establish claim nontriviality",
-            "diagnostics": (
-                [{"code": d.code, "message": d.message, "detail": d.detail} for d in fidelity_diags]
-                if fidelity_diags
-                else [{"code": "NONTRIVIALITY_UNDECIDED", "classifications": _classify_undecided}]
-            ),
+            "error": message,
+            "diagnostics": diags,
         }])
 
     # Step 3: `compile_and_preflight_blueprint`

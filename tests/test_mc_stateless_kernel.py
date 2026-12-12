@@ -115,6 +115,15 @@ def test_a_sealed_probability_contrast_now_executes_but_is_never_judged_on_one_d
                 quantities=quantities, equations=equations,
                 claims=[claim("Gap", ">=", "0.5", quote, "1", quantifier="point_eval", time_scope="none")])
     result = asyncio.run(_run_result(quote, _core_calls(resp)))
-    assert type(result).__name__ == "ResearchRunState"  # it executed: the guard no longer rejects the generated kernel
+    # P1-8 B0: the claim "Gap >= 0.5" now grounds (value comparison), and a per-draw claim over a sampled quantity cannot be
+    # decided, so planning refuses it (fail closed). Whatever the outcome, a probability is never judged on one replicate.
+    assert type(result).__name__ in {"ResearchRunState", "ResearchPlanningFailure"}
     assert _result_verdict(result) not in {"VERIFIED_FALSIFICATION", "VERIFIED_DISCOVERY"}
+    # with no claim the sealed model executes: the guard accepts the generated stateless kernel
+    nq = "Compute the readout Gap for the comparator array"
+    claimless = core(scientific_domain="ENGINEERING_CTRL", problem_summary="comparator array probability contrast", archetype_hint="MONTE_CARLO",
+                     question_kind="COMPUTE", quantities=quantities, equations=equations,
+                     claims=[claim("Gap", "", "", nq, "1", quantifier="none", time_scope="none", role="REQUESTED_QUANTITY")])
+    ran = asyncio.run(_run_result(nq, _core_calls(claimless)))
+    assert type(ran).__name__ == "ResearchRunState"
     assert "STATISTICAL_MONTE_CARLO_CLAIM" in get_manifest().unsupported_ids  # still not a supported target

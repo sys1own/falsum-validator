@@ -1,10 +1,9 @@
-"""Pin-down of the P1-8 Part B grounding failure (no rule change). Zero LLM calls.
+"""Grounding compares thresholds by VALUE, like the expression (P1-8 B0). Zero LLM calls.
 
-`bind_obligation_provenance` compares the expression's numbers NUMERICALLY (Decimal) but the recorded claim thresholds against the
-quote's numbers as exact TEXT. A claim whose predicate spells the threshold differently from the quote ("0.5" vs "0.50", "0.50" vs
-"+0.50", "0.1" vs "1e-1") is therefore not grounded and the run is claimless, although the value is the one the user wrote.
-The xfail tests state the intended behaviour and flip (strict) when the comparison is made numeric; the control tests must keep
-passing after any fix, because a genuinely different number must never ground.
+`bind_obligation_provenance` used to compare the recorded claim thresholds against the quote's numbers as exact TEXT while the
+expression's numbers were compared as Decimal, so a numerically identical threshold spelled differently ("0.5" vs "0.50", "0.50" vs
+"+0.50", "0.1" vs "1e-1") was not grounded and the run was claimless. Both sides now compare by value. The smuggling controls below
+are the soundness contract: a number that is not the quote's number, in any spelling, must never ground.
 """
 from __future__ import annotations
 
@@ -31,19 +30,36 @@ def test_control_a_genuinely_different_number_never_grounds(value):
     assert _class("g is at least 0.50", f"g >= {value}", [value]) == "AUXILIARY"
 
 
-@pytest.mark.xfail(strict=True, reason="P1-8 B: thresholds are compared as text, the expression as a number")
 @pytest.mark.parametrize("quote, expression, thresholds", [
     ("g is at least 0.50", "g >= 0.5", ["0.5"]),          # trailing zero dropped by the predicate
     ("g is at least 0.5", "g >= 0.50", ["0.50"]),         # trailing zero added by the predicate
     ("g is at least +0.50", "g >= 0.50", ["0.50"]),       # explicit plus sign in the prompt (the test_4 wording)
     ("g is at least 1e-1", "g >= 0.1", ["0.1"]),          # scientific notation in the prompt
 ])
-def test_numerically_equal_threshold_should_ground(quote, expression, thresholds):
+def test_numerically_equal_threshold_grounds(quote, expression, thresholds):
     assert _class(quote, expression, thresholds) == "HYPOTHESIS_TARGET"
 
 
-def test_the_fidelity_pass_records_no_thresholds_so_it_grounds_where_lowering_does_not():
-    """Why two passes disagree on one claim: nl/fidelity.py and nl/normalize.py bind with thresholds=[] (the subset test is then
-    vacuous), while nl/lower_sciir.py records the predicate's own spelling."""
+def test_the_fidelity_and_lowering_passes_now_agree():
+    """nl/fidelity.py and nl/normalize.py bind with thresholds=[] (vacuous); nl/lower_sciir.py records the predicate's spelling.
+    They used to disagree on the same claim; with a value comparison both ground it."""
     assert _class("g is at least +0.50", "g >= 0.50", []) == "HYPOTHESIS_TARGET"
-    assert _class("g is at least +0.50", "g >= 0.50", ["0.50"]) == "AUXILIARY"
+    assert _class("g is at least +0.50", "g >= 0.50", ["0.50"]) == "HYPOTHESIS_TARGET"
+
+
+@pytest.mark.parametrize("thresholds", [["0.5000001"], ["0.50", "0.60"], ["0.60"], ["-0.50"], ["5e-1x"], ["abc"], [""], ["0.50", ""]])
+def test_smuggling_controls_a_threshold_that_is_not_the_quotes_number_never_grounds(thresholds):
+    """A recorded threshold the quote does not contain by value, or that is not a number at all, fails closed (any spelling)."""
+    assert _class("g is at least +0.50", "g >= 0.50", thresholds) == "AUXILIARY"
+
+
+def test_smuggling_control_an_expression_number_outside_the_quote_never_grounds_even_with_a_matching_threshold():
+    assert _class("g is at least 0.50", "g >= 0.50 + 0.07", ["0.50"]) == "AUXILIARY"
+    assert _class("g is at least 0.50", "g >= 0.5", ["0.50", "0.07"]) == "AUXILIARY"
+
+
+def test_a_quote_with_several_numbers_grounds_only_the_ones_it_contains_by_value():
+    q = "g is at least +0.50 and below 2.0"
+    assert _class(q, "g >= 0.5", ["0.5"]) == "HYPOTHESIS_TARGET"
+    assert _class(q, "g < 2", ["2"]) == "HYPOTHESIS_TARGET"
+    assert _class(q, "g < 2.5", ["2.5"]) == "AUXILIARY"

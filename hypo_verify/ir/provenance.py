@@ -57,6 +57,16 @@ class QuantitativeClause(BaseModel):
 _DECIMAL_RATIO = re.compile(r"\(\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*\)")
 
 
+def _decimal(text: str) -> Decimal | None:
+    """The exact value of a numeral as the quote writes it (``+0.50``, ``0.5``, ``1e-1`` compare by value, never by spelling).
+
+    An unparseable numeral is ``None``, which equals nothing in a quote's value set, so it can never ground a claim."""
+    try:
+        return Decimal(str(text).replace("−", "-").strip())
+    except Exception:  # noqa: BLE001 - fail closed: a numeral that is not a number grounds nothing
+        return None
+
+
 def collapse_exact_decimal_ratios(expression: str) -> str:
     """Rewrite `(4.0 / 5.0)` (how the exact-decimal lowering renders the literal `0.80`) back to `0.8`.
 
@@ -91,6 +101,8 @@ def bind_obligation_provenance(prompt: str, obligation: dict, *, question_kind: 
     quote = unicodedata.normalize("NFC", provenance.quote)
     quote_matches = tuple(_NUMBER.finditer(quote))
     quote_numbers = {match[0] for match in quote_matches}
+    quote_values = {_decimal(text) for text in quote_numbers} - {None}
+    threshold_values = {_decimal(text) for text in provenance.thresholds}
     expression = collapse_exact_decimal_ratios(str(obligation.get("expression") or ""))
     expression_numbers = {
         Decimal(value.replace("−", "-")) for value in _NUMBER.findall(expression)
@@ -100,8 +112,9 @@ def bind_obligation_provenance(prompt: str, obligation: dict, *, question_kind: 
         question_kind != "COMPUTE"
         and provenance.origin == "USER_PROMPT"
         and _CLAIM.search(quote) is not None
-        and set(provenance.thresholds) <= quote_numbers
-        and expression_numbers <= {Decimal(value.replace("−", "-")) for value in quote_numbers}
+        and None not in threshold_values
+        and threshold_values <= quote_values
+        and expression_numbers <= quote_values
     ):
         prompt_number_spans = {match.span() for match in _NUMBER.finditer(prompt)}
         start = prompt.find(quote)
