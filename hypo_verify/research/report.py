@@ -270,7 +270,12 @@ def proof_lines(certificate, units=None) -> list:
     return lines
 
 
-def render_meaningfulness_certificate(certificate, preserved=None) -> str:
+def _has_sealed_hypothesis(state) -> bool:
+    graph = getattr(state, "ihcg", None)
+    return graph is not None and not graph.claimless
+
+
+def render_meaningfulness_certificate(certificate, preserved=None, *, sealed_hypothesis=False) -> str:
     from .epistemic import TRUST_BOUNDARY, parse_run_certificate
     certificate = parse_run_certificate(certificate)
     if getattr(certificate, "schema_version", "") in ("computation_certificate.v1", "computation_no_claim.v1"):
@@ -302,6 +307,7 @@ def render_meaningfulness_certificate(certificate, preserved=None) -> str:
         lines += [f"| `{gate}` | {passed} |" for gate, passed in meaningfulness_gates(certificate).items()]
         if proof := proof_lines(certificate):
             lines += ["", *proof]
+    elif sealed_hypothesis: lines += [f"Unverified: {certificate.failure_reason}. The sealed hypothesis was not evaluated to a verdict."]
     else: lines += [f"Unverified: {certificate.failure_reason}. No formal hypothesis was fabricated for this legacy run."]
     ident = getattr(certificate, "identifiability_audit", None)
     if ident is not None:
@@ -497,5 +503,6 @@ def build_research_report(state) -> str:
                  + ("certified " if is_certified else "sandbox ")
                  + "telemetry; no values are extrapolated._")
     certificate = getattr(state, "meaningfulness_certificate", None)
-    if certificate is not None: lines += ["", render_meaningfulness_certificate(certificate, getattr(state, "preserved_vs_enforced", {}))]
+    if certificate is not None: lines += ["", render_meaningfulness_certificate(certificate, getattr(state, "preserved_vs_enforced", {}),
+                                                                     sealed_hypothesis=_has_sealed_hypothesis(state))]
     return normalize_report_latex("\n".join(lines))

@@ -1227,8 +1227,10 @@ def sciir_to_research_blueprint(
         ihcg_evidence["evidence"]["forcing_schedule"] = forcing_schedule.model_dump(mode="json")
         ihcg_evidence["notes"] = forcing_notes
 
+    from hypo_verify.research.search import strip_math_markup
+
     prompt_tokens = [
-        tok for tok in _re.findall(r"[A-Za-z][A-Za-z0-9_-]{3,}", user_prompt or "")
+        tok for tok in _re.findall(r"[A-Za-z][A-Za-z0-9_-]{3,}", strip_math_markup(user_prompt or ""))
         if tok.lower() not in {"verify", "whether", "check", "compute", "model", "with", "that", "from", "this", "using", "given", "show", "prove"}
     ]
     derived_query = " ".join(prompt_tokens[:8]) or (title or getattr(ir, "title", None) or ir.ir_id)

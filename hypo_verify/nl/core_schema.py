@@ -11,6 +11,7 @@ and [] an absent list, so the portable schema compiles for every provider.
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from pydantic import Field, field_validator, model_validator
@@ -35,6 +36,11 @@ CoreFunctionalOp = Literal[
     "max", "min", "final", "abs_max", "argmax", "integral", "crossing_time", "eval_at",
     "global_max", "global_min", "prob_exceed", "period",
 ]
+
+
+#: reserved names that only mean something when called: `d(x)/dt`, `d2(u)`, `ddx(u)`, `lap(u)`
+_CALL_ONLY_OPERATORS = frozenset({"d", "d2", "ddx", "ddy", "ddz", "lap"})
+_VERBATIM_KEYS = frozenset({"source_quote", "description", "problem_summary", "unit", "claim_unit", "clarification_needed"})
 
 
 class CoreQuantity(_Wire):
@@ -122,6 +128,35 @@ class IntentCore(_Wire):
     conservation_pools: list[IntentPool]
     analyses: list[IntentAnalysis]
     clarification_needed: list[str]
+
+    @model_validator(mode="before")
+    @classmethod
+    def _rename_operator_named_quantities(cls, data: Any) -> Any:
+        """A prompt's `d_2` is often declared `d2`, which names the second-derivative operator. An operator is only ever a
+        call, so every non-call occurrence is the user's quantity and takes a free alias. Quotes and units are not touched."""
+        if not isinstance(data, dict) or not isinstance(data.get("quantities"), list):
+            return data
+        declared = {str(q.get("name")) for q in data["quantities"] if isinstance(q, dict)}
+        aliases = {}
+        for name in sorted(declared & _CALL_ONLY_OPERATORS):
+            alias = re.sub(r"^([a-z]+)([0-9])$", r"\1_\2", name)
+            alias = alias if alias != name else f"{name}_q"
+            if alias not in declared:
+                aliases[name] = alias
+        if not aliases:
+            return data
+        pattern = re.compile(rf"(?<![A-Za-z0-9_.\\])({'|'.join(aliases)})(?![A-Za-z0-9_])(?!\s*\()")
+
+        def walk(value: Any, key: str = "") -> Any:
+            if isinstance(value, dict):
+                return {k: walk(v, k) for k, v in value.items()}
+            if isinstance(value, list):
+                return [walk(v, key) for v in value]
+            if isinstance(value, str) and key not in _VERBATIM_KEYS:
+                return pattern.sub(lambda m: aliases[m.group(1)], value)
+            return value
+
+        return walk(data)
 
     @model_validator(mode="before")
     @classmethod

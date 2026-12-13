@@ -141,8 +141,14 @@ def main() -> int:
             if mode == "kernel_smoke":
                 fn = ns.get("simulation_step")
                 if callable(fn):
-                    buf = _BufView([0.5] * buf_size)
+                    seed = list(payload.get("initial_state") or [])[:buf_size]
+                    data = [0.5 if v is None else float(v) for v in seed]
+                    buf = _BufView(data + [0.5] * (buf_size - len(data)))
                     fn(buf, dt)
+                    if any(v is not None for v in seed):
+                        bad = [i for i, v in enumerate(buf.data) if not math.isfinite(v)]
+                        if bad:
+                            raise ValueError(f"non-finite value in buf.data{bad[:8]} on the sealed inputs")
         finally:
             sys.settrace(None)
         out = {"ok": True, "elapsed_s": round(time.perf_counter() - t0, 4)}

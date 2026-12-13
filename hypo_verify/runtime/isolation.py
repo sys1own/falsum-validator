@@ -22,7 +22,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Set, TypeVar
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, TypeVar
 
 _T = TypeVar("_T")
 
@@ -718,8 +718,12 @@ def run_isolated_kernel_smoke(
     memory_limit_mb: int = 256,
     validate_ast: bool = True,
     mode: str = "kernel_smoke",
+    initial_state: Optional[Sequence[Optional[float]]] = None,
 ) -> Dict[str, Any]:
     """Execute a 1-step kernel smoke test in an OS-isolated child process.
+
+    ``initial_state`` seeds the buffer slot by slot with the caller's sealed inputs; a ``None`` slot (or no vector
+    at all) gets the worker's placeholder. A seeded step must also leave every slot finite.
 
     Never executes candidate code in the server interpreter.
     """
@@ -731,7 +735,8 @@ def run_isolated_kernel_smoke(
             raise IsolationViolation("; ".join(violations))
 
     max_idx = max([int(m) for m in re.findall(r"buf\.data\[(\d+)\]", code)] + [31])
-    buf_size = min(4096, max_idx + 1)
+    seed = list(initial_state or ())
+    buf_size = min(4096, max(max_idx + 1, len(seed)))
     worker_path = Path(__file__).resolve().parent / "_smoke_worker.py"
     payload = json.dumps(
         {
@@ -739,6 +744,7 @@ def run_isolated_kernel_smoke(
             "mode": mode,
             "dt": dt,
             "buf_size": buf_size,
+            "initial_state": seed,
             "timeout_s": min(timeout_s, 6.0),
             "memory_mb": memory_limit_mb,
         },

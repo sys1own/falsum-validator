@@ -495,7 +495,8 @@ def target_form_to_intent_core(payload: dict[str, Any], *, prompt: str | None = 
 _TARGET_LINE = re.compile(r"(?im)^\W*target\s*:\s*`?([A-Z][A-Z_]+)`?")
 _ODE = re.compile(r"\bd\s*\(?\s*[A-Za-z]\w*\s*\)?\s*/\s*dt\b")
 _STABLE_POINT = re.compile(r"(?i)\bstable\b[^.?!]{0,60}\b(?:equilibri|steady[- ]state|fixed[- ]point)")
-_EXISTS = re.compile(r"(?i)\b(?:does there exist|is there (?:a|an|any)\b|there exists?\b|does a \w+ exist)")
+_EXISTS = re.compile(r"(?i)\b(?:does there exist|is there (?:a|an|any)\b|there exists?\b|does a \w+ exist"
+                     r"|does (?:this|the) [\w -]{0,40}?admit\b)")
 _FORALL = re.compile(r"(?i)\bfor (?:every|all)\b")
 _FORALL_PARAM = re.compile(r"(?i)\bfor (?:every|all)\s+(?!t\b)\$?\\?[A-Za-z]\w*\$?\s*(?:in\b|\\in|∈)\s*\$?\[")
 _TIME = re.compile(r"(?i)\bfor all t\b|\bover t\b|\b[A-Za-z]\w*\(t\)|\binitiali[sz]ed\b|\breleased\b|\bt\s*(?:\bin\b|\\in|∈)\s*\$?\[")

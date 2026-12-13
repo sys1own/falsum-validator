@@ -315,12 +315,40 @@ def kernel_log_label(mode: str) -> str:
     return mode.replace("_", " ")
 
 
+def _sealed_value(name: str, pack: Dict[str, Any]) -> Optional[float]:
+    """The value the sealed evidence gives a symbol: its control value, else the midpoint of its box."""
+    evidence = pack.get("evidence") or {}
+    value = (evidence.get("control_values") or {}).get(name)
+    if isinstance(value, (int, float)) and math.isfinite(value):
+        return float(value)
+    for table in (pack.get("domain"), evidence.get("claim_bounds")):
+        box = (table or {}).get(name)
+        if (isinstance(box, (list, tuple)) and len(box) == 2
+                and all(isinstance(v, (int, float)) and math.isfinite(v) for v in box)):
+            return 0.5 * box[0] + 0.5 * box[1]
+    return None
+
+
+def _sealed_inputs(contract: Optional[VerificationContract], bp: ResearchBlueprint) -> List[Optional[float]]:
+    """Per-slot sealed inputs: the contract's initial vector, then the evidence boxes. ``None`` = nothing sealed."""
+    declared = list((contract.initial_state if contract is not None else None) or [])
+    mapped = {n: i for n, i in (bp.variable_map or {}).items() if isinstance(i, int) and 0 <= i < 4096}
+    out: List[Optional[float]] = declared + [None] * (max(mapped.values(), default=-1) + 1 - len(declared))
+    pack = bp.ihcg_evidence or {}
+    for name, slot in mapped.items():
+        if slot >= len(declared) and out[slot] is None:
+            out[slot] = _sealed_value(name, pack)
+    return out
+
+
 def _declared_initial_state(contract: VerificationContract, bp: ResearchBlueprint) -> List[float]:
-    """The sealed contract's own initial vector, padded to every mapped slot (no guessing)."""
+    """The sealed contract's own initial vector, padded to every mapped slot (sealed values first)."""
+    sealed = _sealed_inputs(contract, bp)
     initial = list(contract.initial_state if contract.initial_state is not None else DEFAULT_INITIAL_STATE)
-    top = max((i for i in (bp.variable_map or {}).values() if isinstance(i, int)), default=-1)
-    if top >= len(initial) and top < 4096:
-        initial.extend([0.0] * (top - len(initial) + 1))
+    initial.extend([0.0] * (len(sealed) - len(initial)))
+    for slot, value in enumerate(sealed):
+        if value is not None:
+            initial[slot] = value
     return initial
 
 
@@ -944,7 +972,12 @@ class HypothesisPipeline:
             return await self._fail(state, failure)
         try:
             from ..runtime.isolation import run_isolated_kernel_smoke
-            await asyncio.to_thread(run_isolated_kernel_smoke, code, dt=0.01, timeout_s=8.0, validate_ast=True)
+            # One step per distinct sealed input vector: a synthetic uniform buffer leaves the sealed domain
+            # (k_1 == k_2, j == j_lim) and rejects valid models.
+            seeds = dict.fromkeys((tuple(_sealed_inputs(c, bp)), c.dt if c is not None else 0.01) for c in bp.contracts or [None])
+            for seed, dt in seeds:
+                await asyncio.to_thread(run_isolated_kernel_smoke, code, dt=dt, timeout_s=8.0, validate_ast=True,
+                                        initial_state=seed)
         except Exception as exc:  # noqa: BLE001
             msg = f"PreWrite_Guard python_smoke: {type(exc).__name__}: {exc}"
             await self._emit("accelerator_log", "guard_reject", {**tag, "violations": [msg]})
@@ -1289,7 +1322,9 @@ class HypothesisPipeline:
         except Exception as exc:  # noqa: BLE001 - report is best-effort
             state.report = f"(report synthesis failed: {str(exc)[:200]})"
         from .report import render_meaningfulness_certificate
-        state.report += "\n\n" + render_meaningfulness_certificate(state.meaningfulness_certificate, state.preserved_vs_enforced)
+        state.report += "\n\n" + render_meaningfulness_certificate(
+            state.meaningfulness_certificate, state.preserved_vs_enforced,
+            sealed_hypothesis=state.ihcg is not None and not state.ihcg.claimless)
         await self._attach_statistical_evidence(state)
         await self._attach_claim_check(state)
         await self.emit_activity("REPORT", "report_generated",

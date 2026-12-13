@@ -13,6 +13,7 @@ about the claim. Soundness rules enforced here:
 """
 from __future__ import annotations
 
+import ast
 from dataclasses import dataclass
 from fractions import Fraction
 import json
@@ -211,6 +212,81 @@ def _merge_split_existence(claims, notes: list[str]) -> list:
     return out
 
 
+#: (extremum, which way the claim bounds it) -> the quantifier of the equivalent pointwise claim over the same box.
+_POINTWISE = {("max", "from_below"): "exists_domain", ("max", "from_above"): "forall_domain",
+              ("min", "from_above"): "exists_domain", ("min", "from_below"): "forall_domain"}
+
+
+def _exact(text: str) -> Fraction | str:
+    try:
+        return Fraction(text.strip())
+    except (ValueError, ZeroDivisionError):
+        return text.strip()
+
+
+def _pointwise_claim(claim, name: str, target: str, mode: str, constants: set[str], static: bool):
+    """`claim` restated on the pointwise quantity, or None when it is not exactly `extremum <cmp> constant` in a matching sense."""
+    text = f"{claim.lhs.strip()} {claim.op} {claim.rhs.strip()}".strip() if claim.op else claim.lhs.strip()
+    try:
+        node = ast.parse(text.replace("^", "**"), mode="eval").body
+    except SyntaxError:
+        return None
+    if claim.role != "HYPOTHESIS_CLAIM" or not isinstance(node, ast.Compare) or len(node.ops) != 1 \
+            or not isinstance(node.ops[0], (ast.Gt, ast.GtE, ast.Lt, ast.LtE)):
+        return None
+    sides = [node.left, node.comparators[0]]
+    at = [i for i, side in enumerate(sides) if isinstance(side, ast.Name) and side.id == name]
+    if len(at) != 1 or not {n.id for n in ast.walk(sides[1 - at[0]]) if isinstance(n, ast.Name)} <= constants:
+        return None
+    greater = isinstance(node.ops[0], (ast.Gt, ast.GtE))
+    quantifier = _POINTWISE[mode, "from_below" if greater == (at[0] == 0) else "from_above"]
+    if claim.quantifier != quantifier:  # "point_eval" asks about the extremum itself
+        return None
+    update = {"lhs": _rewrite_word(claim.lhs, name, target), "rhs": _rewrite_word(claim.rhs, name, target),
+              "quantifier": quantifier}
+    if static:
+        update["time_scope"] = "none"
+    return claim.model_copy(update=update)
+
+
+def _pointwise_extremum_claims(core: IntentCore, notes: list[str]) -> IntentCore:
+    """`max over the box of X >= c` IS "some point has X >= c", and `max X <= c` IS "every point has X <= c" (dually for min).
+
+    Stage 2 often writes a plain threshold question as a claim on an extremum of the searched box. Restating it pointwise is
+    an exact equivalence and lets the pointwise proof routes (interval proof, witness, counterexample) judge it. On a static
+    model a `max` / `min` functional windowed on the one searched quantity's whole range is the same thing. Anything else -
+    a sub-box, a claim comparing the extremum with a model quantity, a quantifier that disagrees - is left as written."""
+    if not any(c.role == "HYPOTHESIS_CLAIM" for c in core.claims):
+        return core
+    swept = {q.name: (_exact(q.domain_low), _exact(q.domain_high)) for q in core.quantities if q.role == "sweep_param"}
+    static = not core.families and not any(e.form == "ode" for e in core.equations)
+    constants = {q.name for q in core.quantities if q.role == "parameter" and q.value_expr.strip()}
+    outputs = {q.name for q in core.quantities if q.role in ("observable", "derived", "output_metric")}
+    claims, kept = list(core.claims), []
+    for f in core.functionals:
+        mode, over = GLOBAL_OPS.get(f.op), {b.symbol: (_exact(b.low), _exact(b.high)) for b in f.box}
+        if mode is None and static and f.op in ("max", "min") and f.window_low.strip() and len(swept) == 1:
+            mode, over = f.op, {next(iter(swept)): (_exact(f.window_low), _exact(f.window_high))}
+        word = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(f.name)}(?![A-Za-z0-9_])")
+        readers = [i for i, c in enumerate(claims) if word.search(f"{c.lhs} {c.rhs}")]
+        elsewhere = any(word.search(f"{e.rhs} {e.guard}") for e in core.equations) \
+            or any(word.search(g.target) for g in core.functionals if g is not f)
+        if mode is None or not over or over != swept or elsewhere or f.target.strip() not in outputs:
+            kept.append(f)
+        elif not readers:
+            notes.append(f"unread_extremum_dropped:{f.name}")
+        else:
+            new = _pointwise_claim(claims[readers[0]], f.name, f.target.strip(), mode, constants, static) if len(readers) == 1 else None
+            if new is None:
+                kept.append(f)
+            else:
+                claims[readers[0]] = new
+                notes.append(f"extremum_claim_pointwise:{f.name}")
+    if len(kept) == len(core.functionals):
+        return core
+    return core.model_copy(update={"functionals": kept, "claims": claims})
+
+
 def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyResult:
     """Lift `core` into a validated `IntentBlueprint`. Deterministic; raises `AssemblyError` only on structural impossibility."""
     notes: list[str] = []
@@ -223,6 +299,8 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
     except SumUnrollError as exc:
         raise AssemblyError(str(exc)) from exc
     notes.extend(comb_notes)
+
+    core = _pointwise_extremum_claims(core, notes)
 
     # ---- symbols ----
     symbols: list[IntentSymbol] = []
