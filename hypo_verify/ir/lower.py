@@ -518,6 +518,7 @@ def emit_python_kernel_from_sciir(
         let_exprs.append((lb.name, rhs))
 
     # 2. Emit dynamics (genuine RK4 for ODE_PDE, including autonomized clock states d t/dt = 1) or algebraic updates
+    balances: list[tuple[str, str]] = []  # fixed-point balances, emitted after the observables
     rk4_syms = list(state_syms) + list(clock_syms)
     clock_name_set = {s.name for s in clock_syms}
     if rk4_syms and ir.archetype.value == "ODE_PDE":
@@ -582,14 +583,11 @@ def emit_python_kernel_from_sciir(
             tgt = next((s for s in symbols_sorted if s.name == eq.target), None)
             if tgt is not None and tgt.role != SlotRole.CONTROL_PARAM:
                 updates.append((tgt.name, _render_expr_to_python(eq.expr, sym_names)))
-        # The balances of a coupled system are one simultaneous map: none may read another's freshly written value.
-        written, coupled = set(), False
-        for name, rhs in updates:
-            coupled = coupled or bool(written & {n.id for n in ast.walk(ast.parse(rhs, mode="eval")) if isinstance(n, ast.Name)})
-            written.add(name)
-        if coupled and ir.archetype.value == "FIXED_POINT":
-            lines.extend(f"    _next_{name} = {rhs}" for name, rhs in updates)
-            updates = [(name, f"_next_{name}") for name, _ in updates]
+        # A balance writes its value into the unknown's slot, so the balances run last: the formulas read the unknown
+        # itself, and a balance may read a formula.
+        if ir.archetype.value == "FIXED_POINT":
+            balances = [u for u in updates if u[0] in state_names]
+            updates = [u for u in updates if u[0] not in state_names]
         for name, rhs in updates:
             lines.append(f"    {name} = {rhs}")
             lines.append(f"    buf.data[{slot_idx_map[name]}] = {name}")
@@ -620,6 +618,18 @@ def emit_python_kernel_from_sciir(
             else:
                 lines.append(f"    {tgt.name} = {rhs}")
                 lines.append(f"    buf.data[{slot_i}] = {tgt.name}")
+
+    # The balances of a coupled system are one simultaneous map: none may read another's freshly written value.
+    written, coupled = set(), False
+    for name, rhs in balances:
+        coupled = coupled or bool(written & {n.id for n in ast.walk(ast.parse(rhs, mode="eval")) if isinstance(n, ast.Name)})
+        written.add(name)
+    if coupled:
+        lines.extend(f"    _next_{name} = {rhs}" for name, rhs in balances)
+        balances = [(name, f"_next_{name}") for name, _ in balances]
+    for name, rhs in balances:
+        lines.append(f"    {name} = {rhs}")
+        lines.append(f"    buf.data[{slot_idx_map[name]}] = {name}")
 
     if len(lines) == 3:
         lines.append("    pass")

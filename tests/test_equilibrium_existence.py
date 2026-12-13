@@ -12,8 +12,12 @@ from hypo_verify.research.meaningfulness import asks_only_existence
 from tests.test_capability_contract import _core_calls, _run_result
 
 
-def _run(balance: str, *, adjective: str = "stable", extra: str = "", a: str = "1"):
+def _run(balance: str, *, adjective: str = "stable", extra: str = "", a: str = "1", condition=None, formula=None):
     quote = f"Does this system admit a {adjective} equilibrium within the box x in [0.5, 4.0]"
+    if condition:
+        quote += f" with {'y' if formula else 'x'} {condition[0]} {condition[1]}"
+    if formula:
+        extra += f" and y = {formula}"
     prompt = f"Consider the reactor dx/dt = {balance} with a = {a}{extra}. {quote}?"
     form = dict(
         schema_version="invar.form.fixed_point.v1", reasoning_notes="", verdict="FORMALISED", note="",
@@ -21,7 +25,9 @@ def _run(balance: str, *, adjective: str = "stable", extra: str = "", a: str = "
         parameters=[dict(name="a", unit="1", value=a, sign="unspecified", origin="user_explicit")], searched=[],
         unknowns=[dict(name="x", unit="1", low="0.5", high="4.0")],
         balances=[dict(unknown="x", kind="zero_balance", expr=balance)],
-        formulas=[], conditions=[dict(lhs="x", op=">=", rhs="0.5"), dict(lhs="x", op="<=", rhs="4.0")], claim_unit="1",
+        formulas=[dict(name="y", unit="1", expr=formula, origin="user_explicit")] if formula else [],
+        conditions=[dict(lhs="y" if formula else "x", op=condition[0], rhs=condition[1])] if condition else [
+            dict(lhs="x", op=">=", rhs="0.5"), dict(lhs="x", op="<=", rhs="4.0")], claim_unit="1",
         source_quote=quote)
     return asyncio.run(_run_result(prompt, _core_calls(form)))
 
@@ -67,3 +73,28 @@ def test_only_an_equilibrium_existence_claim_over_its_own_ranges_qualifies():
     assert not ask("x * x >= 0")        # true for every value, not a range
     assert not ask("x >= 0", archetype="PARAM_SWEEP")
     assert not ask("x >= 0", quantifier="FORALL")
+
+
+# The balance at the middle of the range is a value outside it in each of these, which used to end them inconclusive.
+@pytest.mark.serial
+@pytest.mark.parametrize("balance, a, condition", [
+    ("a - x", "9", None),                        # no root in the range
+    ("(x - a) * (x + a)", "3", None),            # the only root is unstable
+    ("a - x", "1", (">=", "1.5")),               # a stable root exists and misses the threshold
+])
+def test_certified_absence_is_a_falsification(balance, a, condition):
+    result = _run(balance, a=a, condition=condition)
+    assert result.epistemic_verdict == "VERIFIED_FALSIFICATION", _outcome(result)
+    assert result.meaningfulness_certificate.falsification_certificate.mode == "FIXED_POINT_EXHAUSTIVE_ENCLOSURE"
+
+
+# A declared formula is evaluated at the unknown, not at the balance written into the unknown's slot.
+@pytest.mark.serial
+@pytest.mark.parametrize("balance, a, threshold, expected", [
+    ("a - x", "2", "3", "VERIFIED_DISCOVERY"),          # y = 4 at the root
+    ("a - x", "9", "3", "VERIFIED_FALSIFICATION"),      # no root in the range
+    ("a - x", "2", "5", "VERIFIED_FALSIFICATION"),      # the root misses the threshold
+])
+def test_a_derived_formula_is_judged_at_the_equilibrium(balance, a, threshold, expected):
+    result = _run(balance, a=a, condition=(">=", threshold), formula="2 * x")
+    assert result.epistemic_verdict == expected, _outcome(result)

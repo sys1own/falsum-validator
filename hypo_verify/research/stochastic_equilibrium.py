@@ -729,9 +729,13 @@ def _fixed(oracle):
     if set(states) != {s.symbol for s in graph.slots if s.role == "DYNAMIC_STATE"}:
         raise UnsupportedVerification("FIXED_POINT_SYSTEM_NOT_SQUARE")
     symbols = {s:sp.Symbol(s) for s in oracle.slots}
-    residuals = [sp.sympify(e.expression,locals=symbols)-(symbols[s] if e.kind == "FIXED_POINT_MAP" else 0) for s,(name,e) in ((s,equations[s]) for s in states)]
+    # Formulas are functions of the unknowns and inputs: the root, its Jacobian and the claim margin are taken through them.
+    alg_subs = {symbols[name]: sp.sympify(e.expression, locals=symbols) for name, e in algebraic_readouts.items()}
+    for _ in range(len(alg_subs)):
+        alg_subs = {k: v.subs(alg_subs, simultaneous=True) for k, v in alg_subs.items()}
+    residuals = [sp.sympify(e.expression,locals=symbols).subs(alg_subs,simultaneous=True)-(symbols[s] if e.kind == "FIXED_POINT_MAP" else 0) for s,(name,e) in ((s,equations[s]) for s in states)]
     jac = [[sp.diff(e,symbols[s]) for s in states] for e in residuals]
-    raw_margin = _claim_margin(graph,substitute_model=False)
+    raw_margin = _claim_margin(graph)
     def solve(parameters, start=None):
         controls = {s:parameters.get(s,oracle.base[s]) for s in oracle.controls}
         def executable(z):
@@ -786,20 +790,18 @@ def _fixed(oracle):
         margin_value = _point_value(ast.unparse(raw_margin),{**point,**{s:oracle.base[s] for s in oracle.controls}})
         error = max(abs(margin_value-margin_iv.lo),abs(margin_iv.hi-margin_value))+100*sys.float_info.epsilon*max(1,abs(margin_value))
         fidelity = _audit(error,failure=fd.failure_reason)
-        _,purity,_ = oracle.execute(point)
+        output,purity,_ = oracle.execute(point)
+        point = {**point,**{name:output[name] for name in algebraic_readouts}}
         if any(equations[s][1].kind == "FIXED_POINT_MAP" for s in states):
             if any(sum(max(abs(v["lo"]+(1 if i == j else 0)),abs(v["hi"]+(1 if i == j else 0))) for j,v in enumerate(row)) >= 1 for i,row in enumerate(native_jac)):
                 raise UnsupportedVerification("FIXED_POINT_MAP_CONTRACTION_UNPROVEN")
         return point,purity,fidelity,report,native_jac,matrix
     if fixed_point_eligible(graph):
-        return _compiled_equilibrium(oracle, solve, equations, states)
+        return _compiled_equilibrium(oracle, solve, equations, states, algebraic_readouts)
     point,purity,fidelity,report,jiv,jx = solve({})
     oracle.formal["krawczyk"] = report
     if not fidelity.passed: return _evidence(oracle,point,purity,fidelity)
     parameters = graph.mechanism_parameters
-    alg_subs = {symbols[name]: sp.sympify(e.expression, locals=symbols) for name, e in algebraic_readouts.items()}
-    for _ in range(len(alg_subs)):
-        alg_subs = {k: v.subs(alg_subs, simultaneous=True) for k, v in alg_subs.items()}
     margin_sym = sp.sympify(ast.unparse(raw_margin), locals=symbols).subs(alg_subs, simultaneous=True)
     jtheta = [[_point_value(_expression(sp.diff(e,symbols[p])),point) for p in parameters] for e in residuals]
     dy = [[_point_value(_expression(sp.diff(margin_sym,symbols[s])),point) for s in states]]
@@ -829,7 +831,7 @@ def _fixed(oracle):
     return _evidence(oracle,point,purity,fidelity,active=active,comparison=(result(point,fidelity,report,jiv),result(null,nf,nr,nj,baseline.description)))
 
 
-def _compiled_equilibrium(oracle, solve, equations, states):
+def _compiled_equilibrium(oracle, solve, equations, states, readouts):
     """Executed evidence for a compiled stable-equilibrium claim; `research/equilibria.py` decides the claim itself.
 
     With a certified stable equilibrium the usual Newton, Krawczyk and finite-difference cross-check run at it. With none,
@@ -841,12 +843,16 @@ def _compiled_equilibrium(oracle, solve, equations, states):
         point, purity, fidelity, report, _, _ = solve(controls, start=center)
         oracle.formal["krawczyk"] = report
         return _evidence(oracle, point, purity, fidelity)
+    # The evidence is where the kernel ran, as in `solve`: a balance writes its value into the unknown's slot, and that
+    # output is not a point of the range.
     point = {**oracle.base, **{s: (graph.claim_bounds[s][0] + graph.claim_bounds[s][1]) / 2 for s in states}}
-    point, purity, _ = oracle.execute({s: point[s] for s in [*oracle.controls, *states]})
+    output, purity, _ = oracle.execute({s: point[s] for s in [*oracle.controls, *states]})
     box = {s: (v, v) for s, v in point.items()}
     rounding = _Roundoff(oracle.code, oracle.slots, box, oracle.contract.dt)
     bound = max(rounding.values[oracle.output_index(equations[s][0])][1] for s in states)
-    return _evidence(oracle, point, purity, _audit(bound + 4 * sys.float_info.epsilon * max(1.0, max(abs(point[s]) for s in states))))
+    largest = max(1.0, max(abs(output[equations[s][0]]) for s in states))
+    point = {**point, **{name: output[name] for name in readouts}}
+    return _evidence(oracle, point, purity, _audit(bound + 4 * sys.float_info.epsilon * largest))
 
 
 def _mc_ensemble(machine, state, code):
