@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import operator
 from fractions import Fraction
 from typing import Any, Optional, TYPE_CHECKING
 
@@ -739,6 +740,27 @@ def _model_supplied_rows(ir, disclosed: set[str]) -> list[dict[str, str]]:
     return rows
 
 
+_ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv}
+_COMPARISONS = {"<=": operator.le, "<": operator.lt, ">=": operator.ge, ">": operator.gt, "==": operator.eq}
+
+
+def _literal_value(text: str) -> float | None:
+    """The value of a rendered expression made of numbers only (``1.0``, ``-2.0``, ``(1.0 / 2.0)``), else None."""
+    def value(node: ast.AST) -> float:
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            return float(node.value)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
+            return -value(node.operand)
+        if isinstance(node, ast.BinOp) and type(node.op) in _ARITHMETIC:
+            return _ARITHMETIC[type(node.op)](value(node.left), value(node.right))
+        raise ValueError(text)
+
+    try:
+        return value(ast.parse(text, mode="eval").body)
+    except (SyntaxError, ValueError, ZeroDivisionError, OverflowError):
+        return None
+
+
 def sciir_to_research_blueprint(
     sealed: SealedSciIR,
     *,
@@ -915,8 +937,8 @@ def sciir_to_research_blueprint(
                 "kind": "ALGEBRAIC",
             }
 
-    # Detect boolean-indicator observables (`1.0 if (lhs op rhs) else 0.0`) so we can
-    # unwrap obligations directly onto `lhs op rhs` instead of emitting Python ternaries into IHCG.
+    # An observable `1 if (lhs op rhs) else 0` is the indicator of its condition: a claim that holds at 1 and fails at 0
+    # says `lhs op rhs`. Every other claim, and every other piecewise formula, stays on the observable and its equation.
     cond_ops_map = {"lt": "<", "le": "<=", "gt": ">", "ge": ">=", "eq": "=="}
     indicator_predicates: dict[str, str] = {}
     for obs in ir.observables:
@@ -964,13 +986,12 @@ def sciir_to_research_blueprint(
             continue
 
         if getattr(obs.expr, "kind", None) == "if_then_else":
-            e_dict = obs.expr.model_dump(mode="json") if hasattr(obs.expr, "model_dump") else obs.expr
-            if isinstance(e_dict, dict) and "cond_op" in e_dict:
-                cop = cond_ops_map.get(str(e_dict["cond_op"]), "<=")
-                l_s = _inline_lets(_render_expr_to_python(e_dict["lhs"], sym_names, for_ihcg=True))
-                r_s = _inline_lets(_render_expr_to_python(e_dict["rhs"], sym_names, for_ihcg=True))
-                indicator_predicates[obs.target] = f"{l_s} {cop} {r_s}"
-            continue
+            branches = [_literal_value(_inline_lets(_render_expr_to_python(b, sym_names, for_ihcg=True)))
+                        for b in (obs.expr.then_branch, obs.expr.else_branch)]
+            if branches == [1.0, 0.0]:
+                l_s = _inline_lets(_render_expr_to_python(obs.expr.lhs, sym_names, for_ihcg=True))
+                r_s = _inline_lets(_render_expr_to_python(obs.expr.rhs, sym_names, for_ihcg=True))
+                indicator_predicates[obs.target] = f"{l_s} {cond_ops_map[obs.expr.cond_op]} {r_s}"
         s_obj = sym_by_name.get(obs.target)
         s_dim = [
             (int(n // d) if (d != 0 and n % d == 0) else (n / d if d != 0 else 0))
@@ -1005,11 +1026,16 @@ def sciir_to_research_blueprint(
     for ob in ir.obligations:
         lhs_txt = _inline_lets(_render_expr_to_python(ob.lhs_expr, sym_names, for_ihcg=True))
         rhs_txt = _inline_lets(_render_expr_to_python(ob.rhs_expr, sym_names, for_ihcg=True))
-        if lhs_txt.strip() in indicator_predicates:
+        threshold = sym_by_name.get(rhs_txt)
+        fixed = bool(threshold and threshold.role == SlotRole.CONSTANT
+                     and not any(n for n, _ in threshold.dimension.exponents))
+        level = control_values[rhs_txt] if fixed else _literal_value(rhs_txt)
+        holds = _COMPARISONS.get(ob.comparator)
+        if (lhs_txt.strip() in indicator_predicates and level is not None and holds
+                and holds(1.0, level) and not holds(0.0, level)):
             expr_t = indicator_predicates[lhs_txt.strip()]
         else:
-            threshold = sym_by_name.get(rhs_txt)
-            if threshold and threshold.role == SlotRole.CONSTANT and not any(n for n, _ in threshold.dimension.exponents):
+            if fixed:
                 value = control_values[rhs_txt]
                 candidate = f"{lhs_txt} {ob.comparator} {value}"
                 if bind_obligation_provenance(user_prompt, {

@@ -94,7 +94,23 @@ def test_certified_absence_is_a_falsification(balance, a, condition):
     ("a - x", "2", "3", "VERIFIED_DISCOVERY"),          # y = 4 at the root
     ("a - x", "9", "3", "VERIFIED_FALSIFICATION"),      # no root in the range
     ("a - x", "2", "5", "VERIFIED_FALSIFICATION"),      # the root misses the threshold
+    # The balance reads the formula the claim names: the claim stays on y, not on y's formula.
+    ("a - y", "4", "3", "VERIFIED_DISCOVERY"),          # x = 2, y = 4
+    ("a - y", "12", "3", "VERIFIED_FALSIFICATION"),     # the root x = 6 is outside the range
+    ("a - y", "4", "5", "VERIFIED_FALSIFICATION"),      # the root misses the threshold
 ])
 def test_a_derived_formula_is_judged_at_the_equilibrium(balance, a, threshold, expected):
     result = _run(balance, a=a, condition=(">=", threshold), formula="2 * x")
     assert result.epistemic_verdict == expected, _outcome(result)
+
+
+# A piecewise formula read by the balance is a quantity too. No certifier binds its kernel yet, and none may decide the
+# claim through the formula's condition: these claims are true (y = 5 at x = 2, and x = y = 5).
+@pytest.mark.serial
+@pytest.mark.parametrize("balance, a, formula", [
+    ("a - x + 0 * y", "2", "if(x >= 3, 10, 5)"),
+    ("a - y", "5", "if(x >= 3, 10, x)"),
+])
+def test_a_true_claim_on_a_piecewise_formula_read_by_a_balance_is_not_falsified(balance, a, formula):
+    result = _run(balance, a=a, condition=(">=", "3"), formula=formula)
+    assert result.epistemic_verdict == "INCONCLUSIVE_UNVERIFIED", _outcome(result)

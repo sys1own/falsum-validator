@@ -307,12 +307,31 @@ def lower_to_sciir(
                     changed = True
     let_targets = [t for t in analysis.let_order if t in let_set]
 
+    # A formula that a balance or rate reads and the claim names stays a quantity, and the dynamics read a let copy of it.
+    # Inlining it into the claim would put the formula's constants there, and the claim would no longer match the user's quote.
+    let_alias: dict[str, str] = {}
+    if analysis.research_archetype in ("FIXED_POINT", "ODE_PDE"):
+        claimed = {name for item in blueprint.intent_items if item.role == "HYPOTHESIS_CLAIM"
+                   for name in re.findall(r"[^\W\d]\w*", item.predicate_expr)}
+        for t in let_targets:
+            if t in claimed:
+                alias = f"{t}_in_dynamics"
+                while alias in declared_names:
+                    alias += "_"
+                let_alias[t] = alias
+    obs_targets = [t for t in analysis.let_order if t in obs_targets or t in let_alias]
+
+    def _read_alias(expr_text: str) -> str:
+        for name, alias in let_alias.items():
+            expr_text = re.sub(rf"\b{re.escape(name)}\b", alias, expr_text)
+        return expr_text
+
     symbol_decls: list[SymbolDecl] = []
     family_state_names = {f.state_name for f in blueprint.families}
     sym_numeric_values: dict[str, float] = {}
 
     for s in blueprint.symbols:
-        if s.name in let_set or s.name in family_state_names:
+        if (s.name in let_set and s.name not in let_alias) or s.name in family_state_names:
             # Let bindings are declared in ModelBodyDraft.let_bindings, not FrozenSymbolTable
             if s.value_expr.strip():
                 v, _ = _eval_numeric_field(s.value_expr, frozenset(), s.name)
@@ -513,8 +532,9 @@ def lower_to_sciir(
             if up_t is not None
             else None
         )
-        let_drafts.append(RawLetDraft(name=t, expr_text=render_for_sciir(rew.expr), dimension=let_dim))
-        if rew.changed:
+        let_drafts.append(RawLetDraft(name=let_alias.get(t, t), expr_text=_read_alias(render_for_sciir(rew.expr)),
+                                      dimension=let_dim))
+        if rew.changed and t not in let_alias:  # an aliased formula is recorded once, as the observable
             unit_conversions.append({"target": t, "factors": ", ".join(c.factor for c in rew.conversions)})
 
     for tgt, grp in analysis.groups.items():
@@ -552,7 +572,7 @@ def lower_to_sciir(
                 )
             )
             continue
-        dyn_drafts.append(RawEquationDraft(target=tgt, semantics=sem, expr_text=render_for_sciir(rew.expr)))
+        dyn_drafts.append(RawEquationDraft(target=tgt, semantics=sem, expr_text=_read_alias(render_for_sciir(rew.expr))))
         if rew.changed:
             unit_conversions.append({"target": tgt, "factors": ", ".join(c.factor for c in rew.conversions)})
 
