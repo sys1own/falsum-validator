@@ -22,7 +22,13 @@ from hypo_verify.research.claim_ledger import (
 )
 from hypo_verify.research.claims import classify_obligations
 from hypo_verify.research.formalization import FormalizationError
+from hypo_verify.research.meaningfulness import asks_only_existence
 from hypo_verify.schemas.research import ResearchBlueprint, coerce_assumption_entry
+
+
+_COMPARISON_WORDING = re.compile(
+    r"(?i)[<>≤≥]|\\(?:geq?|leq?|gt|lt)(?![a-z])|\b(?:exceed\w*|greater|larger|higher|bigger|less|smaller|lower|"
+    r"below|above|at least|at most|more than|no more than)\b")
 
 
 async def _with_advisory(sealed: Any, message: str, diagnostic: dict[str, Any]) -> str:
@@ -74,6 +80,13 @@ async def finalize_sealed_blueprint(
         and all(isinstance(v, dict) and v.get("kind", "ALGEBRAIC") == "ALGEBRAIC" for v in equations.values())
     )
 
+    # "Is there an equilibrium in these ranges?" asserts nothing beyond them; see `asks_only_existence`. A question that
+    # words a comparison asks for more than that, so a claim that merely repeats the ranges has dropped something.
+    existence_only = not _COMPARISON_WORDING.search(question) and asks_only_existence(
+        str(ihcg_pack.get("archetype")), str(ihcg_ev.get("quantifier_mode")), equations, ihcg_ev.get("claim_bounds"),
+        [str(o.get("expression") or "") for o in obligations
+         if str(o.get("obligation_class") or "HYPOTHESIS_TARGET") == "HYPOTHESIS_TARGET"])
+
     # Step 1: `claims.classify_obligations` (Section 5.6)
     _classify_undecided: dict[str, Any] | None = None
     if obligations and not ihcg_ev.get("claimless"):
@@ -99,7 +112,7 @@ async def finalize_sealed_blueprint(
             conservation_pools=pools,
             model_proof_eligible=model_proof_eligible,
         )
-        if cls_res.get("abort_tautological"):
+        if cls_res.get("abort_tautological") and not existence_only:
             message = "TAUTOLOGICAL_TARGET: hypothesis obligation is definitional or domain-entailed"
             diagnostic: dict[str, Any] = {"code": "TAUTOLOGICAL_TARGET", "classifications": cls_res.get("classifications", {})}
             message = await _with_advisory(sealed, message, diagnostic)
@@ -128,6 +141,7 @@ async def finalize_sealed_blueprint(
         claim_box,
         equations=equations,
         model_proof_eligible=model_proof_eligible,
+        existence_only=existence_only,
         locked_constants={
             symbol.name: ihcg_ev["control_values"][symbol.name]
             for symbol in sealed.ir.symbols

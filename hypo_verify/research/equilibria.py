@@ -16,6 +16,7 @@ from __future__ import annotations
 import ast
 import json
 import math
+import re
 import time
 from dataclasses import dataclass
 
@@ -28,6 +29,15 @@ from .meaningfulness import (EpistemicVerdict, FalsificationCertificate, Fidelit
 _MAX_BOXES = 8192
 _BUDGET_S = 20.0
 _ROOT_KINDS = {"FIXED_POINT_RESIDUAL", "FIXED_POINT_MAP"}
+
+
+_UNIQUENESS = re.compile(r"(?i)\b(?:unique(?:ly|ness)?|exactly one|only one|one and only one|a single (?:stable )?"
+                         r"(?:equilibri\w+|steady[- ]state|fixed[- ]point))\b")
+
+
+def asks_uniqueness(prompt: str) -> bool:
+    """The question wants one equilibrium, not merely some: existence alone does not answer it."""
+    return bool(_UNIQUENESS.search(prompt or ""))
 
 
 class _Refused(Exception):
@@ -361,7 +371,7 @@ def stable_root(ihcg: IhcgGraph) -> tuple[dict[str, float], dict[str, float]] | 
     return None
 
 
-def certify_fixed_point(ihcg: IhcgGraph, fidelity: FidelityAudit) -> EquilibriumDecision:
+def certify_fixed_point(ihcg: IhcgGraph, fidelity: FidelityAudit, *, unique: bool = False) -> EquilibriumDecision:
     ihcg.assert_sealed()
     base = dict(mode="FIXED_POINT_KRAWCZYK_HURWITZ", certification_basis="DETERMINISTIC_FORMAL", ihcg_digest=ihcg.h_ihcg,
                 epsilon_total=fidelity.epsilon_total, fidelity_passed=fidelity.passed,
@@ -389,6 +399,11 @@ def certify_fixed_point(ihcg: IhcgGraph, fidelity: FidelityAudit) -> Equilibrium
                 table, audit = _sensitivities(system, controls, point)
                 if not audit.coupling_passed:
                     return refused("DEGENERATE_UNCOUPLED_STAGE", audit)
+                # every enclosure that can touch the state box counts, stable or not
+                in_box = sum(all(x["hi"] >= system.state_box[s][0] and x["lo"] <= system.state_box[s][1]
+                                 for s, x in zip(system.states, other["krawczyk_box"])) for other in roots)
+                if unique and not (system.pinned and complete and in_box == 1):
+                    return refused("UNIQUE_EQUILIBRIUM_NOT_PROVEN", audit)
                 matrix = report.get("krawczyk_jacobian") or report["interval_jacobian"]
                 contraction = max(
                     (k["hi"] - k["lo"]) / (z["hi"] - z["lo"]) for k, z in zip(report["krawczyk_box"], report["box_z"]))

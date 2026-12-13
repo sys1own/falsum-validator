@@ -1913,6 +1913,43 @@ def _with_derived_enclosures(ihcg: IhcgGraph, claim_box: Mapping[str, tuple[floa
     return box
 
 
+def asks_only_existence(archetype: str, quantifier: str, equations: Mapping[str, Any],
+                        ranges: Mapping[str, Sequence[float]] | None, claims: Sequence[str]) -> bool:
+    """An equilibrium existence question whose claim only repeats the stated ranges of the unknowns.
+
+    Such a claim is entailed by the ranges, yet "a root of the model lies in them" is not: the existence of that root is
+    the content, and only the model can supply it. Every other range-entailed claim stays tautological.
+    """
+    if archetype != "FIXED_POINT" or quantifier != "EXISTS" or not ranges or not claims:
+        return False
+    field = lambda equation, name: equation.get(name) if isinstance(equation, Mapping) else getattr(equation, name, None)
+    states = {field(e, "state_symbol") for e in equations.values()
+              if field(e, "kind") in ("FIXED_POINT_RESIDUAL", "FIXED_POINT_MAP")} - {None}
+    if not states or not states <= ranges.keys():
+        return False
+    mirrored = {ast.Lt: ast.Gt, ast.LtE: ast.GtE, ast.Gt: ast.Lt, ast.GtE: ast.LtE}
+
+    def repeats_a_range(node) -> bool:
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
+            return all(map(repeats_a_range, node.values))
+        if not (isinstance(node, ast.Compare) and len(node.ops) == 1 and type(node.ops[0]) in mirrored):
+            return False
+        left, right, op = node.left, node.comparators[0], type(node.ops[0])
+        if not (isinstance(left, ast.Name) and left.id in states):
+            left, right, op = right, left, mirrored[op]
+        bound = _fraction(right)
+        if not (isinstance(left, ast.Name) and left.id in states) or bound is None:
+            return False
+        low, high = (Fraction(float(v)) for v in ranges[left.id])
+        bound = Fraction(float(bound))
+        return {ast.Gt: low > bound, ast.GtE: low >= bound, ast.Lt: high < bound, ast.LtE: high <= bound}[op]
+
+    try:
+        return all(repeats_a_range(_parse(claim)) for claim in claims)
+    except Exception:  # a claim this cannot read is judged like any other
+        return False
+
+
 def _classify(
     ihcg: IhcgGraph,
     claims: Sequence[str],
@@ -1931,6 +1968,7 @@ def _classify(
     hypothesis = _and(claims)
     claim_box = ihcg.effective_claim_bounds()
     derived_claim_box = _with_derived_enclosures(ihcg, claim_box) if ihcg.claim_bounds is not None else claim_box
+    existence = asks_only_existence(ihcg.archetype, ihcg.quantifier_mode, ihcg.equations, ihcg.claim_bounds, claims)
     queries = {}
     def query(name, clauses, witness=True):
         expression = _and(clauses)
@@ -1947,7 +1985,7 @@ def _classify(
             queries[name] = result
     query("Q1", [base]); query("Q2", [base, hypothesis]); query("Q3", [base, f"not ({hypothesis})"])
     redundant = []
-    for i, claim in enumerate(claims):
+    for i, claim in enumerate(() if existence else claims):  # each restated bound is redundant by construction
         key = f"Q4_{i}"; query(key, [base, *claims[:i], *claims[i+1:], f"not ({claim})"], False)
         if queries[key].status == "UNSAT": redundant.append(str(i))
     implications = []
@@ -1956,9 +1994,9 @@ def _classify(
     for i, implication in enumerate(implications): query(f"Q5_{i}", [base, ast.unparse(implication.args[0])])
     q1, q2, q3 = (queries[k].status for k in ("Q1", "Q2", "Q3"))
     if q1 == "UNSAT" or any(r.status == "UNSAT" for k, r in queries.items() if k.startswith("Q5_")): classification = "VACUOUS"
-    elif q1 == "SAT" and q3 == "UNSAT": classification = "TAUTOLOGICAL"
+    elif q1 == "SAT" and q3 == "UNSAT" and not existence: classification = "TAUTOLOGICAL"
     elif q1 == "SAT" and q2 == "UNSAT": classification = "INFEASIBLE"
-    elif q1 == q2 == q3 == "SAT" and all(r.status != "UNKNOWN" for r in queries.values()): classification = "CONSTRAINING"
+    elif q1 == q2 == "SAT" and (q3 == "SAT" or existence and q3 == "UNSAT") and all(r.status != "UNKNOWN" for r in queries.values()): classification = "CONSTRAINING"
     else: classification = "UNKNOWN"
     if classification == "CONSTRAINING" and model_eqs is not None:
         mf_deadline = max(deadline, time.monotonic() + 3.0)

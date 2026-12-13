@@ -171,7 +171,8 @@ SUPPORTED_TARGETS: tuple[SupportedTargetSpec, ...] = (
         "FIXED_POINT_STABILITY", "FIXED_POINT", ("EXISTS",),
         "Does a stable equilibrium (or fixed point) satisfying a claim exist inside a stated box of the unknowns?",
         ("one balance F(x) = 0 or map x = G(x) per unknown", "finite [low, high] range for every unknown",
-         "fixed parameter values", "a claim on the unknowns strictly narrower than their ranges", _NUMERIC_CLAIM, _UNITS),
+         "fixed parameter values", "a claim on the unknowns narrower than their ranges, or none when the question is only whether one exists in them",
+         _NUMERIC_CLAIM, _UNITS),
         (), "Interval exclusion and Krawczyk enumeration of every root in the box, interval stability test (maps: "
             "contraction), implicit-function sensitivity; certified absence or instability of every root falsifies",
         "Does there exist a stable equilibrium x in [a, b] with x >= t of 0 = F(x)?", "VERIFIED_FALSIFICATION",

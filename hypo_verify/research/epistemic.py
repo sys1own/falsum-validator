@@ -48,7 +48,7 @@ from . import meaningfulness as m
 from .falsification import (MarginSpec, WitnessEvaluation, certify_phase_boundary, is_equality_boundary,
     run_mode1_deductive_falsification, run_mode2a_counterexample_falsification,
     run_mode2b_exhaustive_refutation)
-from .equilibria import certify_fixed_point, fixed_point_eligible
+from .equilibria import asks_uniqueness, certify_fixed_point, fixed_point_eligible
 from .positive import certify_positive_sweep, static_sweep_eligible
 from .uniqueness import (CanonicalSignatureEngine, ReferenceRegistry,
     check_intra_vault_uniqueness, check_reference_nontriviality,
@@ -319,7 +319,8 @@ def evaluate_execution(blueprint, graph, evidence, *, executable_digest, vault, 
     # Positive proof of a static sweep claim (Dual Mode 1 / 2B / 2A). A universal claim the executed point already violates
     # has nothing to prove, so it goes straight to the counterexample route.
     positive = None
-    equilibrium = certify_fixed_point(graph, fidelity) if fixed_point_eligible(graph) else None
+    equilibrium = (certify_fixed_point(graph, fidelity, unique=asks_uniqueness(blueprint.research_prompt))
+                   if fixed_point_eligible(graph) else None)
     if equilibrium is not None:
         positive = equilibrium.positive
     if static_sweep_eligible(graph) and not (graph.quantifier_mode == "FORALL"
@@ -349,7 +350,10 @@ def evaluate_execution(blueprint, graph, evidence, *, executable_digest, vault, 
         # branch-and-bound refutation (Mode 2B) settles with its own certificate, so route there instead of healing: a
         # verdict still needs that certificate, and without it the run stays inconclusive.
         classification = "CONSTRAINING"
-    model_free_open = all(vacuity.queries[k].status == "SAT" for k in ("Q1", "Q2", "Q3") if k in vacuity.queries)
+    # an existence-only claim repeats its ranges, so its negation (Q3) is empty by construction
+    open_queries = ("Q1", "Q2") if m.asks_only_existence(graph.archetype, graph.quantifier_mode, graph.equations,
+                                                           graph.claim_bounds, claims) else ("Q1", "Q2", "Q3")
+    model_free_open = all(vacuity.queries[k].status == "SAT" for k in open_queries if k in vacuity.queries)
     if classification == "UNKNOWN" and model_free_open and feasibility is not None and feasibility.status == "UNKNOWN":
         # The contract is constraining without the model; only the model's satisfiability is undecided by the SMT solver.
         # A certificate that decides it (a certified witness, or certified absence) settles that question.

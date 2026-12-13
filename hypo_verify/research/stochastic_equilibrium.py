@@ -135,7 +135,12 @@ class _Oracle:
         arena = _native.PyHolographicHin(m._json(quantities))
         exprs = {k:m._csel(m._parse(e.expression)) for k,e in self.outputs.items()}
         dimensions = json.loads(arena.verify_equations(m._json(exprs)))
-        if not dimensions["all_valid"] or any(tuple(r["output_dimensions"]) != self.outputs[r["equation_name"]].si_dim for r in dimensions["equations"]):
+        def declared(row):
+            equation, found = self.outputs[row["equation_name"]], tuple(row["output_dimensions"])
+            # a balance set to zero may be a rate of its unknown (dx/dt = 0), so one inverse time is allowed there
+            rate = (*equation.si_dim[:2], equation.si_dim[2] - 1, *equation.si_dim[3:])
+            return found == equation.si_dim or (equation.kind == "FIXED_POINT_RESIDUAL" and found == rate)
+        if not dimensions["all_valid"] or not all(map(declared, dimensions["equations"])):
             raise UnsupportedVerification("ORACLE_DIMENSION_MISMATCH")
         if not json.loads(arena.verify_observational_purity(m._json(exprs)))["valid"]:
             raise UnsupportedVerification("ORACLE_STATIC_IMPURITY")

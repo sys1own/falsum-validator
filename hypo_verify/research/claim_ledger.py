@@ -433,6 +433,7 @@ def verify_claim_fidelity(
     equations: Optional[Mapping[str, Any]] = None,
     locked_constants: Optional[Mapping[str, float]] = None,
     model_proof_eligible: bool = False,
+    existence_only: bool = False,
 ) -> List[ClaimFidelityViolation]:
     """Verify obligations against the prompt's ClaimLedger (ARCH-008 / BUG-012).
 
@@ -471,6 +472,8 @@ def verify_claim_fidelity(
                 detail={"obligation_id": ob.get("id"), "expression": expr, "inlined": inlined_expr},
             ))
             continue
+        if existence_only:
+            continue  # the claim repeats the ranges; what it asserts is that a root of the model lies in them
         audit = {}
         detail = {"obligation_id": ob.get("id"), "expression": expr, "inlined": inlined_expr, "query_audit": audit}
         try:

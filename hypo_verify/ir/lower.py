@@ -577,12 +577,22 @@ def emit_python_kernel_from_sciir(
     else:
         for lname, lrhs in let_exprs:
             lines.append(f"    {lname} = {lrhs}")
+        updates = []
         for eq in ir.dynamics_or_residuals:
-            rhs = _render_expr_to_python(eq.expr, sym_names)
             tgt = next((s for s in symbols_sorted if s.name == eq.target), None)
             if tgt is not None and tgt.role != SlotRole.CONTROL_PARAM:
-                lines.append(f"    {tgt.name} = {rhs}")
-                lines.append(f"    buf.data[{slot_idx_map[tgt.name]}] = {tgt.name}")
+                updates.append((tgt.name, _render_expr_to_python(eq.expr, sym_names)))
+        # The balances of a coupled system are one simultaneous map: none may read another's freshly written value.
+        written, coupled = set(), False
+        for name, rhs in updates:
+            coupled = coupled or bool(written & {n.id for n in ast.walk(ast.parse(rhs, mode="eval")) if isinstance(n, ast.Name)})
+            written.add(name)
+        if coupled and ir.archetype.value == "FIXED_POINT":
+            lines.extend(f"    _next_{name} = {rhs}" for name, rhs in updates)
+            updates = [(name, f"_next_{name}") for name, _ in updates]
+        for name, rhs in updates:
+            lines.append(f"    {name} = {rhs}")
+            lines.append(f"    buf.data[{slot_idx_map[name]}] = {name}")
 
     # 3. Emit derived observables (with first-class TRAJECTORY_MAX / TRAJECTORY_MIN / TRAJECTORY_FINAL)
     for obs in ir.observables:

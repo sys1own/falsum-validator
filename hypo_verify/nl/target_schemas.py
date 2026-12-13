@@ -382,7 +382,14 @@ def _lift_fixed_point(f: FixedPointStabilityForm) -> dict[str, Any]:
                      origin="user_explicit") for b in f.balances]
     return _core(f, question_kind="EXISTENTIAL", archetype="FIXED_POINT",
                  quantities=states + _given(f.parameters) + _searched(f.searched) + outputs, equations=balances + equations,
-                 claims=[_claim("claim_1", f.conditions, "exists_domain", "none", f.claim_unit, f.source_quote)])
+                 claims=[_claim("claim_1", f.conditions, "exists_domain", "none", _range_unit(f), f.source_quote)])
+
+
+def _range_unit(f: FixedPointStabilityForm) -> str:
+    """A range bound repeated as a condition is in the unknown's own unit, so a bare "1" on it labels nothing."""
+    bounds = {u.name: {u.low.strip(), u.high.strip()} for u in f.unknowns}
+    repeated = all(c.rhs.strip() in bounds.get(c.lhs.strip(), ()) for c in f.conditions)
+    return "" if repeated and f.claim_unit.strip() == "1" else f.claim_unit
 
 
 def _difference_event(target: str, level: str, declared: set[str]) -> tuple[str, str]:
@@ -684,7 +691,8 @@ _TARGET_RULES: dict[str, str] = {
     "ODE_PARAM_THRESHOLD": "The parameter the claim ranges over is in searched, never in parameters. A claim about a state reads "
                            "a functional.",
     "FIXED_POINT_STABILITY": "unknowns are the quantities solved for, each with the range the prompt states; balances has one "
-                             "entry per unknown. Stability is checked by the engine: never write it as a condition.",
+                             "entry per unknown. Stability is checked by the engine: never write it as a condition. If the question asks "
+                             "only whether one exists inside those ranges, conditions repeat the range bounds, in the unknown's unit.",
     "FIXED_POINT_BOUNDARY": "swept is the one state or control with its stated interval. Parametrise the equilibrium family by "
                             "it (solve the balance for the control; for a current or speed report its square, unit squared). "
                             "Write margins as explicit algebra, never as d(...)/dx. requirement is the stability or existence "
