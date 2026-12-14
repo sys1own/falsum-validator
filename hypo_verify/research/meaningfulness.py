@@ -2240,11 +2240,37 @@ def verify_entailment_lock(ihcg: IhcgGraph, compiled_contracts: Sequence[str]) -
                            counterexample_if_weakened=next((q.witness for q in queries.values() if q.status == "SAT"), None))
 
 
+def _restated_on_inputs(ihcg: IhcgGraph, claims: Sequence[str]) -> tuple[str, ...]:
+    """The claims with every output of a static model that only renames an input (``y = x``) replaced by that input."""
+    box = ihcg.effective_claim_bounds()
+    renames: dict[str, ast.AST] = {}
+    for name, equation in ihcg.equations.items():
+        used = _variables(_parse(equation.expression))
+        source = next(iter(used), None)
+        if len(used) != 1 or source == name or source not in box:
+            continue
+        if solve_query(f"not (({equation.expression}) == {source})", {source: box[source]}, witness=False).status == "UNSAT":
+            renames[name] = ast.Name(id=source, ctx=ast.Load())
+
+    class _Rename(ast.NodeTransformer):
+        def visit_Name(self, node):
+            return renames.get(node.id, node)
+
+    return tuple(ast.unparse(_Rename().visit(_parse(claim))) if renames else claim for claim in claims)
+
+
 def verify_claim_nontriviality(ihcg: IhcgGraph, final_claims: Sequence[str]) -> NontrivialityAudit:
     """Q1-Q5 without M; novelty cannot rescue an environment-only deduction."""
     ihcg.assert_sealed()
     if not final_claims: raise ValueError("a nonempty final claim is required")
     audit = _classify(ihcg, tuple(final_claims), None)
+    if audit.passed and ihcg.archetype == "PARAM_SWEEP":
+        # a claim on a renamed input is a claim on the input: when the stated ranges alone imply it, it proves nothing
+        restated = _restated_on_inputs(ihcg, final_claims)
+        if restated != tuple(final_claims):
+            on_inputs = _classify(ihcg, restated, None)
+            if on_inputs.classification == "TAUTOLOGICAL":
+                audit = on_inputs
     reason = None if audit.passed else ("TRIVIAL_DEDUCIBLE_WITHOUT_MODEL" if audit.queries["Q1"].status == "SAT" and audit.queries["Q3"].status == "UNSAT" else f"FINAL_CLAIM_{audit.classification}")
     return NontrivialityAudit(passed=audit.passed, claim=tuple(final_claims), contract_audit=audit, failure_reason=reason)
 

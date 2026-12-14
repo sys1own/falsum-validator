@@ -55,6 +55,7 @@ class QuantitativeClause(BaseModel):
 
 
 _DECIMAL_RATIO = re.compile(r"\(\s*(\d+(?:\.\d+)?)\s*/\s*(\d+(?:\.\d+)?)\s*\)")
+_NEGATED_NUMERAL = re.compile(r"\(-\(\s*(\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?)\s*\)\)")
 
 
 def _decimal(text: str) -> Decimal | None:
@@ -71,7 +72,8 @@ def collapse_exact_decimal_ratios(expression: str) -> str:
     """Rewrite `(4.0 / 5.0)` (how the exact-decimal lowering renders the literal `0.80`) back to `0.8`.
 
     Only a ratio of two plain numerals whose quotient is a terminating decimal is collapsed, and the quotient is exact, so
-    a number the model invented can never be matched against the quote by this normalisation."""
+    a number the model invented can never be matched against the quote by this normalisation. A negated numeral, rendered
+    `(-(6.0))`, is then read with its sign, `-6.0`: a negative threshold matches `-6` in the quote and never `6`."""
     from fractions import Fraction
 
     def collapse(match: "re.Match[str]") -> str:
@@ -88,7 +90,7 @@ def collapse_exact_decimal_ratios(expression: str) -> str:
             return match[0]
         return format(Decimal(value.numerator) / Decimal(value.denominator), "f")
 
-    return _DECIMAL_RATIO.sub(collapse, expression)
+    return _NEGATED_NUMERAL.sub(r"-\1", _DECIMAL_RATIO.sub(collapse, expression))
 
 
 def bind_obligation_provenance(prompt: str, obligation: dict, *, question_kind: str) -> dict:

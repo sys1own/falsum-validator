@@ -105,8 +105,12 @@ it does not gate (assumed constants and single values, restrictions stated in wo
   that moved another one was refused (`UNDECLARED_NULL_INTERVENTION`). A swept input held inside its own range is now
   accepted as a point of the claim's box.
 * **Measured** (28 offline claims over `x*z`, `x/z`, `a*b*h`, `x^2*z`, with negative ranges, plus the test file): no true
-  claim came out `VERIFIED_FALSIFICATION`; `for all x*z <= 5` is falsified, live too. One false claim is still not:
-  `x*z >= -5.7` ends `COMPUTED_NO_CLAIM` (a negative threshold; same before this change).
+  claim came out `VERIFIED_FALSIFICATION`; `for all x*z <= 5` is falsified, live too. `x*z >= -5.7` first ended
+  `COMPUTED_NO_CLAIM`: the lowering renders `-6` as `(-(6.0))`, so grounding did not find it in the quote. Fixed in
+  `ir/provenance.py`; a negative threshold now matches only the negative number.
+* **What that fix exposed.** A claim on an output that only renames an input (`y = x`, `y >= 1` over `x in [2, 4]`) was
+  certified as a discovery; the sign bug had hidden this for negative thresholds. It is now judged like a claim on the
+  input (`verify_claim_nontriviality`): implied by the ranges alone, it proves nothing.
 * **Not covered.** A collinear model still cannot verify a true claim.
 
 ## Seen on the way, not addressed
