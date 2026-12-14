@@ -3,8 +3,9 @@
 Follow-up to section 5 of `addendum_2026-12-12_front_end.md`. Offline replays of hand-written `IntentCore` responses, no
 LLM calls. Investigated on `7fadcde`.
 
-**Status.** Cause A is fixed (the repair A1 + A2 below), on top of the stated-domain gate of `76f2131`. Cause B is not: its
-gate change needs approval. Tests: `tests/test_existence_falsification_gap.py` (one strict xfail, for cause B).
+**Status.** Cause A is fixed (the repair A1 + A2 below), on top of the stated-domain gate of `76f2131`. Cause B is fixed for
+refutation, with the owner's approval on 2026-12-14 (section "B as built"). The measurements below up to that section
+describe the tree before B. Tests: `tests/test_existence_falsification_gap.py`.
 
 With the repair in, on top of the gate:
 
@@ -52,7 +53,7 @@ The range of `x + z` over the box is [3, 7]. It reaches two gates as a plain bou
    Mode 1 runs for existence claims only when there are environmental assumptions, so the claim-sentence-only run takes
    Mode 2B, which substitutes the model and ignores the range of `y`.
 
-## Cause B (open): the identifiability gate requires full rank, also to refute
+## Cause B: the identifiability gate required full rank, also to refute
 
 `default_verification.py` sets `coupling_passed = not dead and rank == len(mechanism_parameters)`. For `y = x*z` (also
 `x*z*5`, `a*b*h`) the relative sensitivities of the two parameters are equal at every anchor, so the rank is 1 although
@@ -68,7 +69,7 @@ exhaustive refutation.
 
 ## Fix and soundness argument
 
-A1 and A2 are applied. B is only prototyped.
+A1 and A2 are applied. B is described as prototyped; see "B as built".
 
 * **A1** (`_classify`). If a query is UNSAT only with the added ranges, ask it again without them, and take that answer if
   it is SAT. A SAT answer is a concrete model of the query without the model, so it is the correct status; an UNKNOWN keeps
@@ -94,10 +95,19 @@ The argument rests on the certified box covering what the prompt claims. `76f213
 it does not gate (assumed constants and single values, restrictions stated in words, time windows) is listed in
 `unstated_domain_falsification.md` and applies here too.
 
-## B, measured on the prototype
+## B as built (2026-12-14)
 
-With B on top of the gate and the repair, a false "for all" `x*z <= 5` with a stated box is `VERIFIED_FALSIFICATION`, the
-last strict xfail passes, and no true claim tried came out falsified.
+* **Scope.** A static model (`PARAM_SWEEP`) whose sensitivity analysis ran and found no dead parameter
+  (`meaningfulness.collinear_only`). ODE, fixed-point, boundary and Monte Carlo runs are unchanged.
+* **Refutation only.** The witness runner builds counterexample evidence for it; the router lets a negative margin reach
+  Mode 2A / 2B; `phi_active` accepts a passed falsification certificate. Verification still requires full rank.
+* **Third and later inputs.** `ir/lower.py` declares only the first two swept inputs as mechanisms, so a counterexample
+  that moved another one was refused (`UNDECLARED_NULL_INTERVENTION`). A swept input held inside its own range is now
+  accepted as a point of the claim's box.
+* **Measured** (28 offline claims over `x*z`, `x/z`, `a*b*h`, `x^2*z`, with negative ranges, plus the test file): no true
+  claim came out `VERIFIED_FALSIFICATION`; `for all x*z <= 5` is falsified, live too. One false claim is still not:
+  `x*z >= -5.7` ends `COMPUTED_NO_CLAIM` (a negative threshold; same before this change).
+* **Not covered.** A collinear model still cannot verify a true claim.
 
 ## Seen on the way, not addressed
 

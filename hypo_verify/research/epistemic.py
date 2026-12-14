@@ -417,6 +417,8 @@ def evaluate_execution(blueprint, graph, evidence, *, executable_digest, vault, 
     identifiability = identifiability_evidence
     if proof and proof.passed and proof.mode == "MODE1_DEDUCTIVE_MUS":
         identifiability = identifiability.model_copy(update={"status": "NOT_APPLICABLE_DEDUCTIVE_CLOSURE"})
+    elif proof and proof.passed and m.collinear_only(graph.archetype, identifiability):
+        identifiability = identifiability.model_copy(update={"status": "NOT_REQUIRED_FOR_REFUTATION"})
     kwargs = dict(run_id=blueprint.blueprint_id, ihcg=graph, contract_audit=contract, nontriviality_audit=nontrivial,
         purity_audit=evidence.purity, fidelity_audit=fidelity, identifiability_audit=identifiability,
         significance_audit=significance, falsification_certificate=proof,

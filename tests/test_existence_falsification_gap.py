@@ -1,8 +1,8 @@
 """False claims over a small algebraic model: which the certified path falsifies, and which it leaves inconclusive.
 
 Root causes: docs/audit/existence_falsification_gap.md. Cause A (the model-derived range of an observable standing in for
-the model) is fixed. Cause B (the identifiability gate) is not: its strict xfail states the wanted result, so it turns
-into a failure (XPASS) once fixed and the marker has to come off. A TRUE claim never comes out VERIFIED_FALSIFICATION.
+the model) and cause B (the identifiability gate, which a product never passes) are fixed. Cause B is lifted for
+refutation only: a collinear model still verifies nothing. A TRUE claim never comes out VERIFIED_FALSIFICATION.
 
 A claim is only false here when the prompt states the box. With no stated box the inputs are unbounded and an existence
 claim such as `y >= 9` is true: see docs/audit/unstated_domain_falsification.md.
@@ -22,8 +22,6 @@ from tests.test_capability_contract import _core_calls, _result_verdict, _run_re
 from tests.test_falsification_uniqueness_core import fidelity
 
 SUM, PRODUCT, RATIONAL = "x + z", "x * z", "x * z / (1 + x)"  # over x in [2, 4], z in [1, 3]: max 7, 12, 2.4
-
-COLLINEAR = "cause B: the identifiability gate requires full rank, which a monomial never has, even to refute"
 
 
 def _verdict(expr: str, op: str, threshold: float, quantifier: str, boxed: bool) -> str:
@@ -49,9 +47,55 @@ def test_false_existence_claim_is_falsified_when_the_box_is_stated(expr, thresho
     assert _verdict(expr, ">=", threshold, "exists_domain", boxed=True) == "VERIFIED_FALSIFICATION"
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason=COLLINEAR)
-def test_false_universal_claim_over_a_product_is_falsified():
-    assert _verdict(PRODUCT, "<=", 5, "forall_domain", boxed=True) == "VERIFIED_FALSIFICATION"
+@pytest.mark.parametrize("threshold", [
+    5,     # the executed base point already violates it
+    10,    # only a point near the corner (4, 3) does, which the counterexample search has to find
+])
+def test_false_universal_claim_over_a_product_is_falsified(threshold):
+    assert _verdict(PRODUCT, "<=", threshold, "forall_domain", boxed=True) == "VERIFIED_FALSIFICATION"
+
+
+@pytest.mark.parametrize("op, threshold, quantifier", [
+    ("<=", 12, "forall_domain"),      # true: the maximum is 12
+    (">=", 2, "forall_domain"),       # true: the minimum is 2
+    (">=", 6, "exists_domain"),       # true at the executed point
+])
+def test_true_claim_over_a_product_is_neither_falsified_nor_verified(op, threshold, quantifier):
+    """The mechanism is unidentified, so the certified path still verifies nothing over it."""
+    assert _verdict(PRODUCT, op, threshold, quantifier, boxed=True) == "INCONCLUSIVE_UNVERIFIED"
+
+
+def test_a_false_claim_over_a_model_with_a_dead_parameter_stays_inconclusive():
+    """`z` never acts on y over [1, 3]: that is still an identifiability failure, for refutation too. The claim is false
+    only for x > 2.5, so the deductive proof (which needs no sensitivity analysis) does not apply."""
+    assert _verdict("x + max(0, z - 10)", "<=", 2.5, "forall_domain", boxed=True) == "INCONCLUSIVE_UNVERIFIED"
+
+
+@pytest.mark.parametrize("op, threshold, expected", [
+    ("<=", 20, "VERIFIED_FALSIFICATION"),       # only near the corner (2, 3, 4), where all three inputs have moved
+    (">=", 2.44, "VERIFIED_FALSIFICATION"),     # only near the corner (1, 1, 2)
+    ("<=", 24, "INCONCLUSIVE_UNVERIFIED"),      # true: the maximum
+    (">=", 2, "INCONCLUSIVE_UNVERIFIED"),       # true: the minimum
+])
+def test_a_product_of_three_inputs_is_searched_over_all_three(op, threshold, expected):
+    """Only the first two swept inputs are declared as mechanisms; the counterexample search still moves the third."""
+    quote = f"For all (a, b, h), y {op} {threshold}"
+    prompt = f"y = a * b * h with a in [1, 2], b in [1, 3] and h in [2, 4]. {quote}?"
+    response = core(
+        scientific_domain="MATHEMATICS", problem_summary="box claim", archetype_hint="PARAM_SWEEP",
+        quantities=[q("a", "1", "sweep_param", low="1", high="2"), q("b", "1", "sweep_param", low="1", high="3"),
+                    q("h", "1", "sweep_param", low="2", high="4"), q("y", "1", "observable")],
+        equations=[eq("f", "algebraic_explicit", "y", "a * b * h")],
+        claims=[claim(f"y {op} {threshold}", "", "", quote, "1", quantifier="forall_domain", time_scope="none")])
+    assert _result_verdict(asyncio.run(_run_result(prompt, _core_calls(response)))) == expected
+
+
+def test_the_waiver_covers_only_a_collinear_static_model():
+    collinear = m.IdentifiabilityAudit(coupling_passed=False, singular_values=(1.4, 0.0))
+    assert m.collinear_only("PARAM_SWEEP", collinear)
+    assert not m.collinear_only("ODE_PDE", collinear)
+    assert not m.collinear_only("PARAM_SWEEP", collinear.model_copy(update={"dead_parameters": ("z",)}))
+    assert not m.collinear_only("PARAM_SWEEP", m.IdentifiabilityAudit(coupling_passed=False))  # no analysis ran
 
 
 @pytest.mark.parametrize("expr, op, threshold, quantifier, boxed", [
@@ -61,6 +105,7 @@ def test_false_universal_claim_over_a_product_is_falsified():
     (PRODUCT, ">=", 12, "exists_domain", False),
     (RATIONAL, ">=", 2.4, "exists_domain", True),
     (PRODUCT, "<=", 12, "forall_domain", False),
+    (PRODUCT, "<=", 5, "forall_domain", False),   # no stated box: the invented one must not refute it
     (SUM, "<=", 7, "forall_domain", True),
 ])
 def test_true_claim_is_never_falsified(expr, op, threshold, quantifier, boxed):

@@ -315,6 +315,9 @@ def render_meaningfulness_certificate(certificate, preserved=None, *, sealed_hyp
         if status == "NOT_APPLICABLE_DEDUCTIVE_CLOSURE":
             lines += ["", "**Identifiability audit:** not applicable — a deductive (Mode 1) refutation closed the claim, so "
                       "numerical sensitivity analysis was skipped (this is not a failed coupling check)."]
+        elif status == "NOT_REQUIRED_FOR_REFUTATION":
+            lines += ["", "**Identifiability audit:** not required — the parameters act only jointly (collinear, none dead). "
+                      "The refutation is certified from the model and its box; this mechanism could not verify a claim."]
         else:
             lines += ["", f"**Identifiability audit:** coupling {'passed' if ident.coupling_passed else 'not established'}"
                       + (f"; dead parameters: {', '.join(ident.dead_parameters)}" if ident.dead_parameters else "")]

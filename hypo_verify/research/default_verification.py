@@ -876,7 +876,10 @@ class _Kernel:
             formal["step_size"] = (self.contract.steps * self.contract.dt) / 4.0
         fidelity_graph = self.graph
         if overrides:
-            if set(overrides)-set(self.graph.mechanism_parameters):
+            # An intervention moves declared mechanisms only. A swept input held inside its own range is not one: it is
+            # just another point of the claim's box (a counterexample candidate may need any of them).
+            inside = {k for k, v in overrides.items() if (b := self.graph.omega.get(k)) and b[0] < b[1] and b[0] <= v <= b[1]}
+            if set(overrides)-set(self.graph.mechanism_parameters)-inside:
                 raise UnsupportedVerification("UNDECLARED_NULL_INTERVENTION")
             controls = {k:overrides.get(k,v) for k,v in self.graph.control_values.items()}
             omega_null = dict(self.graph.omega)
@@ -1055,9 +1058,12 @@ class DefaultVerificationRunner:
             active = m.IdentifiabilityAudit(coupling_passed=not dead and svd["rank"] == len(parameters), dead_parameters=dead,
                 column_norms=dict(zip(parameters,svd["column_norms"])), singular_values=tuple(svd["singular_values"]),
                 brun_collinearity_gamma_k=svd["brun_gamma_k"],fim_condition_number=svd["fim_condition_number"],excluded_certified_invariants=kernel.invariants)
-        if not active.coupling_passed:
-            return ExecutionEvidence(executable_digest=code_hash(code),formal_uast=kernel.formal,purity=purity,
-                identifiability=active,evaluation=evaluation,fidelity=fidelity)
+        # An unidentified mechanism supports no positive or boundary evidence. Parameters that are only collinear (a
+        # product) still allow a counterexample search, which needs no sensitivity rank; a dead parameter allows nothing.
+        uncoupled = None if active.coupling_passed else ExecutionEvidence(executable_digest=code_hash(code),
+            formal_uast=kernel.formal,purity=purity,identifiability=active,evaluation=evaluation,fidelity=fidelity)
+        if uncoupled and not m.collinear_only(graph.archetype, active):
+            return uncoupled
         if margin+fidelity.epsilon_total < 0 and graph.quantifier_mode in {"FORALL","EXISTS"}:
             return ExecutionEvidence(executable_digest=code_hash(code),formal_uast=kernel.formal,purity=purity,
                 identifiability=active,evaluation=evaluation,fidelity=fidelity,theta_star=point,
@@ -1100,6 +1106,8 @@ class DefaultVerificationRunner:
                                 theta_star=theta_clean,
                                 margin_spec=MarginSpec(expression=ast.unparse(kernel.margin)),
                             )
+        if uncoupled:
+            return uncoupled
         compared_run_id = (state.blueprint.ihcg_evidence or {}).get("execution",{}).get("compared_run_id")
         if static_sweep_eligible(graph) and state.research_stage == 1 and not compared_run_id:
             # A compiled static claim is decided by a proof certificate (`research/positive.py`), so no null-baseline

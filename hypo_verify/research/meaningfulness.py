@@ -431,6 +431,14 @@ class IdentifiabilityAudit(StrictModel):
         return data
 
 
+def collinear_only(archetype: str, audit: IdentifiabilityAudit) -> bool:
+    """A static model whose sensitivity analysis ran, found no dead parameter, and could only not tell the parameters'
+    effects apart (in ``y = x * z`` both act through the product). That leaves the mechanism unidentified, so nothing may be
+    VERIFIED or located on it; a refutation is certified from the model and its box alone and does not need it."""
+    return (archetype == "PARAM_SWEEP" and not audit.coupling_passed and not audit.dead_parameters
+            and bool(audit.singular_values))
+
+
 class SignificanceAudit(StrictModel):
     passed: bool
     null_baseline_description: str
@@ -795,7 +803,10 @@ def meaningfulness_gates(certificate: MeaningfulnessCertificate) -> dict[str, bo
         phi_nonvac=c.contract_audit.classification in {"CONSTRAINING", "INFEASIBLE_UNDER_MODEL"} and not c.contract_audit.redundant_conjuncts,
         phi_pure=c.purity_audit.passed and all(a.passed for a in c.preserved_vs_enforced.values()),
         phi_fid=reliable and f.passed,
-        phi_active=mode1 or c.identifiability_audit.coupling_passed,
+        # a certified refutation of a collinear model does not rest on the sensitivity rank; verification does
+        phi_active=mode1 or c.identifiability_audit.coupling_passed or (
+            c.epistemic_verdict == EpistemicVerdict.VERIFIED_FALSIFICATION and falsification is not None and falsification.passed
+            and collinear_only(c.ihcg_anchor.archetype, c.identifiability_audit)),
         phi_epistemic=bool(epistemic),
         phi_novel=c.uniqueness_audit.passed and c.uniqueness_audit.reference_nontrivial and c.uniqueness_audit.vault_class != "EXACT_ALGEBRAIC_DUPLICATE",
         phi_nontrivial=c.nontriviality_audit.passed,
@@ -2820,7 +2831,9 @@ def route_post_execution(ihcg: IhcgGraph, smt_audit: ContractAudit, purity_audit
     if smt_audit.classification == "INFEASIBLE_UNDER_MODEL" and fidelity.passed and deductive_eligible:
         return RouteDecision(action="RUN_MODE1_FALSIFICATION_CERTIFIER", halt_healing=True)
     if not fidelity.passed: return heal(fidelity.failure_reason or "FIDELITY_UNCERTIFIED")
-    if not active_audit.coupling_passed: return heal("DEGENERATE_UNCOUPLED_STAGE")
+    refutes_without_coupling = (collinear_only(ihcg.archetype, active_audit) and ihcg.quantifier_mode in {"FORALL", "EXISTS"}
+                                and eval_res.signed_margin + eval_res.epsilon_total < 0)
+    if not active_audit.coupling_passed and not refutes_without_coupling: return heal("DEGENERATE_UNCOUPLED_STAGE")
     if not math.isclose(eval_res.epsilon_total, fidelity.epsilon_total, rel_tol=1e-14): raise ValueError("evaluation may not change the certified uncertainty")
     margin, eps = eval_res.signed_margin, eval_res.epsilon_total
     if margin+eps < 0:
@@ -2868,7 +2881,10 @@ def build_meaningfulness_certificate(*, run_id: str, verdict: EpistemicVerdict, 
             checked.failure_reason if not checked.passed else None,
             purity_audit.failure_reason if not purity_audit.passed else None,
             fidelity_audit.failure_reason if not fidelity_audit.passed else None,
-            (getattr(identifiability_audit, "failure_reason", None) or "IDENTIFIABILITY_FAILED") if not getattr(identifiability_audit, "coupling_passed", True) else None,
+            (getattr(identifiability_audit, "failure_reason", None) or "IDENTIFIABILITY_FAILED")
+            if not getattr(identifiability_audit, "coupling_passed", True) and not (
+                falsification_certificate and falsification_certificate.passed
+                and collinear_only(ihcg.archetype, identifiability_audit)) else None,
             (significance_audit.failure_reason if significance_audit and not significance_audit.passed else None),
             (falsification_certificate.failure_reason if falsification_certificate and falsification_certificate.epistemic_verdict != EpistemicVerdict.VERIFIED_FALSIFICATION else None),
             (boundary_certificate.failure_reason if boundary_certificate and boundary_certificate.epistemic_verdict != EpistemicVerdict.VERIFIED_BOUNDARY_DISCOVERY else None),
