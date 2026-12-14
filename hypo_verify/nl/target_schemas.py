@@ -546,6 +546,50 @@ def _lexical_target(prompt: str) -> str | None:
     return None
 
 
+#: wording that gives a start to integrate from: such a question is about a trajectory, whatever else it mentions
+_INITIAL = re.compile(r"(?i)\binitial|\bstart(?:s|ing|ed)?\s+(?:from|at|with)\b|[\w}]\s*\(\s*0\s*\)|\bt\s*=\s*0\b")
+_STATE_DERIVATIVE = re.compile(r"\s*d\s*\(?\s*([A-Za-z]\w*)\s*\)?\s*/\s*d\s*([A-Za-z]\w*)\s*")
+
+
+def _equilibrium_question(prompt: str) -> bool:
+    """The wording asks for a stable equilibrium inside a box and gives no initial condition."""
+    return _lexical_target(prompt) == "FIXED_POINT_STABILITY" and not _INITIAL.search(prompt)
+
+
+def equilibrium_core(core: IntentCore, prompt: str) -> tuple[IntentCore, tuple[str, ...]]:
+    """`dx/dt = f(x)` asked for a stable equilibrium in a box IS the balance `0 = f(x)`: restate it that way.
+
+    An exact identity, applied only when nothing in the question or the model is about a trajectory: the wording is an
+    equilibrium question with no initial condition, every equation in time is an unguarded autonomous rate of a state
+    that has a range and no value, there is no horizon, functional or family, and every claim is a plain existence claim.
+    Anything else is returned unchanged, so a trajectory model without its initial values still fails closed."""
+    odes = [e for e in core.equations if e.form == "ode"]
+    if not odes or not _equilibrium_question(prompt):
+        return core, ()
+    states = {q.name: q for q in core.quantities if q.role == "state"}
+    rates = [_STATE_DERIVATIVE.fullmatch(e.lhs) for e in odes]
+    claims = [c for c in core.claims if c.role == "HYPOTHESIS_CLAIM"]
+    clock = core.independent_var.strip() or "t"
+    if (core.horizon_low.strip() or core.horizon_high.strip() or core.functionals or core.families or core.conservation_pools
+            or not claims or any(c.quantifier != "exists_domain" or c.time_scope != "none" for c in claims)
+            or any(m is None or m.group(2) != clock for m in rates) or any(e.guard.strip() for e in odes)
+            or sorted(m.group(1) for m in rates if m) != sorted(states)
+            or any(e.form not in ("ode", "algebraic_explicit") for e in core.equations)
+            or any(q.value_expr.strip() or not (q.domain_low.strip() and q.domain_high.strip()) for q in states.values())
+            or any(q.role == "input_signal" for q in core.quantities)):
+        return core, ()
+    reads = re.compile(rf"(?<![A-Za-z0-9_.]){re.escape(clock)}(?![A-Za-z0-9_])")
+    if any(reads.search(e.rhs) for e in core.equations) or any(reads.search(f"{c.lhs} {c.rhs}") for c in core.claims):
+        return core, ()
+    balances = [e if e.form != "ode" else e.model_copy(update={
+        "form": "implicit_residual", "lhs": "0", "solve_for": _STATE_DERIVATIVE.fullmatch(e.lhs).group(1)})
+        for e in core.equations]
+    restated = core.model_copy(update={
+        "equations": balances, "quantities": [q for q in core.quantities if q.role != "independent_var"],
+        "independent_var": "", "archetype_hint": "FIXED_POINT"})
+    return restated, ("equilibrium_balances_from_rates:" + ",".join(sorted(states)),)
+
+
 def classify_target(prompt: str, matched_target_id: str | None = None, *, suggested: str | None = None) -> str | None:
     """The target whose form Stage 2 gets; None means the full `IntentCore` contract.
 
@@ -559,6 +603,9 @@ def classify_target(prompt: str, matched_target_id: str | None = None, *, sugges
     if line and line.group(1) in known:
         return line.group(1)
     lexical = _lexical_target(prompt)
+    # A trajectory form cannot hold an equilibrium question (it has no initial values to give), so that guess is no doubt.
+    if suggested in ("ODE_TRAJECTORY_CLAIM", "ODE_PARAM_THRESHOLD") and _equilibrium_question(prompt):
+        return lexical
     return lexical if suggested not in known or suggested == lexical else None
 
 
@@ -691,7 +738,8 @@ _TARGET_RULES: dict[str, str] = {
     "ODE_PARAM_THRESHOLD": "The parameter the claim ranges over is in searched, never in parameters. A claim about a state reads "
                            "a functional.",
     "FIXED_POINT_STABILITY": "unknowns are the quantities solved for, each with the range the prompt states; balances has one "
-                             "entry per unknown. Stability is checked by the engine: never write it as a condition. If the question asks "
+                             "entry per unknown. A system written dx/dt = f(x) has the balance kind zero_balance with expr f(x): "
+                             "no time and no initial value. Stability is checked by the engine: never write it as a condition. If the question asks "
                              "only whether one exists inside those ranges, conditions repeat the range bounds, in the unknown's unit.",
     "FIXED_POINT_BOUNDARY": "swept is the one state or control with its stated interval. Parametrise the equilibrium family by "
                             "it (solve the balance for the control; for a current or speed report its square, unit squared). "
@@ -731,6 +779,6 @@ def render_stage2_prompt(target_id: str) -> str:
 
 __all__ = [
     "BoundaryClaimForm", "ComputeOnlyForm", "EXAMPLES", "FixedPointStabilityForm", "FixedValueForm", "FORM_BY_TARGET", "MonteCarloContrastForm",
-    "OdeClaimForm", "OutsideForm", "SweepClaimForm", "classify_target", "form_wire_schema", "is_target_form_payload",
+    "OdeClaimForm", "OutsideForm", "SweepClaimForm", "classify_target", "equilibrium_core", "form_wire_schema", "is_target_form_payload",
     "render_stage2_prompt", "target_form_to_intent_core",
 ]

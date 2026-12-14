@@ -24,7 +24,12 @@ from hypo_verify.nl.core_schema import IntentCore, is_intent_core_payload
 from hypo_verify.nl.fidelity import _collect_blueprint_numbers, _covered_spans, _span_overlaps_any, _to_fraction
 from hypo_verify.nl.normalize import pre_normalize_raw_blueprint
 from hypo_verify.nl.repair2 import Severity, severity
-from hypo_verify.nl.target_schemas import OutsideForm, is_target_form_payload, target_form_to_intent_core
+from hypo_verify.nl.target_schemas import (
+    OutsideForm,
+    equilibrium_core,
+    is_target_form_payload,
+    target_form_to_intent_core,
+)
 
 _NUM_RE = re.compile(r"(?<![A-Za-z0-9_.])[+\-]?(?:\d+\.\d+|\d+|\.\d+)(?:[eE][+\-]?\d+)?")
 _TRIVIAL = frozenset({"0", "1", "2"})
@@ -260,7 +265,8 @@ def evaluate_payload(index: int, stage: str, parsed: dict[str, Any], *, prompt: 
             notes: list[str] = []
             core = (target_form_to_intent_core(parsed, prompt=prompt, notes=notes) if is_target_form_payload(parsed)
                     else IntentCore.model_validate(parsed))
-            cand.recovery_steps = tuple(notes)
+            core, restated = equilibrium_core(core, prompt)
+            cand.recovery_steps = tuple(notes) + restated
             asm = assemble_blueprint(core, user_prompt=prompt)
             cand.assembly, cand.blueprint = asm, asm.blueprint
         else:

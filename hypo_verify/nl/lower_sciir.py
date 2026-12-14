@@ -351,7 +351,22 @@ def lower_to_sciir(
         if val is not None:
             sym_numeric_values[s.name] = val
 
-        if s.role in ("state", "constant") and val is None:
+        # An equilibrium unknown has no initial condition: its stated search range is what defines it, and the range's
+        # midpoint (the default below) only starts the solver. A state that is integrated in time still needs its value.
+        if s.role == "state" and val is None and analysis.research_archetype == "FIXED_POINT":
+            if lo is None or hi is None or not lo < hi:
+                diags.append(
+                    DiagnosticItem(
+                        error_code="E_DOMAIN_UNBOUND",
+                        offending_collection="symbols",
+                        offending_id=s.name,
+                        math_explanation=(f"equilibrium unknown {s.name!r} needs the finite range the prompt states "
+                                          "(domain_low < domain_high) or a numeric value_expr."),
+                        valid_options=[],
+                    )
+                )
+                continue
+        elif s.role in ("state", "constant") and val is None:
             diags.append(
                 DiagnosticItem(
                     error_code="E_UNDERDETERMINED_SYSTEM",
@@ -396,7 +411,7 @@ def lower_to_sciir(
         default_val = (
             val
             if val is not None
-            else (0.5 * (lo + hi) if (lo is not None and hi is not None) else 0.0)
+            else (lo / 2 + hi / 2 if (lo is not None and hi is not None) else 0.0)
         )
         symbol_decls.append(
             SymbolDecl(
