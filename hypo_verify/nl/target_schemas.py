@@ -506,7 +506,7 @@ _EXISTS = re.compile(r"(?i)\b(?:does there exist|is there (?:a|an|any)\b|there e
                      r"|does (?:this|the) [\w -]{0,40}?admit\b)")
 _FORALL = re.compile(r"(?i)\bfor (?:every|all)\b")
 _FORALL_PARAM = re.compile(r"(?i)\bfor (?:every|all)\s+(?!t\b)\$?\\?[A-Za-z]\w*\$?\s*(?:in\b|\\in|∈)\s*\$?\[")
-_TIME = re.compile(r"(?i)\bfor all t\b|\bover t\b|\b[A-Za-z]\w*\(t\)|\binitiali[sz]ed\b|\breleased\b|\bt\s*(?:\bin\b|\\in|∈)\s*\$?\[")
+_TIME = re.compile(r"(?i:\bfor all) t\b|(?i:\bover) t\b|\b[A-Za-z]\w*\(t\)|(?i:\binitiali[sz]ed\b|\breleased\b)|\bt\s*(?:\bin\b|\\in|∈)\s*\$?\[")
 _BOX = re.compile(r"(?:\bin\b|\\in|∈)\s*\$?\[")
 _EXTREMUM = re.compile(r"(?i)\b(?:maximum|minimum) of\b|_\{?[A-Za-z]*,?\\(?:max|min)\b|_[A-Za-z]*(?:max|min)\b")
 _BOUNDARY = re.compile(r"(?i)\b(?:locate\b|fold bifurcation|saddle[- ]node|runaway|stops? (?:existing|holding)|onset)")

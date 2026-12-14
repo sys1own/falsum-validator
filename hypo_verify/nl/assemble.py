@@ -18,10 +18,12 @@ from dataclasses import dataclass
 from fractions import Fraction
 import json
 import re
+import unicodedata
 
 from pydantic import ValidationError
 
 from hypo_verify.ir.constants import EXTREMUM_BOX, NL_AUTOBIND_CONSTANTS
+from hypo_verify.ir.provenance import _CLAIM, _NUMBER, _decimal, normalize_latex_comparators
 from hypo_verify.ir.unit_algebra import UnitAlgebraError, parse_unit_checked
 from hypo_verify.nl.contracts import (
     RESERVED_NAMES,
@@ -35,6 +37,7 @@ from hypo_verify.nl.contracts import (
 from hypo_verify.nl.core_schema import CoreEquation, CoreQuantity, IntentCore
 from hypo_verify.nl.contrast import ContrastError, claim_reads_sampled_quantity, indicator_symbol, plan_contrast, sampled_names
 from hypo_verify.nl.extrema import GLOBAL_OPS, ExtremumError, bind_global_functional
+from hypo_verify.nl.quote_anchor import reanchor_quote
 from hypo_verify.nl.sum_unroll import SumUnrollError, lower_combinatorics
 
 _ROLE_MAP = {
@@ -187,6 +190,109 @@ def distribution_to_sampler(distribution: str) -> str | None:
 
 def _rewrite_word(text: str, before: str, after: str) -> str:
     return re.sub(rf"(?<![A-Za-z0-9_.\\]){re.escape(before)}(?![A-Za-z0-9_])", after, text)
+
+
+_SENTENCE_SPLIT_RE = re.compile(r"(?:(?<!\d)[.?!](?:\s+|$)|\n+)")
+_QUESTION_CUE_RE = re.compile(
+    r"\?|\b(?:does|is\s+there|for\s+(?:every|all)|claim|hypothesis|whether|satisf(?:y|ies)|achieves?|prove|disprove|verify|falsify)\b",
+    re.I,
+)
+_CMP_CUE_RE = re.compile(r"<=|>=|<|>|≤|≥|\b(?:at\s+least|at\s+most|no\s+(?:more|less)\s+than|exceed\w*|below|above)\b", re.I)
+
+
+def _split_verbatim_sentences(prompt: str) -> list[str]:
+    """Split ``prompt`` into verbatim non-empty sentences (every returned item is an exact substring of ``prompt``)."""
+    if not prompt:
+        return []
+    out: list[str] = []
+    start = 0
+    for m in _SENTENCE_SPLIT_RE.finditer(prompt):
+        end = m.start() + 1 if m.group(0)[0] in ".?!" else m.start()
+        seg = prompt[start:end].strip()
+        if seg and seg in prompt:
+            out.append(seg)
+        start = m.end()
+    tail = prompt[start:].strip()
+    if tail and tail in prompt:
+        out.append(tail)
+    return out
+
+
+def _norm_tokens(text: str) -> set[str]:
+    cleaned = re.sub(r"\\(?:text|mathrm|mathit|mathbf|operatorname)\{([^}]*)\}", r"\1", text or "")
+    return {t.lower() for t in re.findall(r"[A-Za-z][A-Za-z0-9]*", cleaned) if len(t) >= 2}
+
+
+def _ground_claim_source_quotes(claims, user_prompt: str, notes: list[str]) -> list:
+    """Bind any non-verbatim or empty HYPOTHESIS_CLAIM ``source_quote`` to the exact verbatim prompt sentence
+    containing the claim's threshold literal(s) and claim/comparator cue, without altering the claim predicate."""
+    if not user_prompt:
+        return list(claims)
+    prompt_nfc = unicodedata.normalize("NFC", user_prompt)
+    sentences = _split_verbatim_sentences(prompt_nfc)
+    out: list = []
+    for c in claims:
+        if c.role != "HYPOTHESIS_CLAIM":
+            out.append(c)
+            continue
+        raw_quote = unicodedata.normalize("NFC", c.source_quote or "").strip()
+        if raw_quote and raw_quote in prompt_nfc:
+            out.append(c)
+            continue
+        pred = f"{c.lhs.strip()} {c.op} {c.rhs.strip()}".strip() if c.op else c.lhs.strip()
+        pred_nums = {_decimal(m.group(0)) for m in _NUMBER.finditer(pred)} - {None}
+
+        # 1. Try notation-modulo re-anchoring first when a non-empty quote was supplied and already carries a full claim cue.
+        if raw_quote:
+            anchored = reanchor_quote(prompt_nfc, raw_quote)
+            if anchored and anchored in prompt_nfc and _CLAIM.search(anchored) and _QUESTION_CUE_RE.search(anchored):
+                anchored_nums = {_decimal(m.group(0)) for m in _NUMBER.finditer(anchored)} - {None}
+                if pred_nums <= anchored_nums:
+                    notes.append(f"reanchored_source_quote:{c.name}")
+                    out.append(c.model_copy(update={"source_quote": anchored}))
+                    continue
+
+        # 2. Fall back to deterministic verbatim sentence matching on threshold literals + claim cue.
+        #    When a non-empty source_quote was provided, only ground it if it actually carries the claim's
+        #    threshold literal(s) or a comparator cue (never auto-ground bogus pointers like "same as claim_9").
+        if raw_quote:
+            raw_nums = {_decimal(m.group(0)) for m in _NUMBER.finditer(raw_quote)} - {None}
+            has_claim_thresh = bool(pred_nums) and (pred_nums <= raw_nums)
+            has_cmp_cue = _CMP_CUE_RE.search(normalize_latex_comparators(raw_quote)) is not None
+            if not (has_claim_thresh or has_cmp_cue):
+                out.append(c)
+                continue
+        pred_toks = _norm_tokens(pred) | _norm_tokens(raw_quote)
+        scored: list[tuple[int, int, str]] = []
+        for idx, sent in enumerate(sentences):
+            if _CLAIM.search(sent) is None:
+                continue
+            sent_nums = {_decimal(m.group(0)) for m in _NUMBER.finditer(sent)} - {None}
+            if not (pred_nums <= sent_nums):
+                continue
+            sent_toks = _norm_tokens(sent)
+            overlap = len(pred_toks & sent_toks)
+            if not pred_nums and overlap == 0:
+                continue
+            norm_sent = normalize_latex_comparators(sent)
+            score = overlap
+            if _QUESTION_CUE_RE.search(norm_sent):
+                score += 4
+            if _CMP_CUE_RE.search(norm_sent):
+                score += 2
+            scored.append((score, idx, sent))
+
+        if scored:
+            scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+            best_score, _, best_sent = scored[0]
+            # Require either a unique top score or an explicit question/claim cue on the winning sentence.
+            tied = len(scored) > 1 and scored[1][0] == best_score
+            if not tied or _QUESTION_CUE_RE.search(best_sent):
+                notes.append(f"grounded_source_quote:{c.name}")
+                out.append(c.model_copy(update={"source_quote": best_sent}))
+                continue
+        out.append(c)
+    return out
 
 
 def _merge_split_existence(claims, notes: list[str], units: dict[str, str]) -> list:
@@ -499,7 +605,8 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
     # ---- claims (verbatim: the Claim Lock depends only on these fields) ----
     claims: list[IntentClaim] = []
     used_claim_ids: set[str] = set()
-    core_claims = _merge_split_existence(core.claims, notes, {q.name: q.unit.strip() for q in core.quantities})
+    grounded_claims = _ground_claim_source_quotes(core.claims, user_prompt, notes)
+    core_claims = _merge_split_existence(grounded_claims, notes, {q.name: q.unit.strip() for q in core.quantities})
     for c in core_claims:
         predicate = f"{c.lhs.strip()} {c.op} {c.rhs.strip()}".strip() if c.op else c.lhs.strip()
         for est_name, est_symbol in estimand_rename.items():

@@ -56,6 +56,12 @@ def _canon_with_map(text: str) -> tuple[str, list[int]]:
         if ch in _DROP or ch.isspace() or ch == "_" or (ch == "^" and _STAR.match(text, i + 1)):
             i += 1
             continue
+        if i + 1 < n and text[i : i + 2] in (">=", "<=", "!="):
+            two = text[i : i + 2]
+            kept.append("≥" if two == ">=" else ("≤" if two == "<=" else "≠"))
+            index.append(i)
+            i += 2
+            continue
         kept.append(ch)
         index.append(i)
         i += 1

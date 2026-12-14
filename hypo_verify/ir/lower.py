@@ -405,6 +405,73 @@ def compile_time_forcing_schedule(
     return _ast.unparse(new_tree.body), sched, domains
 
 
+def _autonomized_clock_symbols(
+    ir: SciIR,
+    symbols_sorted: list[Any],
+    sym_names: set[str],
+    *,
+    forcing_rhs: dict[str, str] | None = None,
+) -> list[Any]:
+    """Identify ODE_PDE ``INDEPENDENT_VAR`` symbols that must be autonomized as time clocks (``dt/dt = 1``)."""
+    if ir.archetype.value != "ODE_PDE":
+        return []
+    indep_syms = [s for s in symbols_sorted if s.role == SlotRole.INDEPENDENT_VAR]
+    indep_names = {s.name for s in indep_syms}
+    if not indep_names:
+        return []
+    used_indep: set[str] = set()
+
+    def _scan_expr_for_indep(node: Any) -> None:
+        if node is None:
+            return
+        if isinstance(node, dict):
+            if node.get("kind") == "sym" and node.get("name") in indep_names:
+                used_indep.add(str(node["name"]))
+            for v in node.values():
+                if isinstance(v, (dict, list)):
+                    _scan_expr_for_indep(v)
+            return
+        if isinstance(node, list):
+            for item in node:
+                _scan_expr_for_indep(item)
+            return
+        kind = getattr(node, "kind", None)
+        if kind == "sym" and getattr(node, "name", None) in indep_names:
+            used_indep.add(str(node.name))
+        for attr in ("arg", "lhs", "rhs", "then_branch", "else_branch", "args"):
+            sub = getattr(node, attr, None)
+            if sub is not None:
+                _scan_expr_for_indep(sub)
+
+    clock_lets = {lb.name: _render_expr_to_python(lb.expr, sym_names) for lb in ir.let_bindings}
+
+    def _scan_with_lets(entry):
+        expr = _render_expr_to_python(entry.expr, sym_names)
+        for name, value in reversed(tuple(clock_lets.items())):
+            expr = _substitute_state_vars(expr, {name: value})
+        used_indep.update(
+            n.id for n in ast.walk(ast.parse(expr, mode="eval"))
+            if isinstance(n, ast.Name) and n.id in indep_names
+        )
+
+    if not forcing_rhs:
+        for lb in ir.let_bindings:
+            _scan_expr_for_indep(getattr(lb, "expr", None))
+    for eq in ir.dynamics_or_residuals:
+        if eq.target in (forcing_rhs or {}):
+            used_indep.update(
+                n.id for n in ast.walk(ast.parse(forcing_rhs[eq.target], mode="eval"))
+                if isinstance(n, ast.Name) and n.id in indep_names
+            )
+        else:
+            _scan_expr_for_indep(getattr(eq, "expr", None))
+    for obs in ir.observables:
+        _scan_with_lets(obs)
+        if getattr(obs, "window", None) is not None:
+            used_indep.update(indep_names)  # a windowed reduction gates on the integrator clock
+    return [s for s in indep_syms if s.name in used_indep]
+
+
 def emit_python_kernel_from_sciir(
     ir: SciIR, *, forcing_rhs: dict[str, str] | None = None, forcing_slots: tuple[str, ...] = (), mc_seed: int = 0,
 ) -> str:
@@ -449,58 +516,7 @@ def emit_python_kernel_from_sciir(
             )
 
     # UPG-006 / NF-03: ODE autonomization (`d t/dt = 1`) for non-autonomous ODE_PDE models.
-    clock_syms: list[Any] = []
-    if ir.archetype.value == "ODE_PDE":
-        indep_syms = [s for s in symbols_sorted if s.role == SlotRole.INDEPENDENT_VAR]
-        indep_names = {s.name for s in indep_syms}
-        if indep_names:
-            used_indep: set[str] = set()
-
-            def _scan_expr_for_indep(node: Any) -> None:
-                if node is None:
-                    return
-                if isinstance(node, dict):
-                    if node.get("kind") == "sym" and node.get("name") in indep_names:
-                        used_indep.add(str(node["name"]))
-                    for v in node.values():
-                        if isinstance(v, (dict, list)):
-                            _scan_expr_for_indep(v)
-                    return
-                if isinstance(node, list):
-                    for item in node:
-                        _scan_expr_for_indep(item)
-                    return
-                kind = getattr(node, "kind", None)
-                if kind == "sym" and getattr(node, "name", None) in indep_names:
-                    used_indep.add(str(node.name))
-                for attr in ("arg", "lhs", "rhs", "then_branch", "else_branch", "args"):
-                    sub = getattr(node, attr, None)
-                    if sub is not None:
-                        _scan_expr_for_indep(sub)
-
-            clock_lets = {lb.name: _render_expr_to_python(lb.expr, sym_names) for lb in ir.let_bindings}
-
-            def _scan_with_lets(entry):
-                expr = _render_expr_to_python(entry.expr, sym_names)
-                for name, value in reversed(tuple(clock_lets.items())):
-                    expr = _substitute_state_vars(expr, {name: value})
-                used_indep.update(n.id for n in ast.walk(ast.parse(expr, mode="eval"))
-                                  if isinstance(n, ast.Name) and n.id in indep_names)
-
-            if not forcing_rhs:
-                for lb in ir.let_bindings:
-                    _scan_expr_for_indep(getattr(lb, "expr", None))
-            for eq in ir.dynamics_or_residuals:
-                if eq.target in (forcing_rhs or {}):
-                    used_indep.update(n.id for n in ast.walk(ast.parse(forcing_rhs[eq.target], mode="eval"))
-                                      if isinstance(n, ast.Name) and n.id in indep_names)
-                else:
-                    _scan_expr_for_indep(getattr(eq, "expr", None))
-            for obs in ir.observables:
-                _scan_with_lets(obs)
-                if getattr(obs, "window", None) is not None:
-                    used_indep.update(indep_names)  # a windowed reduction gates on the integrator clock
-            clock_syms = [s for s in indep_syms if s.name in used_indep]
+    clock_syms = _autonomized_clock_symbols(ir, symbols_sorted, sym_names, forcing_rhs=forcing_rhs)
 
     lines: list[str] = ["import math", "", "def simulation_step(buf, dt):"]
     # 1. Read all symbols from their unique contiguous canonical slots (CONTROL_PARAM / CONSTANT read-only)
@@ -839,15 +855,20 @@ def sciir_to_research_blueprint(
             domain[s.name] = [lo, hi]
             init_v = float(s.initial_or_default)
             if not lo <= init_v <= hi:
-                init_v = 0.5 * (lo + hi)
+                init_v = lo if s.role == SlotRole.INDEPENDENT_VAR else 0.5 * (lo + hi)
         elif s.domain is not None:
             lo, hi = float(s.domain.lo), float(s.domain.hi)
             if lo > hi:
                 lo, hi = hi, lo
             domain[s.name] = [lo, hi]
-            init_v = float(s.initial_or_default if s.initial_or_default is not None else 0.5 * (lo + hi))
-            if init_v < lo or init_v > hi:
-                init_v = 0.5 * (lo + hi)
+            if s.role == SlotRole.INDEPENDENT_VAR:
+                init_v = float(s.initial_or_default if s.initial_or_default is not None else lo)
+                if init_v < lo or init_v > hi:
+                    init_v = lo
+            else:
+                init_v = float(s.initial_or_default if s.initial_or_default is not None else 0.5 * (lo + hi))
+                if init_v < lo or init_v > hi:
+                    init_v = 0.5 * (lo + hi)
         else:
             init_v = float(s.initial_or_default or 0.0)
             if s.role == SlotRole.CONTROL_PARAM:
@@ -982,7 +1003,12 @@ def sciir_to_research_blueprint(
                     else:
                         initial_state[obs_slot_idx] = initial_state[state_slot_idx]
             if state_name in domain:
-                domain[obs.target] = list(domain[state_name])
+                s_lo, s_hi = domain[state_name]
+                if getattr(obs, "fold", None) == "abs":
+                    a_lo = 0.0 if (s_lo <= 0.0 <= s_hi) else min(abs(s_lo), abs(s_hi))
+                    domain[obs.target] = [a_lo, max(abs(s_lo), abs(s_hi))]
+                else:
+                    domain[obs.target] = [s_lo, s_hi]
             continue
 
         if getattr(obs.expr, "kind", None) == "if_then_else":
@@ -1200,6 +1226,31 @@ def sciir_to_research_blueprint(
                 domain[name] = list(forcing_domains[name])
                 initial_state.append(float(Fraction(forcing_schedule.segments[0].values[name])))
 
+    autonomized_clocks = _autonomized_clock_symbols(ir, symbols_sorted, sym_names, forcing_rhs=forcing_rhs)
+    for clk in autonomized_clocks:
+        clk_idx = slot_map[clk.name]
+        ihcg_slots[clk_idx]["role"] = "DYNAMIC_STATE"
+        t0 = float(initial_state[clk_idx])
+        t1_end = t0 + dt * steps
+        if clk.name in domain:
+            domain[clk.name] = [min(domain[clk.name][0], t0), max(domain[clk.name][1], t1_end)]
+        else:
+            domain[clk.name] = [t0, t1_end]
+        clk_dim = [
+            (int(n // d) if (d != 0 and n % d == 0) else (n / d if d != 0 else 0))
+            for n, d in clk.dimension.exponents
+        ]
+        clk_eq_dim = list(clk_dim)
+        if not all_dimensionless:
+            clk_eq_dim[2] = clk_eq_dim[2] - 1
+        eq_key = f"d_{clk.name}_dt"
+        if eq_key not in ihcg_equations:
+            ihcg_equations[eq_key] = {
+                "expression": "1.0",
+                "si_dim": clk_eq_dim,
+                "kind": "ODE_RHS",
+                "state_symbol": clk.name,
+            }
     for s in symbols_sorted:
         if s.role == SlotRole.INDEPENDENT_VAR and s.name not in domain:
             t0 = float(s.initial_or_default)
@@ -1229,7 +1280,12 @@ def sciir_to_research_blueprint(
         domain.update({name: list(pilot.omega[name]) for name in missing_states})
         for name, eq in ihcg_equations.items():
             if eq["kind"] in {"TRAJECTORY_MAX", "TRAJECTORY_MIN"} and name not in domain:
-                domain[name] = list(domain[eq["state_symbol"]])
+                s_lo, s_hi = domain[eq["state_symbol"]]
+                if eq.get("fold") == "abs":
+                    a_lo = 0.0 if (s_lo <= 0.0 <= s_hi) else min(abs(s_lo), abs(s_hi))
+                    domain[name] = [a_lo, max(abs(s_lo), abs(s_hi))]
+                else:
+                    domain[name] = [s_lo, s_hi]
         pilot_ledger = [entry for entry in pilot.ledger_entries if entry["symbol"] in missing_states]
         dt, steps = pilot.dt, pilot.steps
 
@@ -1289,6 +1345,7 @@ def sciir_to_research_blueprint(
         ) or user_prompt[:200],
         "search_queries": [derived_query],
         "variable_map": slot_map,
+        "slot_roles": {name: "read_only_parameter" for name in (brackets or {})},
         "code_template": kernel_code,
         "assumptions_ledger": [
             {"kind": "OPERATING_DOMAIN", "symbol_or_field": entry["symbol"], "bounds": entry["box"],

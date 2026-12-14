@@ -405,6 +405,8 @@ fn certificate_derivative_with_deadline(expr: &CselExpr, var: &str, deadline: Op
                 "sqrt" => binary("/",lit(1.0),mul(lit(2.0),call1("sqrt",a))),
                 "sin" => call1("cos",a), "cos" => neg(call1("sin",a)),
                 "tanh" => { let t = call1("tanh",a); sub(lit(1.0), mul(t.clone(), t)) }
+                "sinh" => call1("cosh", a),
+                "cosh" => call1("sinh", a),
                 // d/dx erf(x) = 2/sqrt(pi) * exp(-x^2), exact (no approximation of erf).
                 "erf" => mul(lit(std::f64::consts::FRAC_2_SQRT_PI), call1("exp", neg(mul(a.clone(), a)))),
                 _ => return Err(format!("unsupported certificate function: {func}")),

@@ -1074,9 +1074,15 @@ class DefaultVerificationRunner:
             varying_params = [p for p in parameters if graph.omega[p][0] < graph.omega[p][1]]
             candidates = []
             for p in varying_params:
-                for val in (graph.omega[p][1], graph.omega[p][0]):
+                lo_p, hi_p = graph.omega[p]
+                for val in (hi_p, lo_p):
                     if not math.isclose(val, kernel.base[p], rel_tol=1e-12, abs_tol=1e-12):
                         candidates.append({p: val})
+                if kernel.odes:
+                    for frac in (0.25, 0.75, 0.125, 0.375, 0.625, 0.875):
+                        val = lo_p + frac * (hi_p - lo_p)
+                        if not math.isclose(val, kernel.base[p], rel_tol=1e-12, abs_tol=1e-12):
+                            candidates.append({p: val})
             if interior := seek_violation(graph):  # e.g. a resonance peak that no endpoint reaches
                 candidates.append(interior)
             for cand_overrides in candidates:

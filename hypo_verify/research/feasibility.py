@@ -33,6 +33,10 @@ certified verdict. Judge the request against that contract, not against general 
 
 Classify the research request into EXACTLY ONE verdict:
 - OPTIMAL_DIRECT: maps onto one SUPPORTED TARGET and states every required input of it.
+  Note: asking whether a dynamical or algebraic system (dx/dt = f(x) or F(x) = 0) admits a (unique) locally
+  asymptotically stable equilibrium within a declared box x_i in [a_i, b_i] is ALWAYS FIXED_POINT_STABILITY
+  (OPTIMAL_DIRECT), NOT EQUILIBRIUM_VALUE_CLAIM; reserve EQUILIBRIUM_VALUE_CLAIM strictly for threshold/inequality
+  comparisons on the numeric value of an implicit root itself (e.g. "does the root x* of x = cos(x) satisfy x* >= 0.75?").
 - NEEDS_CLARIFICATION: maps onto a supported target but a required input is missing (domain bounds, initial state,
   horizon, claim threshold, units). List exactly the missing items in missing_required_inputs.
 - REFORMULATED_SURROGATE: the request itself is outside the contract but a rigorous reduced-order model keeps the
@@ -172,6 +176,18 @@ def _heuristic_verdict(question: str) -> FeasibilityAssessment:
     unsupported = detect_unsupported_class(question)
     if unsupported:
         return unsupported_class_assessment(unsupported)
+    from ..nl.target_schemas import equilibrium_question
+
+    if equilibrium_question(question):
+        return FeasibilityAssessment(
+            verdict="OPTIMAL_DIRECT",
+            rationale=(
+                "Box-bounded equilibrium existence/uniqueness/stability query matches FIXED_POINT_STABILITY "
+                "(Krawczyk + Hurwitz/eigenvalue certification)."
+            ),
+            matched_target_id="FIXED_POINT_STABILITY",
+            assessed_by="heuristic_offline",
+        )
     return FeasibilityAssessment(
         verdict="OPTIMAL_DIRECT",
         rationale=("Quantitative research question compatible with literature "
@@ -578,6 +594,21 @@ async def evaluate_research_feasibility(
             if data is not None:
                 llm_assessment = _assessment_from_llm(data)
                 if llm_assessment is not None:
+                    from ..nl.target_schemas import equilibrium_question
+
+                    if (
+                        getattr(llm_assessment, "unsupported_class", None) == "EQUILIBRIUM_VALUE_CLAIM"
+                        and equilibrium_question(question)
+                    ):
+                        return FeasibilityAssessment(
+                            verdict=FeasibilityVerdict.OPTIMAL_DIRECT,
+                            rationale=(
+                                "Box-bounded equilibrium existence/uniqueness/stability query routes to "
+                                "FIXED_POINT_STABILITY (Krawczyk + interval stability certification)."
+                            ),
+                            matched_target_id="FIXED_POINT_STABILITY",
+                            assessed_by=llm_assessment.assessed_by,
+                        )
                     return override_refusal_for_computational_benchmark(question, llm_assessment)
         except Exception:  # noqa: BLE001 - offline heuristic stands on LLM failure
             pass

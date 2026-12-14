@@ -147,7 +147,17 @@ def _parameter_sample_points(
     active = [p for p in mech_params if p in param_boxes and param_boxes[p][0] < param_boxes[p][1]]
     if not active:
         return pts
-    if len(active) <= 2:
+    if len(active) == 1:
+        p = active[0]
+        lo, hi = param_boxes[p]
+        for k in range(9):
+            val = lo + (hi - lo) * (k / 8.0)
+            if k == 4:
+                continue  # midpoint already included
+            pt = dict(mid)
+            pt[p] = float(val)
+            pts.append(pt)
+    elif len(active) == 2:
         for combo in itertools.product(*(param_boxes[p] for p in active)):
             pt = dict(mid)
             for p, v in zip(active, combo):

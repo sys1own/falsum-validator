@@ -12,7 +12,9 @@ from hypo_verify.ir.ihcg_bridge import domain_commit_raw, jcs_canonicalize
 from hypo_verify.ir.provenance import (
     _CLAIM,
     _NUMBER,
+    _decimal,
     bind_obligation_provenance,
+    collapse_exact_decimal_ratios,
     normalize_latex_comparators,
     scan_quantitative_clauses,
 )
@@ -117,15 +119,23 @@ def _check_comparator_polarity(item: IntentClaim) -> bool:
         return True
     op = m.group(1)
     q = normalize_latex_comparators(item.source_quote or "")
-    # Explicit symbol in quote takes precedence
-    if ">=" in q or "≥" in q:
+    # Explicit symbols in quote take precedence; a multi-clause quote may carry both >= and <=.
+    has_ge = ">=" in q or "≥" in q
+    has_le = "<=" in q or "≤" in q
+    if has_ge and not has_le:
         return op in (">=", ">")
-    if "<=" in q or "≤" in q:
+    if has_le and not has_ge:
         return op in ("<=", "<")
-    if _GE_PHRASES.search(q):
+    if has_ge and has_le:
+        return op in (">=", ">", "<=", "<")
+    has_ge_p = bool(_GE_PHRASES.search(q))
+    has_le_p = bool(_LE_PHRASES.search(q))
+    if has_ge_p and not has_le_p:
         return op in (">=", ">")
-    if _LE_PHRASES.search(q):
+    if has_le_p and not has_ge_p:
         return op in ("<=", "<")
+    if has_ge_p and has_le_p:
+        return op in (">=", ">", "<=", "<")
     if _GT_PHRASES.search(q) and not _LT_PHRASES.search(q):
         return op in (">", ">=")
     if _LT_PHRASES.search(q) and not _GT_PHRASES.search(q):
@@ -205,7 +215,9 @@ def _covered_spans(prompt: str, bp: IntentBlueprint) -> list[tuple[int, int]]:
     for pat in (_CHAINED_INTERVAL_RE, _ONE_SIDED_INTERVAL_RE):
         for m in pat.finditer(prompt):
             spans.append((m.start(), m.end()))
-    for m in re.finditer(r"\bover\s+[A-Za-z]\s+in\s*\[[^\]]+\]", prompt):
+    for m in re.finditer(r"\bover\s+\$?[A-Za-z][A-Za-z0-9_]*\s+(?:in|\\in|∈)\s*\[[^\]]+\]\$?", prompt):
+        spans.append((m.start(), m.end()))
+    for m in re.finditer(r"\bover\s+\d+(?:\.\d+)?\s*(?:s|ms|min|hr|h|seconds?|minutes?|hours?|days?|steps?)\b", prompt, re.I):
         spans.append((m.start(), m.end()))
     # "over the box x in [0, 2]" / "over the search region z in [1, 3]": the same quantification domain with a noun phrase.
     for m in re.finditer(r"\bover\s+(?:the|a|an)\s+(?:[A-Za-z-]+\s+){0,3}?[A-Za-z][A-Za-z0-9_]*\s+(?:in|∈)\s*\[[^\]]+\]", prompt):
@@ -277,6 +289,7 @@ def check_fidelity(
 
     updated_items: list[IntentClaim] = []
     bound_hypothesis_spans: list[tuple[int, int]] = []
+    bound_hypothesis_claims: list[tuple[int, int, IntentClaim]] = []
 
     # Check 1 & Check 4 on every intent item
     for item in blueprint.intent_items:
@@ -345,7 +358,9 @@ def check_fidelity(
             else:
                 sp = bound.get("prompt_span")
                 if sp:
-                    bound_hypothesis_spans.append((int(sp[0]), int(sp[1])))
+                    span_t = (int(sp[0]), int(sp[1]))
+                    bound_hypothesis_spans.append(span_t)
+                    bound_hypothesis_claims.append((span_t[0], span_t[1], item))
             updated_items.append(item)
         else:
             if quote and not quote_in_prompt:
@@ -436,7 +451,11 @@ def check_fidelity(
     # Check 5: Anti-gaming — uncovered testable clauses in Research mode
     if mode == "research":
         for cl in testable_clauses:
-            if not _span_overlaps_any(cl.start, cl.end, bound_hypothesis_spans):
+            covering = [
+                it for s, e, it in bound_hypothesis_claims
+                if not (cl.end <= s or cl.start >= e)
+            ]
+            if not covering:
                 diags.append(
                     DiagnosticItem(
                         error_code="E_GAMED_CLAIM_DEMOTION",
@@ -446,6 +465,54 @@ def check_fidelity(
                         valid_options=[],
                     )
                 )
+                continue
+            cl_val = _decimal(cl.number_text)
+            if cl_val is not None and not re.search(r"\bP\s*\([^)]*$", prompt[:cl.start]):
+                const_vals = {
+                    s.name: _decimal(s.value_expr)
+                    for s in blueprint.symbols
+                    if s.role == "constant" and s.value_expr.strip()
+                }
+                eq_by_lhs = {}
+                for eq_item in blueprint.equations:
+                    eq_by_lhs.setdefault(eq_item.lhs.strip(), []).append(eq_item.rhs)
+                covering_nums: set = set()
+                seen_syms: set[str] = set()
+                queue: list[str] = []
+                for it in covering:
+                    collapsed = collapse_exact_decimal_ratios(it.predicate_expr)
+                    for m_num in _NUMBER.finditer(collapsed):
+                        dv = _decimal(m_num.group(0))
+                        if dv is not None:
+                            covering_nums.add(dv)
+                    queue.extend(_IDENT_RE.findall(it.predicate_expr))
+                while queue:
+                    sym_name = queue.pop()
+                    if sym_name in seen_syms:
+                        continue
+                    seen_syms.add(sym_name)
+                    cv = const_vals.get(sym_name)
+                    if cv is not None:
+                        covering_nums.add(cv)
+                    for rhs_text in eq_by_lhs.get(sym_name, ()):
+                        for m_num in _NUMBER.finditer(rhs_text):
+                            dv = _decimal(m_num.group(0))
+                            if dv is not None:
+                                covering_nums.add(dv)
+                        queue.extend(_IDENT_RE.findall(rhs_text))
+                if cl_val not in covering_nums:
+                    diags.append(
+                        DiagnosticItem(
+                            error_code="E_GAMED_CLAIM_DEMOTION",
+                            offending_collection="intent_items",
+                            offending_id="root",
+                            math_explanation=(
+                                f"Testable quantitative clause {cl.quote!r} (threshold {cl.number_text}) in user prompt "
+                                "was dropped from the covering HYPOTHESIS_CLAIM predicate(s)."
+                            ),
+                            valid_options=[],
+                        )
+                    )
 
     updated_bp = blueprint.model_copy(update={"intent_items": updated_items})
     lock = compute_claim_lock(updated_bp)

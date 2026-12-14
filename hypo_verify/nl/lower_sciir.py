@@ -408,11 +408,14 @@ def lower_to_sciir(
             exponents=[(f.numerator, f.denominator) for f in up.dim],
             unit_label=s.unit or "1",
         )
-        default_val = (
-            val
-            if val is not None
-            else (lo / 2 + hi / 2 if (lo is not None and hi is not None) else 0.0)
-        )
+        if slot_role == SlotRole.INDEPENDENT_VAR:
+            default_val = val if val is not None else (lo if lo is not None else _hlo)
+        else:
+            default_val = (
+                val
+                if val is not None
+                else (lo / 2 + hi / 2 if (lo is not None and hi is not None) else 0.0)
+            )
         symbol_decls.append(
             SymbolDecl(
                 name=s.name,

@@ -169,13 +169,15 @@ SUPPORTED_TARGETS: tuple[SupportedTargetSpec, ...] = (
         "For every p in [a, b], the final value of y obeying d(y)/dt = f(y, p) compares to a threshold.", "VERIFIED_FALSIFICATION"),
     SupportedTargetSpec(
         "FIXED_POINT_STABILITY", "FIXED_POINT", ("EXISTS",),
-        "Does a stable equilibrium (or fixed point) satisfying a claim exist inside a stated box of the unknowns?",
-        ("one balance F(x) = 0 or map x = G(x) per unknown", "finite [low, high] range for every unknown",
-         "fixed parameter values", "a claim on the unknowns narrower than their ranges, or none when the question is only whether one exists in them",
+        "Does a dynamical or algebraic system (dx/dt = f(x), F(x) = 0, or x = G(x)) admit a (unique) locally asymptotically stable equilibrium / fixed point inside a declared box x_i in [a_i, b_i]?",
+        ("one balance F(x) = 0, dynamical rate dx/dt = f(x) (equilibria satisfy f(x) = 0), or map x = G(x) per unknown",
+         "finite [low, high] box for every unknown",
+         "fixed parameter values",
+         "optional claim on the unknowns inside the box, or none when asking whether a unique/locally asymptotically stable equilibrium exists in the box",
          _NUMERIC_CLAIM, _UNITS),
         (), "Interval exclusion and Krawczyk enumeration of every root in the box, interval stability test (maps: "
             "contraction), implicit-function sensitivity; certified absence or instability of every root falsifies",
-        "Does there exist a stable equilibrium x in [a, b] with x >= t of 0 = F(x)?", "VERIFIED_FALSIFICATION",
+        "Does dx/dt = f(x) or F(x) = 0 admit a unique, locally asymptotically stable equilibrium in the box x_i in [a_i, b_i]?", "VERIFIED_FALSIFICATION",
         nl_paths=("core",), expected_verdict_true_claim="VERIFIED_DISCOVERY", proof_modes=("FIXED_POINT_KRAWCZYK_HURWITZ",)),
     SupportedTargetSpec(
         "FIXED_POINT_BOUNDARY", "PARAM_SWEEP", ("BOUNDARY",),
@@ -281,10 +283,10 @@ UNSUPPORTED_CLASSES: tuple[UnsupportedClassSpec, ...] = (
         "declare the draws as Binomial(n, p) and ask for the probability P(expression > level), which is sampled and certified.",
         "COMPUTE_ONLY"),
     UnsupportedClassSpec(
-        "EQUILIBRIUM_VALUE_CLAIM", "Claim about the value of an equilibrium or implicit solution",
-        "a claim about every or an unnamed equilibrium ('at steady state X exceeds t'), an implicit root without a stated range",
-        "Ask whether a STABLE equilibrium satisfying the claim exists, with a range for every unknown, or where the equilibrium "
-        "stops existing or stops being stable.",
+        "EQUILIBRIUM_VALUE_CLAIM", "Threshold/inequality claim on the numeric value of an implicit root",
+        "a threshold or inequality comparison on the numeric value of an implicit/unnamed root itself (e.g. 'does the root x* of x = cos(x) satisfy x* >= 0.75?' or 'at steady state X exceeds t' without asking for a box-bounded stable equilibrium)",
+        "Ask whether a (unique) locally asymptotically stable equilibrium exists within a declared box for every unknown "
+        "(FIXED_POINT_STABILITY), or where the equilibrium stops existing or stops being stable (FIXED_POINT_BOUNDARY).",
         "FIXED_POINT_STABILITY"),
     UnsupportedClassSpec(
         "NON_QUANTITATIVE_OR_UNFALSIFIABLE", "Not a falsifiable quantitative claim",
