@@ -34,6 +34,7 @@ from ..config import env_get
 from ..ir.evidence import AbsorbingVerdictState, InconclusiveReasonCode, VerdictReceipt
 from ..ir.total_fsm import TotalBoundaryAdapter, classify_exception_to_reason
 from ..llm.errors import LLMProviderError, backoff_delay
+from ..llm.telemetry import LLMTelemetrySession, ensure_llm_telemetry_scope
 from ..runtime.isolation import validate_kernel_ast_allowlist
 from ..runtime.kernel_runner import KernelExecutionError, IsolatedKernelRunner
 from ..runtime.purity import inject_intrinsics, instrument_purity, purity_audit_from_diag
@@ -681,6 +682,12 @@ class HypothesisPipeline:
 
     async def plan_and_run(self, question: str):
         """Stages 1-5 from a natural-language question (legacy entry kept for the server/CLI)."""
+        # Opened before planning, so the run's archived telemetry counts the Stage 1 and Stage 2 calls. The run id is
+        # named once it exists (a scope the caller already holds keeps its own).
+        with ensure_llm_telemetry_scope(run_id="") as session:
+            return await self._plan_and_run_scoped(question, session)
+
+    async def _plan_and_run_scoped(self, question: str, session: LLMTelemetrySession):
         from .epistemic import incomplete_certificate
         from .vault import ResearchVaultManager
         self._provider_failure = None
@@ -727,17 +734,19 @@ class HypothesisPipeline:
             diagnostics = dict(error_type=type(error).__name__, error=detail,
                                validation_attempts=list(getattr(error, "validation_attempts", ())))
             certificate = incomplete_certificate(run_id, question, reason, diagnostics=diagnostics)
+            session.run_id = session.run_id or run_id
             directory = ResearchVaultManager(self.workspace_root).run_dir(run_id)
             directory.mkdir(parents=True, exist_ok=True)
             (directory / "meaningfulness_certificate.json").write_text(certificate.model_dump_json(indent=2), encoding="utf-8")
             (directory / "report.md").write_text(f"# Research planning did not complete\n\n{reason}\n\n{detail}\n", encoding="utf-8")
             (directory / "metadata.json").write_text(json.dumps(dict(
                 run_id=run_id, status="INCONCLUSIVE_UNVERIFIED", failure_reason=reason,
-                planning_error=detail, diagnostics=diagnostics)), encoding="utf-8")
+                planning_error=detail, diagnostics=diagnostics, llm_telemetry=session.summary())), encoding="utf-8")
             await self._emit("accelerator_log", "research_completed", dict(
                 epistemic_verdict="INCONCLUSIVE_UNVERIFIED", reason=reason,
                 meaningfulness_certificate=certificate.model_dump(mode="json")))
             return ResearchPlanningFailure(run_id, certificate)
+        session.run_id = session.run_id or blueprint.blueprint_id
         return await self.run(blueprint)
 
     async def execute(self, question: str, *, run_uid: Optional[str] = None) -> PipelineReceipt:
@@ -794,11 +803,8 @@ class HypothesisPipeline:
 
     # -- run (Stages 3-5 for a sealed blueprint) -------------------------------------------------------
     async def run(self, blueprint: ResearchBlueprint) -> ResearchRunState:
-        from ..llm.telemetry import _ACTIVE_SESSION, llm_telemetry_scope
-        if _ACTIVE_SESSION.get() is None:
-            with llm_telemetry_scope(run_id=blueprint.blueprint_id):
-                return await self._run_scoped(blueprint)
-        return await self._run_scoped(blueprint)
+        with ensure_llm_telemetry_scope(run_id=blueprint.blueprint_id):
+            return await self._run_scoped(blueprint)
 
     async def _run_scoped(self, blueprint: ResearchBlueprint) -> ResearchRunState:
         self._provider_failure = None

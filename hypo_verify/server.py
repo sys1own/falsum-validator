@@ -415,7 +415,7 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
     def _persist_planning_terminal(run_uid: str, question: str, outcome: str, *, detail: Optional[dict] = None,
                                    feasibility: Any = None, reason: Optional[str] = None) -> None:
         """Persist a planning-stage terminal outcome (clarification / refusal / failure) as a vault run."""
-        from .llm.telemetry import get_llm_telemetry_summary
+        from .llm.telemetry import ensure_llm_telemetry_scope
         from .research.epistemic import incomplete_certificate
         from .research.vault import ResearchVaultManager, write_vault_manifest
 
@@ -426,7 +426,9 @@ def create_app(workspace_root: str | Path | None = None, provider: Optional[str]
         certificate = incomplete_certificate(run_uid, question, failure_reason, diagnostics=diag)
         directory = ResearchVaultManager(state.workspace_root).run_dir(run_uid)
         directory.mkdir(parents=True, exist_ok=True)
-        telemetry = get_llm_telemetry_summary()
+        # A refusal before planning has no run scope and made no calls: never fall back to the process-wide totals.
+        with ensure_llm_telemetry_scope(run_uid) as session:
+            telemetry = session.summary()
         (directory / "meaningfulness_certificate.json").write_text(certificate.model_dump_json(indent=2), encoding="utf-8")
         (directory / "blueprint.json").write_text(
             json.dumps({"blueprint_id": run_uid, "research_prompt": question, "kind": "planning"}, indent=2), encoding="utf-8")

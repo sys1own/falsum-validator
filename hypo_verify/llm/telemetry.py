@@ -168,6 +168,17 @@ def llm_telemetry_scope(run_id: str = "run"):
         _ACTIVE_SESSION.reset(token)
 
 
+@contextmanager
+def ensure_llm_telemetry_scope(run_id: str = "run"):
+    """Yield the active per-run accumulator, opening one only when the caller has none."""
+    active = _ACTIVE_SESSION.get()
+    if active is not None:
+        yield active
+        return
+    with llm_telemetry_scope(run_id=run_id) as session:
+        yield session
+
+
 def current_llm_context() -> Dict[str, Any]:
     return {
         "phase": _CURRENT_PHASE.get(),

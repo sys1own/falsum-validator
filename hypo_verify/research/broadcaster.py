@@ -276,14 +276,15 @@ class ResearchRunManager:
         literature_digest: Optional[str] = None,
         planner_result: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Stage a blueprint awaiting user approval (approve_plan action)."""
+        """Stage a blueprint awaiting user approval (approve_plan action).
+
+        The planning context is replaced whole: a blueprint staged without one (client-supplied) must not inherit the
+        telemetry, literature or sealed SciIR of an earlier plan that was never approved. ``edit`` keeps them.
+        """
         self.pending_blueprint = blueprint
-        if telemetry_session is not None:
-            self._pending_telemetry_session = telemetry_session
-        if literature is not None:
-            self._pending_literature = list(literature)
-        if literature_digest is not None:
-            self._pending_literature_digest = literature_digest
+        self._pending_telemetry_session = telemetry_session
+        self._pending_literature = list(literature or [])
+        self._pending_literature_digest = literature_digest
         # The sealed SciIR / NL compile report ride along so the run's report and vault entry can name units and roles.
         self._pending_planner_result = dict(planner_result) if planner_result else None
 
