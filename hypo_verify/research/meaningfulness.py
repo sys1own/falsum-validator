@@ -2699,8 +2699,40 @@ def synthesize_null_baseline(uast: Mapping[str, Any], ihcg: IhcgGraph, stage_idx
             raise ValueError("a pinned foundation matching the parent IHCG is required")
         return NullBaselineUast(uast=copy.deepcopy(foundation["uast"]), parameter_overrides={}, description="Pinned prior-stage foundation", stage_idx=stage_idx, foundation_digest=ihcg.parent_ihcg_digest)
     if not ihcg.mechanism_parameters: raise ValueError("no declared mechanism is available for a deterministic null intervention (every control is pinned to a single value; a null intervention needs a swept mechanism parameter with a non-degenerate interval, and a claim that holds at the pinned point cannot be established as universal)")
-    return NullBaselineUast(uast=copy.deepcopy(dict(uast)), parameter_overrides={k: 0.0 for k in ihcg.mechanism_parameters},
-                            description="Zero declared mechanism controls; preserve all other parameters and random streams", stage_idx=stage_idx)
+    levels, held = _null_levels(ihcg)
+    description = "Zero declared mechanism controls; preserve all other parameters and random streams"
+    if held:
+        description += ("; " + ", ".join(f"{k}={levels[k]!r}" for k in held)
+                        + " held at the declared lower bound because the model is undefined at zero")
+    return NullBaselineUast(uast=copy.deepcopy(dict(uast)), parameter_overrides=levels, description=description, stage_idx=stage_idx)
+
+
+def _null_levels(ihcg: IhcgGraph) -> tuple[dict[str, float], list[str]]:
+    """Null value of each declared mechanism control, and the controls that could not be zeroed.
+
+    A control whose zero the model cannot evaluate (a divisor, a `log` argument) has no zero intervention: asking for one
+    fails `NATIVE_HEALING_DOMAIN_MISMATCH` for a point the claim never quantifies over. It is held at its declared lower
+    end instead, only where every swept range is user-stated and the model is defined over all of them; otherwise the zero
+    request stands and fidelity decides.
+    """
+    levels = {k: 0.0 for k in ihcg.mechanism_parameters}
+    if ihcg.archetype not in {"ODE_PDE", "PARAM_SWEEP"} or ihcg.claim_bounds is None or ihcg.uncovered_claim_inputs():
+        return levels, []
+    terms = [term for e in ihcg.equations.values() for term in _equation_arithmetic(e.expression)]
+    def defined(box):
+        return all(_native_equation_domain_valid(term, box) for term in terms)
+    if not defined(ihcg.omega):
+        return levels, []
+    box, held = dict(ihcg.omega), []
+    for name in ihcg.mechanism_parameters:
+        lo, hi = box[name]
+        zeroed = {**box, name: (min(lo, 0.0), max(hi, 0.0))}
+        if defined(zeroed):
+            box = zeroed
+        else:
+            levels[name] = lo
+            held.append(name)
+    return levels, held
 
 
 class SignificanceResult(StrictModel):

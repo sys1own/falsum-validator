@@ -188,6 +188,15 @@ def _heuristic_verdict(question: str) -> FeasibilityAssessment:
             matched_target_id="FIXED_POINT_STABILITY",
             assessed_by="heuristic_offline",
         )
+    from ..nl.fidelity import asks_boundary_discovery
+
+    if asks_boundary_discovery(question):
+        return FeasibilityAssessment(
+            verdict="OPTIMAL_DIRECT",
+            rationale=_BOUNDARY_RATIONALE,
+            matched_target_id="FIXED_POINT_BOUNDARY",
+            assessed_by="heuristic_offline",
+        )
     return FeasibilityAssessment(
         verdict="OPTIMAL_DIRECT",
         rationale=("Quantitative research question compatible with literature "
@@ -568,6 +577,27 @@ def compile_ingest_ihcg(prompt, evidence, domain, archetype, *, question_kind="M
     return graph
 
 
+_BOUNDARY_RATIONALE = (
+    "Boundary-discovery query (locate the control value separating two sides of a requirement) routes to "
+    "FIXED_POINT_BOUNDARY (certified bracket)."
+)
+
+
+def _route_boundary_question(question: str, assessment: FeasibilityAssessment) -> FeasibilityAssessment:
+    """The wording of a boundary-discovery question decides its target; a model's refusal or question still stands."""
+    from ..nl.fidelity import asks_boundary_discovery
+
+    if not asks_boundary_discovery(question):
+        return assessment
+    if assessment.unsupported_class == "EQUILIBRIUM_VALUE_CLAIM":
+        return FeasibilityAssessment(verdict=FeasibilityVerdict.OPTIMAL_DIRECT, rationale=_BOUNDARY_RATIONALE,
+                                     matched_target_id="FIXED_POINT_BOUNDARY", assessed_by=assessment.assessed_by)
+    if assessment.unsupported_class or assessment.verdict not in (
+            FeasibilityVerdict.OPTIMAL_DIRECT, FeasibilityVerdict.REFORMULATED_SURROGATE):
+        return assessment
+    return assessment.model_copy(update={"matched_target_id": "FIXED_POINT_BOUNDARY"})
+
+
 async def evaluate_research_feasibility(
         question: str,
         llm_complete: Optional[Callable[[str], Any]] = None,
@@ -609,7 +639,8 @@ async def evaluate_research_feasibility(
                             matched_target_id="FIXED_POINT_STABILITY",
                             assessed_by=llm_assessment.assessed_by,
                         )
-                    return override_refusal_for_computational_benchmark(question, llm_assessment)
+                    return _route_boundary_question(
+                        question, override_refusal_for_computational_benchmark(question, llm_assessment))
         except Exception:  # noqa: BLE001 - offline heuristic stands on LLM failure
             pass
     return heuristic

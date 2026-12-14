@@ -237,6 +237,21 @@ def _span_overlaps_any(start: int, end: int, spans: list[tuple[int, int]]) -> bo
     return any(not (end <= s or start >= e) for s, e in spans)
 
 
+# "Locate the critical tension boundary separating feasible from excess length": an imperative naming a boundary (or a
+# critical value) and the two sides it separates. A period inside a number does not end the sentence.
+_BOUNDARY_DISCOVERY = re.compile(
+    r"(?is)\b(?:locate|find|determine|identify)\b(?:[^.?!]|\.(?=\d)){0,80}?\b(?:boundary|critical)\b"
+    r"(?:[^.?!]|\.(?=\d)){0,240}?\b(?:separat|divid)(?:e|es|ing)\b"
+)
+_SEARCH_BOX = re.compile(r"(?:\bin\b|\\in|∈)\s*\$?\[")
+_NOT_ALGEBRAIC = re.compile(r"(?i)\bd\s*\(?\s*[a-z]\w*\s*\)?\s*/\s*dt\b|\bprobabilit|\brandom\b")
+
+
+def asks_boundary_discovery(prompt: str) -> bool:
+    """True when the question asks for the control value, inside a box, where a stated requirement changes sides."""
+    return bool(_BOUNDARY_DISCOVERY.search(prompt) and _SEARCH_BOX.search(prompt)) and not _NOT_ALGEBRAIC.search(prompt)
+
+
 def compute_claim_lock(blueprint: IntentBlueprint) -> str:
     """Compute domain-separated BLAKE3 claim lock `0x07 || JCS([...])` (Section 7.3)."""
     sym_units = {s.name: s.unit for s in blueprint.symbols}
@@ -513,6 +528,21 @@ def check_fidelity(
                             valid_options=[],
                         )
                     )
+
+    # Check 6: a boundary-discovery question is never answered without its boundary claim
+    if mode == "research" and asks_boundary_discovery(prompt) and not any(
+        it.role == "HYPOTHESIS_CLAIM" and it.quantifier == "boundary_threshold" for it in updated_items
+    ):
+        diags.append(
+            DiagnosticItem(
+                error_code="E_GAMED_CLAIM_DEMOTION",
+                offending_collection="intent_items",
+                offending_id="root",
+                math_explanation=("The question asks to locate a boundary: the requirement that separates its two sides "
+                                  "must be a HYPOTHESIS_CLAIM with quantifier boundary_threshold over the swept control."),
+                valid_options=[],
+            )
+        )
 
     updated_bp = blueprint.model_copy(update={"intent_items": updated_items})
     lock = compute_claim_lock(updated_bp)

@@ -678,6 +678,24 @@ def sciir_temporal_scope_diagnostics(ir, user_prompt: str, question_kind: str):
     return check_bound_temporal_scope(user_prompt, obligations, reductions)
 
 
+def _claim_only_constants(control_values, equations, obligations) -> list[str]:
+    """Sealed constants a claim reads and no equation does, whose name reads as a diagnostic (``L_threshold = 115``).
+
+    The kernel loads such a slot and never writes it, and the PreWrite guard takes a diagnostic name to be an observable
+    the kernel must compute; declaring the slot read-only says what it is.
+    """
+    import re
+
+    from hypo_verify.research.slot_schema import _is_diagnostic_name
+
+    def read_by(name: str, rows) -> bool:
+        word = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
+        return any(word.search(row["expression"]) for row in rows)
+
+    return [name for name in control_values
+            if _is_diagnostic_name(name) and read_by(name, obligations) and not read_by(name, equations.values())]
+
+
 def _assumed_ranges(ir, symbols, domain, claim_bounds, intervals) -> tuple[set[str], list[str], list[dict[str, str]]]:
     """Searched ranges the prompt does not state: (names, extremum boxes to seal as unstated, ledger rows).
 
@@ -1345,7 +1363,8 @@ def sciir_to_research_blueprint(
         ) or user_prompt[:200],
         "search_queries": [derived_query],
         "variable_map": slot_map,
-        "slot_roles": {name: "read_only_parameter" for name in (brackets or {})},
+        "slot_roles": {name: "read_only_parameter" for name in (*(brackets or {}), *_claim_only_constants(
+            control_values, ihcg_equations, ihcg_obligations))},
         "code_template": kernel_code,
         "assumptions_ledger": [
             {"kind": "OPERATING_DOMAIN", "symbol_or_field": entry["symbol"], "bounds": entry["box"],

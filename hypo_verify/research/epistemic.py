@@ -52,7 +52,7 @@ from .equilibria import asks_uniqueness, certify_fixed_point, fixed_point_eligib
 from .positive import certify_positive_sweep, static_sweep_eligible
 from .uniqueness import (CanonicalSignatureEngine, ReferenceRegistry,
     check_intra_vault_uniqueness, check_reference_nontriviality,
-    find_archived_duplicate, load_verified_vault_entries, si_error_budgets)
+    find_archived_duplicate, load_verified_vault_entries, same_trajectory_problem, si_error_budgets, trajectory_problem)
 
 
 TRUST_BOUNDARY = (
@@ -272,7 +272,8 @@ def _positive_proof_required(graph) -> bool:
             and graph.quantifier_mode in {"FORALL", "EXISTS"})
 
 
-def seal_meaningfulness(verdict, *, graph, formal_uast, vault, kwargs, active_audit=None, significance=None, compared_run_id=None):
+def seal_meaningfulness(verdict, *, graph, formal_uast, vault, kwargs, active_audit=None, significance=None, compared_run_id=None,
+                        trajectory=None):
     """``(certificate, signature)``: add the Vault novelty audit and keep ``verdict`` only if all eight gates hold.
 
     ``graph`` is what the Vault signature is computed from; ``kwargs["ihcg"]`` is what the certificate is anchored to (the
@@ -281,12 +282,15 @@ def seal_meaningfulness(verdict, *, graph, formal_uast, vault, kwargs, active_au
     active_audit = active_audit or kwargs["identifiability_audit"]
     signature = CanonicalSignatureEngine().compute_cds(graph, formal_uast, verdict)
     disc_si,total_si = si_error_budgets(graph,kwargs["fidelity_audit"].epsilon_disc,kwargs["fidelity_audit"].epsilon_total)
-    vault_entries = load_verified_vault_entries(vault)
+    vault_entries = load_verified_vault_entries(vault, trajectories=trajectory is not None)
     novel = check_intra_vault_uniqueness(signature, graph, verdict, vault_entries,
         epsilon_disc=disc_si, epsilon_total=total_si, active_audit=active_audit,
-        significance_audit=significance, compared_run_id=compared_run_id)
+        significance_audit=significance, compared_run_id=compared_run_id, trajectory=trajectory)
     if novel.vault_class in {None, "NOVEL_INDEPENDENT"}:
-        novel = find_archived_duplicate(graph, formal_uast, signature, verdict, vault, vault_entries) or novel
+        # the archive comparison ignores constants and initial values, so it must not see a provably different problem
+        comparable = [e for e in vault_entries if trajectory is None or e.trajectory is None
+                      or same_trajectory_problem(trajectory, e.trajectory, epsilon=total_si + e.epsilon_total) is not False]
+        novel = find_archived_duplicate(graph, formal_uast, signature, verdict, vault, comparable) or novel
     reference = check_reference_nontriviality(signature, graph, verdict, ReferenceRegistry(), significance_audit=significance,active_audit=active_audit)
     uniqueness = m.UniquenessAudit(passed=novel.passed and reference.passed, cds_model_hash=signature.model_hash,
         cds_claim_hash=signature.claim_hash, cds_full_hash=signature.full_hash, vault_class=novel.vault_class,
@@ -426,7 +430,8 @@ def evaluate_execution(blueprint, graph, evidence, *, executable_digest, vault, 
     if evidence.comparison is not None and boundary is not None and boundary.passed:
         kwargs["certified_valid_domain"] = primary.valid_domain
     certificate, signature = seal_meaningfulness(verdict, graph=graph, formal_uast=evidence.formal_uast, vault=vault,
-        kwargs=kwargs, active_audit=identifiability_evidence, significance=significance, compared_run_id=evidence.compared_run_id)
+        kwargs=kwargs, active_audit=identifiability_evidence, significance=significance, compared_run_id=evidence.compared_run_id,
+        trajectory=trajectory_problem(graph, blueprint))
     verdict = certificate.epistemic_verdict
     if not nontrivial.passed: decision = m.RouteDecision(action="TERMINATE_INCONCLUSIVE", reason=nontrivial.failure_reason)
     elif positive is not None and positive.passed and verdict == m.EpistemicVerdict.VERIFIED_DISCOVERY:

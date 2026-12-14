@@ -414,6 +414,15 @@ def tier0_edits(bp: IntentBlueprint, diagnostics: tuple[DiagnosticItem, ...], pr
                                                 window_high=vals.get("window_high", ""),
                                                 rationale="tier0: time window stated in the prompt"))
                     notes.append(f"literal:{lit}->functionals:{oid}.window_low/window_high")
+        elif d.error_code == "E_UNDERDETERMINED_SYSTEM" and d.offending_collection == "symbols":
+            # A "fixed" symbol with a range and no value is the searched input written under the other role: nothing could
+            # fix its value. Whether the prompt states that range is still decided downstream (LLM_DOMAIN_DEFAULT).
+            s = next((s for s in bp.symbols if s.name == d.offending_id), None)
+            low, high = (s.domain_low.strip(), s.domain_high.strip()) if s else ("", "")
+            if s and s.role == "constant" and not s.value_expr.strip() and low and high and low != high:
+                ledger_ops.append(lambda data, name=s.name: next(
+                    row for row in data["symbols"] if row["name"] == name).update(role="parameter"))
+                notes.append(f"role:{s.name}:constant->parameter")
         elif d.error_code == "E_DOMAIN_UNBOUND" and d.offending_collection == "symbols":
             for m in _BRACKET_RE.finditer(prompt):  # only a bound the PROMPT states fills the missing side
                 if m.group("sym") == d.offending_id:

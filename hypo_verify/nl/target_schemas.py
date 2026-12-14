@@ -21,6 +21,7 @@ from hypo_verify.ir.capabilities import get_manifest
 from hypo_verify.nl.assemble import AssemblyError
 from hypo_verify.nl.contracts import _Wire, to_portable_wire_schema
 from hypo_verify.nl.core_schema import IntentCore
+from hypo_verify.nl.fidelity import asks_boundary_discovery
 from hypo_verify.nl.quote_anchor import reanchor_quote
 
 FORM_PREFIX = "invar.form."
@@ -527,6 +528,8 @@ def _lexical_target(prompt: str) -> str | None:
         if _GAUSS_TAIL.search(prompt) and not (ode or box or exists or _TRIALS.search(prompt)):
             return "FIXED_VALUE_CLAIM_CHECK"
         return None
+    if asks_boundary_discovery(prompt):
+        return "FIXED_POINT_BOUNDARY"
     if boundary:
         return "FIXED_POINT_BOUNDARY" if box else None
     if _STABLE_POINT.search(prompt):
@@ -595,7 +598,8 @@ def classify_target(prompt: str, matched_target_id: str | None = None, *, sugges
 
     `matched_target_id` is the caller's choice (Plan Mode, API) and wins, then a brief's `Target:` line. For a direct
     prompt the wording decides, and `suggested` (Stage 1's guess, which a model can get wrong) may only confirm it: when
-    the two disagree, or only Stage 1 names a target, the prompt is ambiguous."""
+    the two disagree, or only Stage 1 names a target, the prompt is ambiguous. An imperative to locate the boundary that
+    separates two sides of a requirement is not ambiguous, whatever Stage 1 guessed."""
     known = get_manifest().known_target_ids
     if matched_target_id in known:
         return matched_target_id
@@ -603,6 +607,8 @@ def classify_target(prompt: str, matched_target_id: str | None = None, *, sugges
     if line and line.group(1) in known:
         return line.group(1)
     lexical = _lexical_target(prompt)
+    if asks_boundary_discovery(prompt) and lexical == "FIXED_POINT_BOUNDARY":
+        return lexical
     # A trajectory form cannot hold an equilibrium question (it has no initial values to give), so that guess is no doubt.
     if suggested in ("ODE_TRAJECTORY_CLAIM", "ODE_PARAM_THRESHOLD") and equilibrium_question(prompt):
         return lexical
@@ -744,7 +750,9 @@ _TARGET_RULES: dict[str, str] = {
     "FIXED_POINT_BOUNDARY": "swept is the one state or control with its stated interval. Parametrise the equilibrium family by "
                             "it (solve the balance for the control; for a current or speed report its square, unit squared). "
                             "Write margins as explicit algebra, never as d(...)/dx. requirement is the stability or existence "
-                            "condition (e.g. S > 0).",
+                            "condition (e.g. S > 0). When the question instead separates two sides of a threshold on a computed "
+                            "quantity, formulas compute that quantity from the swept control and requirement is the side the "
+                            "question calls feasible or valid (e.g. y <= 5), with its stated number.",
     "COMPUTE_ONLY": "Nothing is asserted: requested lists each quantity to report.",
     "MONTE_CARLO_PROBABILITY_CONTRAST": "Each random count or reading is one draws entry. A count of n identical independent "
                                         "trials with success probability p in closed form is ONE Binomial draw (arg1 = n, arg2 = "

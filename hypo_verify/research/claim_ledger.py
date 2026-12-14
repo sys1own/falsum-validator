@@ -123,6 +123,24 @@ _CLAIM_CMP_RE = re.compile(  # also Unicode and LaTeX relations: ≥ ≤ \\ge \\
 _CMP_ASCII = {"≥": ">=", "≤": "<=", "\\ge": ">=", "\\geq": ">=", "\\le": "<=", "\\leq": "<="}
 
 
+_LATEX_SPACING_RE = re.compile(r"\\[,;:! ]|~")
+_LATEX_DELIMITER_RE = re.compile(r"\\(?:left|right)(?![A-Za-z])")
+_LATEX_WRAPPER_RE = re.compile(
+    r"\\(?:text|textrm|textit|mathrm|mathit|mathsf|mathbf|mathtt|operatorname)\s*\{\s*([A-Za-z0-9_]+)\s*\}"
+)
+_LATEX_SUBSCRIPT_RE = re.compile(r"_(?:\{\s*\\?([A-Za-z0-9]+)\s*\}|\\([A-Za-z]+))")
+
+
+def latex_identifier_view(text: str) -> str:
+    r"""A matching copy of ``text`` with LaTeX identifier markup spelled as plain identifiers.
+
+    ``t_{\text{exp}}``, ``t_\mathrm{exp}`` and ``t_{exp}`` read ``t_exp``; ``\theta_{\max}`` reads ``\theta_max``.
+    Offsets change, so never anchor a span on the result.
+    """
+    view = _LATEX_DELIMITER_RE.sub("", _LATEX_SPACING_RE.sub(" ", text))
+    return _LATEX_SUBSCRIPT_RE.sub(lambda m: "_" + (m.group(1) or m.group(2)), _LATEX_WRAPPER_RE.sub(r"\1", view))
+
+
 def symbol_key(name: str) -> str:
     """Spelling-insensitive symbol identity: ``R_L``, ``R_{L}`` and ``RL`` are the same quantity."""
     return re.sub(r"[\\_{}$\s]", "", name or "")
@@ -192,7 +210,8 @@ def extract_claim_ledger(prompt: str) -> ClaimLedger:
     text = str(prompt or "")
     ledger = ClaimLedger(prompt=text)
 
-    for m_iv in _INTERVAL_RE.finditer(text):
+    interval_view = latex_identifier_view(text)
+    for m_iv in _INTERVAL_RE.finditer(interval_view):
         sym = m_iv.group(1)
         try:
             lo, hi = _to_float(m_iv.group(2)), _to_float(m_iv.group(3))
@@ -200,7 +219,7 @@ def extract_claim_ledger(prompt: str) -> ClaimLedger:
                 ledger.intervals[sym] = (lo, hi)
         except ValueError:
             pass
-    for match in _PROSE_INTERVAL_RE.finditer(text):
+    for match in _PROSE_INTERVAL_RE.finditer(interval_view):
         name, lower, upper, from_value, to_value = match.groups()
         lo, hi = _to_float(lower or from_value), _to_float(upper or to_value)
         if math.isfinite(lo) and math.isfinite(hi) and lo < hi:

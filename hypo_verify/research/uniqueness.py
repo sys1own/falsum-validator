@@ -64,12 +64,303 @@ class CdsTriplet(m.StrictModel):
         return self
 
 
+class TrajectoryClaim(m.StrictModel):
+    functional: Literal["min", "max", "final"]
+    fold_abs: bool
+    observable: str                              # over the problem's states, constants and clock
+    scale: float                                 # signed; the claim below is on observable / scale
+    window: tuple[float, float] | None           # in horizons from t0
+    comparator: Literal["<", "<=", ">", ">=", "==", "!="]
+    threshold: float
+
+
+class TrajectoryProblem(m.StrictModel):
+    """The initial-value problem behind a parameter-free trajectory claim, with the scales that make it dimensionless.
+
+    Each state is measured in its signed initial value and time in horizons, so renaming a state, changing its units or
+    sign, or rewriting a rate algebraically leaves the problem unchanged; constants, initial values, horizon, functional,
+    threshold and polarity do not.
+    """
+
+    states: tuple[str, ...]                      # the states the claimed quantities depend on
+    rates: dict[str, str]
+    constants: dict[str, float]
+    initial: dict[str, float]
+    scales: dict[str, float]
+    clock: str | None
+    t0: float
+    horizon: float = Field(gt=0)
+    claims: tuple[TrajectoryClaim, ...]
+
+
+_MIRRORED = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "!=": "!="}
+_COMPARATORS = {ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">=", ast.Eq: "==", ast.NotEq: "!="}
+_SAMPLES = 16
+_MAX_ASSIGNMENTS = 5040
+
+
+def _referenced(tree):
+    called = {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
+    return {n.id for n in ast.walk(tree) if isinstance(n, ast.Name) and id(n) not in called}
+
+
+def _value(tree, values):
+    """Point value of a parsed expression, or None where it is undefined or nonfinite."""
+    try:
+        interval = m._iv(tree, {name: (v, v) for name, v in values.items()})
+        out = (interval.lo + interval.hi) / 2
+    except (ValueError, KeyError, ArithmeticError):
+        return None
+    return out if math.isfinite(out) else None
+
+
+def _close(a, b, tolerance=0.0):
+    if a is None or b is None:
+        return a is b
+    return abs(a - b) <= max(1e-6 * max(abs(a), abs(b)), tolerance) + 1e-9
+
+
+def _offset(sample, index):
+    """Fixed, name-free probe offsets around the initial point (quasi-random in [-0.45, 1.15])."""
+    return -0.45 + 1.6 * math.modf((sample + 1) * 0.6180339887498949 + index * 0.4142135623730951)[0]
+
+
+class _Field:
+    """Dimensionless evaluation of one problem at a probe point `u` (one coordinate per state, in `order`)."""
+
+    def __init__(self, problem, order):
+        self.p, self.order = problem, order
+        self.rates = {s: m._parse(problem.rates[s]) for s in order}
+        self.observables = [m._parse(c.observable) for c in problem.claims]
+
+    def values(self, u, tau):
+        values = {"pi": math.pi, "e": math.e, **self.p.constants}
+        if self.p.clock is not None:
+            values[self.p.clock] = self.p.t0 + self.p.horizon * tau
+        values.update({s: self.p.scales[s] * x for s, x in zip(self.order, u)})
+        return values
+
+    def rate(self, state, values):
+        out = _value(self.rates[state], values)
+        return None if out is None else out * self.p.horizon / self.p.scales[state]
+
+    def observable(self, index, values):
+        out = _value(self.observables[index], values)
+        if out is None:
+            return None
+        claim = self.p.claims[index]
+        return (abs(out) if claim.fold_abs else out) / claim.scale
+
+    def point(self, sample, diagonal=False):
+        u = []
+        for j, state in enumerate(self.order):
+            start = 0.0 if self.p.initial[state] == 0 else 1.0
+            offset = _offset(sample, 0 if diagonal else j + 1)
+            u.append(start + (offset if start else abs(offset)))
+        return u, math.modf((sample + 1) * 0.7320508075688772)[0]
+
+
+def trajectory_problem(ihcg: m.IhcgGraph, blueprint) -> TrajectoryProblem | None:
+    """The sealed problem of a parameter-free single-stage ODE trajectory claim; None when it is not one."""
+    if (ihcg.archetype != "ODE_PDE" or ihcg.mechanism_parameters or ihcg.stage_chain_digests or ihcg.parent_ihcg_digest
+            or ihcg.forcing_schedule is not None or len(blueprint.contracts) != 1
+            or any(s.stochastic_role for s in ihcg.slots)):
+        return None
+    try:
+        return _build_trajectory_problem(ihcg, blueprint.contracts[0], blueprint.variable_map)
+    except (ValueError, KeyError, TypeError, IndexError, ArithmeticError, RecursionError):
+        return None
+
+
+def _build_trajectory_problem(ihcg, contract, variable_map):
+    slots = {s.symbol: s for s in ihcg.slots}
+    states = [s.symbol for s in ihcg.slots if s.role == "DYNAMIC_STATE"]
+    by_kind = {}
+    for name, equation in ihcg.equations.items():
+        by_kind.setdefault(equation.kind, {})[name] = equation
+    odes = by_kind.pop("ODE_RHS", {})
+    algebraic = by_kind.pop("ALGEBRAIC", {})
+    functionals = {**by_kind.pop("TRAJECTORY_MIN", {}), **by_kind.pop("TRAJECTORY_MAX", {})}
+    rates = {e.state_symbol: e.expression for e in odes.values()}
+    if by_kind or not states or set(rates) != set(states) or len(rates) != len(odes):
+        return None
+    clocks = [n for n in variable_map if n not in slots or n in ihcg.clock_symbols]
+    if len(clocks) > 1:
+        return None
+    clock = clocks[0] if clocks else None
+    initial = contract.initial_state
+    t0 = float(initial[variable_map[clock]]) if clock else 0.0
+    horizon = float(contract.steps * contract.dt)
+
+    def inline(expression, seen=()):
+        class Inline(ast.NodeTransformer):
+            def visit_Name(self, node):
+                if node.id not in algebraic:
+                    return node
+                if node.id in seen:
+                    raise ValueError("cyclic definition")
+                return inline(algebraic[node.id].expression, (*seen, node.id))
+        return Inline().visit(m._parse(expression))
+
+    rate_trees = {s: inline(rates[s]) for s in states}
+    constants = {}
+
+    def bind(tree):
+        for name in _referenced(tree) - set(states) - {clock, "pi", "e"}:
+            lo, hi = ihcg.omega[name]
+            if lo != hi or name in functionals:
+                raise ValueError("not a sealed constant")
+            constants[name] = float(ihcg.control_values.get(name, lo))
+        return tree
+
+    for tree in rate_trees.values():
+        bind(tree)
+
+    def is_constant(tree):
+        return not _referenced(tree) & {*states, *functionals, clock}
+
+    x0 = {s: float(initial[variable_map[s]]) for s in states}
+
+    def at_start(tree):
+        return _value(tree, {"pi": math.pi, "e": math.e, **constants, **x0, **({clock: t0} if clock else {})})
+
+    claims = []
+    for obligation in ihcg.obligations:
+        if obligation.obligation_class != "HYPOTHESIS_TARGET":
+            continue
+        node = m._parse(obligation.expression)
+        if not isinstance(node, ast.Compare) or len(node.ops) != 1:
+            return None
+        left, right, op = node.left, node.comparators[0], _COMPARATORS[type(node.ops[0])]
+        if isinstance(right, ast.Name) and right.id in functionals:
+            left, right, op = right, left, _MIRRORED[op]
+        functional, fold_abs, window = "final", False, None
+        if isinstance(left, ast.Name) and left.id in functionals:
+            equation = functionals[left.id]
+            functional = "min" if equation.kind == "TRAJECTORY_MIN" else "max"
+            fold_abs = equation.fold == "abs"
+            observable, level = bind(inline(equation.expression)), bind(inline(ast.unparse(right)))
+            if equation.window is not None:
+                window = tuple((float(w) - t0) / horizon for w in equation.window)
+        else:
+            observable, level = bind(inline(ast.unparse(left))), bind(inline(ast.unparse(right)))
+            if not is_constant(level):
+                observable = ast.BinOp(left=observable, op=ast.Sub(), right=level)
+                level = ast.Constant(value=0)
+        if not is_constant(level) or _referenced(observable) & set(functionals):
+            return None
+        threshold, start = at_start(level), at_start(observable)
+        if threshold is None:
+            return None
+        scale = next((v for v in (start, threshold) if v), 1.0)
+        if fold_abs:
+            scale = abs(scale)
+        if scale < 0:  # dividing by a negative scale mirrors the claim
+            op, functional = _MIRRORED[op], {"min": "max", "max": "min", "final": "final"}[functional]
+        claims.append(TrajectoryClaim(functional=functional, fold_abs=fold_abs, scale=float(scale), window=window,
+                                      observable=ast.unparse(ast.fix_missing_locations(observable)), comparator=op,
+                                      threshold=float(threshold / scale)))
+    if not claims:
+        return None
+    scales = {}
+    for state in states:
+        rate = at_start(rate_trees[state])
+        fallback = (rate or 0.0) * horizon or max(map(abs, ihcg.omega[state])) or 1.0
+        scales[state] = float(x0[state] or fallback)
+    problem = TrajectoryProblem(
+        states=tuple(states), rates={s: ast.unparse(rate_trees[s]) for s in states}, constants=constants, initial=x0,
+        scales=scales, clock=clock, t0=t0, horizon=horizon, claims=tuple(claims))
+
+    # Keep only the states the claimed quantities actually depend on: an inert or `0*z` equation is not a new problem.
+    full = _Field(problem, states)
+    used = set().union(*(_referenced(tree) for tree in full.observables)) & set(states)
+    grown = True
+    while grown:
+        grown = False
+        for j, other in enumerate(states):
+            if other in used:
+                continue
+            for sample in range(_SAMPLES):
+                u, tau = full.point(sample)
+                moved = list(u); moved[j] += 0.37
+                if any(not _close(full.rate(s, full.values(u, tau)), full.rate(s, full.values(moved, tau))) for s in used):
+                    used.add(other); grown = True
+                    break
+    inert = [s for s in states if s not in used]
+    return problem.model_copy(update={
+        "states": tuple(s for s in states if s in used),
+        "rates": {s: problem.rates[s] for s in states if s in used},
+        "constants": {**constants, **{s: x0[s] for s in inert}},
+        "initial": {s: x0[s] for s in states if s in used},
+        "scales": {s: scales[s] for s in states if s in used},
+    })
+
+
+def same_trajectory_problem(new: TrajectoryProblem, old: TrajectoryProblem, *, epsilon: float = 0.0) -> bool | None:
+    """True if `new` restates `old` under some state correspondence, False if it cannot, None if undecided.
+
+    `epsilon` is the combined margin uncertainty: thresholds closer than five times it are one claim.
+    """
+    if len(new.states) != len(old.states) or len(new.claims) != len(old.claims):
+        return False
+    a, b = _Field(new, new.states), _Field(old, old.states)
+
+    def profile(field, state):
+        # on the diagonal every state takes the same coordinate, so a rate's profile does not depend on the state order
+        points = (field.point(sample, diagonal=True) for sample in range(_SAMPLES))
+        return [field.rate(state, field.values(u, tau)) for u, tau in points]
+
+    options = []
+    for state in a.order:
+        mine = profile(a, state)
+        options.append([other for other in b.order
+                        if (new.initial[state] == 0) == (old.initial[other] == 0)
+                        and all(map(_close, mine, profile(b, other)))])
+    if not all(options):
+        return False
+    if math.prod(map(len, options)) > _MAX_ASSIGNMENTS:
+        return None
+    for assignment in itertools.product(*options):
+        if len(set(assignment)) != len(assignment):
+            continue
+        mapped = _Field(old, assignment)
+        samples = []
+        for sample in range(_SAMPLES):
+            u, tau = a.point(sample)
+            samples.append((a.values(u, tau), mapped.values(u, tau)))
+        rates = [(a.rate(s, x), mapped.rate(t, y)) for x, y in samples for s, t in zip(a.order, assignment)]
+        if not all(_close(x, y) for x, y in rates):
+            continue
+        if sum(x is not None for x, _ in rates) < 3 * len(assignment):
+            return None
+        free = list(range(len(old.claims)))
+        for i, claim in enumerate(new.claims):
+            match = next((k for k in free if _same_claim(a, i, claim, mapped, k, old.claims[k], samples, epsilon)), None)
+            if match is None:
+                break
+            free.remove(match)
+        if not free:
+            return True
+    return False
+
+
+def _same_claim(a, i, claim, b, k, other, samples, epsilon):
+    if (claim.functional, claim.fold_abs, claim.comparator) != (other.functional, other.fold_abs, other.comparator):
+        return False
+    if (claim.window is None) != (other.window is None) or claim.window and not all(map(_close, claim.window, other.window)):
+        return False
+    if not _close(claim.threshold, other.threshold, 5 * epsilon / abs(claim.scale)):
+        return False
+    return all(_close(a.observable(i, x), b.observable(k, y)) for x, y in samples)
+
+
 class VaultEntry(m.StrictModel):
     run_id: str
     cds: CdsTriplet
     verdict: m.EpistemicVerdict
     epsilon_total: float = Field(ge=0)
     epsilon_disc: float = Field(ge=0)
+    trajectory: TrajectoryProblem | None = None
 
     @model_validator(mode="after")
     def verdict_matches_commitment(self):
@@ -526,14 +817,35 @@ def si_error_budgets(ihcg,epsilon_disc,epsilon_total):
 def check_intra_vault_uniqueness(candidate_cds: CdsTriplet, ihcg: m.IhcgGraph, verdict: m.EpistemicVerdict,
                                 vault_entries: Sequence[VaultEntry], *, epsilon_disc: float, epsilon_total: float,
                                 active_audit: m.IdentifiabilityAudit | None = None, significance_audit: m.SignificanceAudit | None = None,
-                                compared_run_id: str | None = None) -> VaultUniquenessAudit:
-    """Compare trusted verified entries; errors are in canonical margin units."""
+                                compared_run_id: str | None = None,
+                                trajectory: TrajectoryProblem | None = None) -> VaultUniquenessAudit:
+    """Compare trusted verified entries; errors are in canonical margin units.
+
+    A parameter-free trajectory claim carries no domain for the Pi tests to separate, so entries that have their own
+    initial-value problem are decided by it: the same problem is a duplicate, any other is independent.
+    """
     ihcg.assert_sealed()
     candidate_cds = CdsTriplet.model_validate_json(candidate_cds.model_dump_json())
     if epsilon_disc < 0 or epsilon_total < epsilon_disc or not all(map(math.isfinite, (epsilon_disc, epsilon_total))): raise ValueError("invalid novelty error budget")
     entries = sorted((VaultEntry.model_validate_json(entry.model_dump_json()) for entry in vault_entries if entry.verdict != m.EpistemicVerdict.INCONCLUSIVE_UNVERIFIED), key=lambda e: e.run_id)
     if not entries: return VaultUniquenessAudit(passed=True, vault_class="NOVEL_FIRST_IN_VAULT")
     admissions, unresolved = [], False
+    if trajectory is not None and compared_run_id is None:
+        undecided = []
+        for entry in entries:
+            same = None if entry.trajectory is None else same_trajectory_problem(
+                trajectory, entry.trajectory, epsilon=epsilon_total + entry.epsilon_total)
+            if same is None:
+                undecided.append(entry)
+            elif same and verdict == m.EpistemicVerdict.VERIFIED_FALSIFICATION and entry.verdict == m.EpistemicVerdict.VERIFIED_DISCOVERY:
+                admissions.append(VaultUniquenessAudit(passed=True, vault_class="VALID_REFUTATION_OF_PRIOR", related_run_id=f"@research:{entry.run_id}", lineage_edge="refutes"))
+            elif same and entry.epsilon_disc > 0 and epsilon_disc <= entry.epsilon_disc/10:
+                admissions.append(VaultUniquenessAudit(passed=True, vault_class="VALID_BOUND_SHARPENING", related_run_id=f"@research:{entry.run_id}", lineage_edge="sharpens_bounds_of"))
+            elif same:
+                return VaultUniquenessAudit(passed=False, vault_class="EXACT_ALGEBRAIC_DUPLICATE", related_run_id=f"@research:{entry.run_id}", failure_reason="EXACT_ALGEBRAIC_DUPLICATE")
+        entries = undecided
+        if not entries and not admissions:
+            return VaultUniquenessAudit(passed=True, vault_class="NOVEL_INDEPENDENT")
     for entry in entries:
         old = entry.cds
         if old.model_hash != candidate_cds.model_hash: continue
@@ -668,7 +980,24 @@ def combine_uniqueness_audits(cds: CdsTriplet, vault: VaultUniquenessAudit, refe
         reference_nontrivial=reference.passed, shbt_open_boundary_closure=reference.shbt_open_boundary_closure)
 
 
-def load_verified_vault_entries(vault) -> tuple[VaultEntry, ...]:
+def _archived_trajectory(directory, certificate) -> TrajectoryProblem | None:
+    """A stored run's problem, rebuilt only from a blueprint whose vault manifest and sealed graph still verify."""
+    from ..schemas.research import ResearchBlueprint
+    from .epistemic import compile_blueprint_ihcg
+    from .vault import verify_vault_manifest
+    try:
+        if verify_vault_manifest(directory)["run_id"] != certificate.run_id:
+            return None
+        blueprint = ResearchBlueprint.model_validate_json((directory / "blueprint.json").read_text(encoding="utf-8"))
+        graph = compile_blueprint_ihcg(blueprint, stage=1)
+        if graph is None or graph.h_ihcg != certificate.ihcg_anchor.ihcg_digest:
+            return None
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    return trajectory_problem(graph, blueprint)
+
+
+def load_verified_vault_entries(vault, *, trajectories: bool = False) -> tuple[VaultEntry, ...]:
     entries = []
     gamma = {m.EpistemicVerdict.VERIFIED_DISCOVERY, m.EpistemicVerdict.VERIFIED_BOUNDARY_DISCOVERY,
              m.EpistemicVerdict.VERIFIED_FALSIFICATION}
@@ -708,7 +1037,8 @@ def load_verified_vault_entries(vault) -> tuple[VaultEntry, ...]:
             except (OSError, ValueError, TypeError, AttributeError):
                 continue
         entries.append(VaultEntry(run_id=certificate.run_id, cds=cds, verdict=certificate.epistemic_verdict,
-                                 epsilon_total=total, epsilon_disc=disc))
+                                 epsilon_total=total, epsilon_disc=disc,
+                                 trajectory=_archived_trajectory(vault.run_dir(certificate.run_id), certificate) if trajectories else None))
     return tuple(entries)
 
 

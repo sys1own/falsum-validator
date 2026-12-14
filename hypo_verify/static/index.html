@@ -290,15 +290,16 @@ function renderMath(expr, display) {
 }
 function renderMarkdown(text) {
   const stash = [];
-  const keep = (expr, display) => { stash.push([expr, display]); return '\u0000M' + (stash.length - 1) + '\u0000'; };
-  let src = String(text || '');
+  // Private-use delimiters: an HTML parser drops or replaces NUL, which left the bare tokens M0, M1, ... on screen.
+  const keep = (expr, display) => { stash.push([expr, display]); return '\uE000M' + (stash.length - 1) + '\uE001'; };
+  let src = String(text || '').replace(/[\uE000\uE001]/g, '');
   src = src.replace(/\$\$([\s\S]+?)\$\$/g, (_, e) => keep(e, true))
            .replace(/\\\[([\s\S]+?)\\\]/g, (_, e) => keep(e, true))
            .replace(/\\\(([\s\S]+?)\\\)/g, (_, e) => keep(e, false))
            .replace(/(^|[^\\$\w])\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?![\w$])/g, (m, pre, e) => pre + keep(e, false));
   let html = window.marked ? window.marked.parse(src, {gfm: true, breaks: false}) : '<pre>' + esc(src) + '</pre>';
   const box = document.createElement('div'); box.innerHTML = html; sanitize(box);
-  let out = box.innerHTML.replace(/\u0000M(\d+)\u0000/g, (_, i) => renderMath(stash[+i][0], stash[+i][1]));
+  let out = box.innerHTML.replace(/\uE000M(\d+)\uE001/g, (_, i) => renderMath(stash[+i][0], stash[+i][1]));
   const final = document.createElement('div'); final.className = 'md'; final.innerHTML = out;
   return final;
 }

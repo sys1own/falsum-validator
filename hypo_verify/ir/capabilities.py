@@ -181,9 +181,12 @@ SUPPORTED_TARGETS: tuple[SupportedTargetSpec, ...] = (
         nl_paths=("core",), expected_verdict_true_claim="VERIFIED_DISCOVERY", proof_modes=("FIXED_POINT_KRAWCZYK_HURWITZ",)),
     SupportedTargetSpec(
         "FIXED_POINT_BOUNDARY", "PARAM_SWEEP", ("BOUNDARY",),
-        "Where does a stable equilibrium stop existing as one control varies (fold, saddle-node, onset)?",
-        ("balance F(x, p) = 0 solvable for the control", "margin S(x) = dF/dx as explicit algebra",
-         "finite domain of the state or control", "the requirement 'S > 0' quoted as the claim", _UNITS),
+        "Where does a requirement stop holding as one control varies: a computed quantity crossing a stated threshold, or a "
+        "stable equilibrium ceasing to exist (fold, saddle-node, onset)?",
+        ("explicit formulas in the control, or a balance F(x, p) = 0 solvable for it",
+         "finite domain of the state or control",
+         "the requirement quoted as the claim: a threshold such as y <= 5, or a margin S = dF/dx > 0 as explicit algebra",
+         _UNITS),
         (), "Algebraic equilibrium-family parametrisation; the boundary is located and certified, verdict VERIFIED_BOUNDARY_DISCOVERY",
         "Locate the control value at which the stability margin of an equilibrium branch stops being positive.",
         "VERIFIED_BOUNDARY_DISCOVERY"),
