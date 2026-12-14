@@ -182,3 +182,35 @@ def test_a_trajectory_guess_does_not_displace_an_equilibrium_question():
         assert classify_target(PROMPT, suggested=suggested) == "FIXED_POINT_STABILITY", suggested
     assert classify_target(PROMPT + " Initially x_1 = 1.0.", suggested="ODE_TRAJECTORY_CLAIM") is None
     assert classify_target(PROMPT, suggested="PARAM_SWEEP_EXISTENCE") is None
+
+
+def _claimless_draw() -> dict:
+    """What a live draft did: claim a sign the question never states, which is set aside as not the user's claim."""
+    return _reactor(claims=[claim("x1 * x2 > 0", "", "", QUOTE, "mol^2/m^6", quantifier="exists_domain", time_scope="none")])
+
+
+def test_a_draft_that_leaves_an_equilibrium_question_without_a_claim_is_not_clean():
+    candidate = evaluate_payload(0, "nl_stage2_core", _claimless_draw(), prompt=PROMPT)
+    assert not candidate.clean and candidate.compile is None
+    assert [item.code for item in candidate.error_items] == ["E_UNGROUNDED_CLAIM"] and "box bounds" in candidate.error
+
+
+def test_the_same_draft_of_a_question_that_is_not_about_stability_is_left_alone():
+    """Only the stable-equilibrium wording demands a claim; elsewhere "computed, nothing claimed" stays a result."""
+    prompt = PROMPT.replace("unique, locally asymptotically stable equilibrium", "unique equilibrium")
+    assert evaluate_payload(0, "nl_stage2_core", _claimless_draw(), prompt=prompt).compile is not None
+
+
+@pytest.mark.serial
+def test_a_claimless_first_draft_gives_way_to_a_sample_that_claims_the_box():
+    from hypo_verify.research.pipeline import HypothesisPipeline
+
+    env = {"HYPO_NL_STAGE2": "core", "HYPO_NL_TARGET_FORMS": "0", "HYPO_MODE1_BUDGET_S": "120", "HYPO_MODE1_CALL_MS": "30000"}
+    calls = _core_calls(_claimless_draw())
+    calls += [dict(_core_calls(_reactor())[1], stage="nl_stage2_core_sample")]
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, env):
+        for key in PROVIDER_ENV:
+            os.environ.pop(key, None)
+        root = pathlib.Path(tmp)
+        pipe = HypothesisPipeline(root, workspace_root=root, nl_caller=ReplayCaller({"calls": calls}))
+        assert _result_verdict(asyncio.run(pipe.plan_and_run(PROMPT))) == "VERIFIED_DISCOVERY"

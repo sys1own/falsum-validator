@@ -32,6 +32,7 @@ from hypo_verify.nl.contracts import (
     blueprint_from_wire,
     to_portable_wire_schema,
 )
+from hypo_verify.nl.core_schema import operator_aliases, rename_quantities
 from hypo_verify.nl.fidelity import compute_claim_lock
 from hypo_verify.nl.functional_spec import POINT_OPS, check_functional, parse_horizon
 from hypo_verify.nl.literal_locus import candidate_bindings
@@ -529,6 +530,35 @@ def _equation_alias(bp: IntentBlueprint, target: str) -> str | None:
     return None
 
 
+_NAME_FIELDS = ("name", "symbol", "target", "target_id", "equation_id", "new_lhs", "new_rhs", "new_guard")
+
+
+def _use_operator_aliases(bp: IntentBlueprint, edits: list[TypedEdit]) -> tuple[list[TypedEdit], list[str], list[str]]:
+    """The model reads `d_2` in the prompt and may write `d2`, the second-derivative operator, which assembly renamed. Edits
+    take the same alias, and a `DefineSymbol` that then only redeclares the quantity is dropped rather than failing the script."""
+    declared = {s.name: s for s in bp.symbols}
+    aliases = {name: alias for name, alias in operator_aliases().items() if alias in declared and name not in declared}
+    out: list[TypedEdit] = []
+    notes: list[str] = []
+    dropped: list[str] = []
+    for e in edits:
+        changes = {f: rename_quantities(v, aliases) for f in _NAME_FIELDS if isinstance(v := getattr(e, f, None), str)}
+        changes = {f: v for f, v in changes.items() if v != getattr(e, f)}
+        if not changes:
+            out.append(e)
+            continue
+        renamed = e.model_copy(update=changes)
+        if isinstance(renamed, DefineSymbol) and "name" in changes:
+            cur = declared[renamed.name]
+            if not any(getattr(renamed, k).strip() and not getattr(cur, k).strip()
+                       for k in ("value_expr", "domain_low", "domain_high")):
+                dropped.append(f"DefineSymbol: {e.name!r} is the declared {renamed.name!r}")
+                continue
+        out.append(renamed)
+        notes.extend(f"operator_alias:{getattr(e, f)}->{v}" for f, v in changes.items() if f in ("name", "symbol", "target"))
+    return out, notes, dropped
+
+
 def resolve_edit_targets(bp: IntentBlueprint, edits: list[TypedEdit]) -> tuple[list[TypedEdit], list[str], list[str]]:
     """Tier-0 pre-validation of a model-written edit script, before anything is applied.
 
@@ -536,14 +566,13 @@ def resolve_edit_targets(bp: IntentBlueprint, edits: list[TypedEdit]) -> tuple[l
     not exist is mapped only when exactly one existing id qualifies, otherwise dropped with the list of valid ids. Nothing is
     created, and claims are not addressable by any operation.
     """
+    edits, notes, dropped = _use_operator_aliases(bp, edits)
     ids = valid_id_inventory(bp)
     eq_ids, symbols = set(ids["equations"]), {_key(n): [] for n in ids["symbols"]}
     for n in ids["symbols"]:
         symbols[_key(n)].append(n)
     declared = set(ids["symbols"])
     out: list[TypedEdit] = []
-    notes: list[str] = []
-    dropped: list[str] = []
     for e in edits:
         field_name = ("target_id" if isinstance(e, RewriteEquation) else "equation_id" if isinstance(e, SelectArchetype)
                       else "symbol" if isinstance(e, (SetDomain, AssignCoefficientUnit)) else None)

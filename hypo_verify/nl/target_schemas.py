@@ -551,7 +551,7 @@ _INITIAL = re.compile(r"(?i)\binitial|\bstart(?:s|ing|ed)?\s+(?:from|at|with)\b|
 _STATE_DERIVATIVE = re.compile(r"\s*d\s*\(?\s*([A-Za-z]\w*)\s*\)?\s*/\s*d\s*([A-Za-z]\w*)\s*")
 
 
-def _equilibrium_question(prompt: str) -> bool:
+def equilibrium_question(prompt: str) -> bool:
     """The wording asks for a stable equilibrium inside a box and gives no initial condition."""
     return _lexical_target(prompt) == "FIXED_POINT_STABILITY" and not _INITIAL.search(prompt)
 
@@ -564,7 +564,7 @@ def equilibrium_core(core: IntentCore, prompt: str) -> tuple[IntentCore, tuple[s
     that has a range and no value, there is no horizon, functional or family, and every claim is a plain existence claim.
     Anything else is returned unchanged, so a trajectory model without its initial values still fails closed."""
     odes = [e for e in core.equations if e.form == "ode"]
-    if not odes or not _equilibrium_question(prompt):
+    if not odes or not equilibrium_question(prompt):
         return core, ()
     states = {q.name: q for q in core.quantities if q.role == "state"}
     rates = [_STATE_DERIVATIVE.fullmatch(e.lhs) for e in odes]
@@ -604,7 +604,7 @@ def classify_target(prompt: str, matched_target_id: str | None = None, *, sugges
         return line.group(1)
     lexical = _lexical_target(prompt)
     # A trajectory form cannot hold an equilibrium question (it has no initial values to give), so that guess is no doubt.
-    if suggested in ("ODE_TRAJECTORY_CLAIM", "ODE_PARAM_THRESHOLD") and _equilibrium_question(prompt):
+    if suggested in ("ODE_TRAJECTORY_CLAIM", "ODE_PARAM_THRESHOLD") and equilibrium_question(prompt):
         return lexical
     return lexical if suggested not in known or suggested == lexical else None
 
@@ -779,6 +779,7 @@ def render_stage2_prompt(target_id: str) -> str:
 
 __all__ = [
     "BoundaryClaimForm", "ComputeOnlyForm", "EXAMPLES", "FixedPointStabilityForm", "FixedValueForm", "FORM_BY_TARGET", "MonteCarloContrastForm",
-    "OdeClaimForm", "OutsideForm", "SweepClaimForm", "classify_target", "equilibrium_core", "form_wire_schema", "is_target_form_payload",
+    "OdeClaimForm", "OutsideForm", "SweepClaimForm", "classify_target", "equilibrium_core", "equilibrium_question",
+    "form_wire_schema", "is_target_form_payload",
     "render_stage2_prompt", "target_form_to_intent_core",
 ]

@@ -27,6 +27,7 @@ from hypo_verify.nl.repair2 import Severity, severity
 from hypo_verify.nl.target_schemas import (
     OutsideForm,
     equilibrium_core,
+    equilibrium_question,
     is_target_form_payload,
     target_form_to_intent_core,
 )
@@ -278,7 +279,26 @@ def evaluate_payload(index: int, stage: str, parsed: dict[str, Any], *, prompt: 
     cand.compile = compile_blueprint(cand.blueprint, mode="research", user_prompt=prompt, locked_symbols=locked_symbols)
     if cand.compile.blueprint is not None:
         cand.blueprint = cand.compile.blueprint
+    if _lost_equilibrium_claim(cand, prompt):
+        cand.compile, cand.error = None, _NO_EQUILIBRIUM_CLAIM
+        cand.error_items = (ErrorItem("E_UNGROUNDED_CLAIM", "claims", _NO_EQUILIBRIUM_CLAIM),)
     return cand
+
+
+_NO_EQUILIBRIUM_CLAIM = (
+    "the yes/no equilibrium question is left with no claim: a claim states only the user's own thresholds, and when there "
+    "is none it repeats the box bounds with quantifier exists_domain, quoting the whole question sentence. Stability and "
+    "uniqueness are proved by the engine: claim no Jacobian, trace or determinant.")
+
+
+def _lost_equilibrium_claim(cand: Candidate, prompt: str) -> bool:
+    """A draft that compiles but asserts nothing cannot answer "is there a stable equilibrium": it would end with values
+    computed and the question open. It counts as a failed draw, so another one is taken and told why."""
+    res = cand.compile
+    if res is None or not res.ok or res.early_verdict is not None or res.blueprint is None:
+        return False
+    return (equilibrium_question(prompt)
+            and not any(item.role == "HYPOTHESIS_CLAIM" for item in res.blueprint.intent_items))
 
 
 # ------------------------------------------------------------------ the sampler

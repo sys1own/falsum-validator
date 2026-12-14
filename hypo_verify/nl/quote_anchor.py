@@ -5,7 +5,8 @@ Stage 2 is told to copy quotes character for character, but a prompt typeset in 
 for elided text. Rejecting those quotes as "not verbatim" sends the whole blueprint into repair for a notation difference.
 
 ``reanchor_quote`` finds the quote in the prompt after both sides are reduced to the same notation-free character stream
-(LaTeX commands to their Unicode glyph, text wrappers, braces, dollars and whitespace removed) and returns the *exact
+(LaTeX commands to their Unicode glyph; text wrappers, braces, dollars, whitespace, subscript underscores and the caret of a
+star removed) and returns the *exact
 substring of the prompt* that matched. The result is always a verbatim prompt substring, so the Claim Lock invariants
 (the quote contains the claim wording and every threshold number) are still checked against real prompt text; a quote whose
 words or numbers are not in the prompt is never matched.
@@ -26,6 +27,7 @@ _GLYPHS = {
 }
 _GLYPH_RE = re.compile("|".join(sorted((re.escape(k) + r"(?![A-Za-z])" for k in _GLYPHS), key=len, reverse=True)))
 _DROP = set(" \t\r\n$\\{}~")
+_STAR = re.compile(r"[{\s]*\*")  # the caret of an equilibrium star: ``x_1^*`` is routinely rendered ``x1*``
 _ELLIPSIS_RE = re.compile(r"\.{3,}|…")
 _MAX_SPAN = 900
 
@@ -51,7 +53,7 @@ def _canon_with_map(text: str) -> tuple[str, list[int]]:
                 continue
             i += 1  # \exp, \sin, ... lose only the backslash
             continue
-        if ch in _DROP or ch.isspace():
+        if ch in _DROP or ch.isspace() or ch == "_" or (ch == "^" and _STAR.match(text, i + 1)):
             i += 1
             continue
         kept.append(ch)

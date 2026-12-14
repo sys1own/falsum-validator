@@ -189,22 +189,31 @@ def _rewrite_word(text: str, before: str, after: str) -> str:
     return re.sub(rf"(?<![A-Za-z0-9_.\\]){re.escape(before)}(?![A-Za-z0-9_])", after, text)
 
 
-def _merge_split_existence(claims, notes: list[str]) -> list:
+def _merge_split_existence(claims, notes: list[str], units: dict[str, str]) -> list:
     """`exists x: A(x) and B(x)` split into two `exists` claims over ONE quoted sentence is strictly weaker than the question
-    (each could be witnessed by a different x). Claims that share a verbatim quote, quantifier and scope are rejoined with `and`."""
+    (each could be witnessed by a different x). Claims that share a verbatim quote, quantifier and scope are rejoined with `and`.
+
+    One claim carries one unit. When the parts differ and every part bounds a quantity in that quantity's own unit (`units`),
+    the joined claim names none: each number is then read in its quantity's unit, as before. Otherwise it is "1", which
+    lowering rejects rather than convert a number silently."""
     out: list = []
     groups: dict[tuple[str, str, str], int] = {}
+    stated: dict[tuple[str, str, str], set[str]] = {}
+    in_own_units: dict[tuple[str, str, str], bool] = {}
     for c in claims:
         key = (c.source_quote.strip(), c.quantifier, c.time_scope)
         if c.role != "HYPOTHESIS_CLAIM" or c.quantifier != "exists_domain" or not key[0] or c.config_key != "none":
             out.append(c)
             continue
         text = f"{c.lhs.strip()} {c.op} {c.rhs.strip()}".strip() if c.op else c.lhs.strip()
+        unit, name = c.claim_unit.strip(), c.lhs.strip()
+        stated.setdefault(key, set()).add(unit)
+        in_own_units[key] = in_own_units.get(key, True) and bool(c.op) and name in units and unit in ("", units[name])
         if key in groups:
             prev = out[groups[key]]
             prev_text = prev.lhs
-            unit = prev.claim_unit if prev.claim_unit == c.claim_unit else "1"
-            out[groups[key]] = prev.model_copy(update={"lhs": f"({prev_text}) and ({text})", "op": "", "rhs": "", "claim_unit": unit})
+            joined = next(iter(stated[key])) if len(stated[key]) == 1 else "" if in_own_units[key] else "1"
+            out[groups[key]] = prev.model_copy(update={"lhs": f"({prev_text}) and ({text})", "op": "", "rhs": "", "claim_unit": joined})
             notes.append(f"existence_claims_rejoined:{prev.name}+{c.name}")
         else:
             groups[key] = len(out)
@@ -490,7 +499,7 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
     # ---- claims (verbatim: the Claim Lock depends only on these fields) ----
     claims: list[IntentClaim] = []
     used_claim_ids: set[str] = set()
-    core_claims = _merge_split_existence(core.claims, notes)
+    core_claims = _merge_split_existence(core.claims, notes, {q.name: q.unit.strip() for q in core.quantities})
     for c in core_claims:
         predicate = f"{c.lhs.strip()} {c.op} {c.rhs.strip()}".strip() if c.op else c.lhs.strip()
         for est_name, est_symbol in estimand_rename.items():

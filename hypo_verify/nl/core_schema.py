@@ -40,6 +40,25 @@ CoreFunctionalOp = Literal[
 
 #: reserved names that only mean something when called: `d(x)/dt`, `d2(u)`, `ddx(u)`, `lap(u)`
 _CALL_ONLY_OPERATORS = frozenset({"d", "d2", "ddx", "ddy", "ddz", "lap"})
+def operator_aliases(declared: set[str] | None = None) -> dict[str, str]:
+    """For each name in `declared` (default: every operator) that collides with a call-only operator, the alias it takes
+    instead (`d2` -> `d_2`)."""
+    aliases = {}
+    for name in sorted(_CALL_ONLY_OPERATORS if declared is None else declared & _CALL_ONLY_OPERATORS):
+        alias = re.sub(r"^([a-z]+)([0-9])$", r"\1_\2", name)
+        aliases[name] = alias if alias != name else f"{name}_q"
+    return aliases
+
+
+def rename_quantities(text: str, aliases: dict[str, str]) -> str:
+    """Rewrite every non-call occurrence of the aliased names; `d2(x)` stays the operator."""
+    if not aliases:
+        return text
+    pattern = rf"(?<![A-Za-z0-9_.\\])({'|'.join(aliases)})(?![A-Za-z0-9_])(?!\s*\()"
+    return re.sub(pattern, lambda m: aliases[m.group(1)], text)
+
+
+_SAME_AS = re.compile(r"(?i)\s*\(?\s*same(?:\s+quote)?\s+as\s+([A-Za-z]\w*)\s*\)?\s*")
 _VERBATIM_KEYS = frozenset({"source_quote", "description", "problem_summary", "unit", "claim_unit", "clarification_needed"})
 
 
@@ -137,15 +156,9 @@ class IntentCore(_Wire):
         if not isinstance(data, dict) or not isinstance(data.get("quantities"), list):
             return data
         declared = {str(q.get("name")) for q in data["quantities"] if isinstance(q, dict)}
-        aliases = {}
-        for name in sorted(declared & _CALL_ONLY_OPERATORS):
-            alias = re.sub(r"^([a-z]+)([0-9])$", r"\1_\2", name)
-            alias = alias if alias != name else f"{name}_q"
-            if alias not in declared:
-                aliases[name] = alias
+        aliases = {name: alias for name, alias in operator_aliases(declared).items() if alias not in declared}
         if not aliases:
             return data
-        pattern = re.compile(rf"(?<![A-Za-z0-9_.\\])({'|'.join(aliases)})(?![A-Za-z0-9_])(?!\s*\()")
 
         def walk(value: Any, key: str = "") -> Any:
             if isinstance(value, dict):
@@ -153,7 +166,7 @@ class IntentCore(_Wire):
             if isinstance(value, list):
                 return [walk(v, key) for v in value]
             if isinstance(value, str) and key not in _VERBATIM_KEYS:
-                return pattern.sub(lambda m: aliases[m.group(1)], value)
+                return rename_quantities(value, aliases)
             return value
 
         return walk(data)
@@ -171,6 +184,20 @@ class IntentCore(_Wire):
             isinstance(q, dict) and q.get("name") in fnames and q.get("name") not in defined
             and not str(q.get("value_expr", "")).strip() and q.get("role") in ("observable", "derived", "output_metric"))]
         return data if len(kept) == len(data["quantities"]) else {**data, "quantities": kept}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _resolve_quote_back_references(cls, data: Any) -> Any:
+        """A second claim from one sentence sometimes quotes "same as claim_1": it takes the quote of the claim it names."""
+        if not isinstance(data, dict) or not isinstance(data.get("claims"), list):
+            return data
+        quotes = {str(c.get("name")): c.get("source_quote") for c in data["claims"] if isinstance(c, dict)}
+        claims = []
+        for c in data["claims"]:
+            ref = _SAME_AS.fullmatch(str(c.get("source_quote", ""))) if isinstance(c, dict) else None
+            named = str(quotes.get(ref.group(1)) or "") if ref else ""
+            claims.append({**c, "source_quote": named} if named and not _SAME_AS.fullmatch(named) else c)
+        return {**data, "claims": claims}
 
     @model_validator(mode="after")
     def _unique_names(self) -> "IntentCore":

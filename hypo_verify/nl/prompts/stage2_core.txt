@@ -63,10 +63,12 @@ RULES
 6. An equilibrium question ("is there a stable equilibrium / steady state in this box"), also when the system is
    written dX/dt = f: write each balance as form implicit_residual, lhs "0", rhs f, solve_for X; no independent_var, no
    horizon, archetype_hint FIXED_POINT. Each unknown X has role state, value_expr "" and domain_low / domain_high from the
-   stated box. The HYPOTHESIS_CLAIM has quantifier exists_domain and states the property asked; when only existence is
-   asked, it repeats the box bounds. With a range for every unknown this is target FIXED_POINT_STABILITY, also when a
-   UNIQUE equilibrium is asked (the engine proves uniqueness) and no threshold is stated: it is supported, so never answer
-   REFUSED_UNSUITABLE or EQUILIBRIUM_VALUE_CLAIM for it.
+   stated box. The engine solves the balances and proves stability and uniqueness ITSELF: write exactly one balance per
+   unknown (no solved or eliminated form, no second copy such as x_star), and never a Jacobian, trace, determinant or
+   eigenvalue quantity or claim that the user did not state. The HYPOTHESIS_CLAIM has quantifier exists_domain and states
+   the threshold the user asks about; when the question states none (only existence, stability or uniqueness), it repeats
+   the box bounds, and each such claim's source_quote is the whole question sentence, repeated in full. With a range for every unknown this is target FIXED_POINT_STABILITY, also when a UNIQUE equilibrium is
+   asked: it is supported, so never answer REFUSED_UNSUITABLE or EQUILIBRIUM_VALUE_CLAIM for it.
    A boundary question ("locate the value of p at which a requirement stops holding", fold, saddle-node, thermal
    runaway, onset): the requirement itself ("S > 0") is the HYPOTHESIS_CLAIM with quantifier boundary_threshold and a
    source_quote from the sentence that states it. The swept quantity is the ONE sweep_param with its stated domain and
