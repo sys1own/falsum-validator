@@ -295,6 +295,59 @@ def _ground_claim_source_quotes(claims, user_prompt: str, notes: list[str]) -> l
     return out
 
 
+def _same_unit(a: str, b: str) -> bool:
+    """Equal labels, or labels that parse to the same dimension, scale and offset (`Ohm` and `Ω`); unparseable never matches."""
+    a, b = a.strip() or "1", b.strip() or "1"
+    if a == b:
+        return True
+    try:
+        pa, pb = parse_unit_checked(a), parse_unit_checked(b)
+    except UnitAlgebraError:
+        return False
+    return (pa.dim, pa.scale, pa.offset, pa.kind) == (pb.dim, pb.scale, pb.offset, pb.kind)
+
+
+def _clear_mixed_claim_units(claims, notes: list[str], units: dict[str, str]) -> list:
+    """One claim carries one unit, but a conjunction may bound quantities of different units (`L_loss <= 1.03 * L_min and
+    Z_0 >= 125 Ohm`): the model names the unit of one clause and the number of another is then judged in the wrong unit.
+    When every conjunct compares a declared quantity, an absolute numeric threshold sits on a quantity whose unit is not the
+    named one, and the named unit is that of another conjunct's quantity, the claim names none: each number is read in its
+    own quantity's unit, exactly as `_merge_split_existence` does for a claim it joins. A claim that already carries the unit
+    of its thresholds, a unit that is none of the bounded quantities', and any other shape are left as written."""
+    out: list = []
+    for c in claims:
+        unit = c.claim_unit.strip()
+        if c.role != "HYPOTHESIS_CLAIM" or not unit:
+            out.append(c)
+            continue
+        text = f"{c.lhs.strip()} {c.op} {c.rhs.strip()}".strip() if c.op else c.lhs.strip()
+        try:
+            node = ast.parse(re.sub(r"(?i)\band\b", "and", text).replace("^", "**"), mode="eval").body
+        except SyntaxError:
+            out.append(c)
+            continue
+        clauses = node.values if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And) else [node]
+        bounded: list[tuple[str, bool]] = []  # (unit of the compared quantity, the other side is a bare numeric threshold)
+        for clause in clauses:
+            if not (isinstance(clause, ast.Compare) and len(clause.ops) == 1
+                    and isinstance(clause.ops[0], (ast.Gt, ast.GtE, ast.Lt, ast.LtE))):
+                break
+            sides = (clause.left, clause.comparators[0])
+            names = [x.id for x in sides if isinstance(x, ast.Name) and x.id in units]
+            if len(names) != 1:
+                break
+            other = sides[1] if isinstance(sides[0], ast.Name) and sides[0].id in units else sides[0]
+            bounded.append((units[names[0]], not any(isinstance(n, ast.Name) for n in ast.walk(other))))
+        else:
+            wrong = any(absolute and not _same_unit(u, unit) for u, absolute in bounded)
+            if wrong and any(_same_unit(u, unit) for u, _ in bounded):
+                notes.append(f"mixed_claim_units_cleared:{c.name}")
+                out.append(c.model_copy(update={"claim_unit": ""}))
+                continue
+        out.append(c)
+    return out
+
+
 def _merge_split_existence(claims, notes: list[str], units: dict[str, str]) -> list:
     """`exists x: A(x) and B(x)` split into two `exists` claims over ONE quoted sentence is strictly weaker than the question
     (each could be witnessed by a different x). Claims that share a verbatim quote, quantifier and scope are rejoined with `and`.
@@ -606,7 +659,8 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
     claims: list[IntentClaim] = []
     used_claim_ids: set[str] = set()
     grounded_claims = _ground_claim_source_quotes(core.claims, user_prompt, notes)
-    core_claims = _merge_split_existence(grounded_claims, notes, {q.name: q.unit.strip() for q in core.quantities})
+    claim_units = {q.name: q.unit.strip() for q in core.quantities}
+    core_claims = _clear_mixed_claim_units(_merge_split_existence(grounded_claims, notes, claim_units), notes, claim_units)
     for c in core_claims:
         predicate = f"{c.lhs.strip()} {c.op} {c.rhs.strip()}".strip() if c.op else c.lhs.strip()
         for est_name, est_symbol in estimand_rename.items():
