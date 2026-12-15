@@ -417,6 +417,77 @@ def _pointwise_claim(claim, name: str, target: str, mode: str, constants: set[st
     return claim.model_copy(update=update)
 
 
+def _reaches_state(name: str, states: set[str], defined: dict[str, str], depth: int = 0) -> bool:
+    """Whether the quantity `name` is, or is defined through unguarded algebra from, an ODE state."""
+    if name in states:
+        return True
+    if name not in defined or depth > 16:
+        return False
+    try:
+        tree = ast.parse(defined[name].replace("^", "**").strip(), mode="eval")
+    except SyntaxError:
+        return False
+    return any(_reaches_state(n.id, states, defined, depth + 1) for n in ast.walk(tree) if isinstance(n, ast.Name))
+
+
+def _trajectory_global_extrema(core: IntentCore, notes: list[str]) -> IntentCore:
+    """`global_max` over the swept box of a trajectory quantity IS the trajectory `max` functional under a universal claim.
+
+    For an ODE system the peak of an observable over the horizon, taken over every swept parameter value, is exactly what a
+    plain `max` / `abs_max` functional with a `forall_domain` claim asserts (`peak(theta) <= c` for all theta in the box). The
+    static `global_max` oracle cannot read a trajectory, so Stage 2 writing it that way would end in
+    `E_UNCERTIFIED_GLOBAL_EXTREMUM`. The rewrite is made only when it is an exact equivalence: the box is the whole declared
+    range of every swept parameter, the target reaches an ODE state, and each claim that reads the extremum is a universal
+    bound on the favourable side (`global_max <= c`, `global_min >= c`). A claim of the other side is an existential
+    statement, a sub-box is a different claim, and an expression that is not a declared quantity or the absolute value of
+    one is not a peak magnitude - all of those are left as written and still fail closed."""
+    if not any(f.op in GLOBAL_OPS for f in core.functionals) or not any(e.form == "ode" for e in core.equations):
+        return core
+    swept = {q.name: (_exact(q.domain_low), _exact(q.domain_high)) for q in core.quantities if q.role == "sweep_param"}
+    declared = {q.name for q in core.quantities}
+    states = {q.name for q in core.quantities if q.role == "state"}
+    defined = {e.lhs.strip(): e.rhs for e in core.equations if e.form == "algebraic_explicit" and not e.guard.strip()}
+    guarded = {e.lhs.strip() for e in core.equations if e.form == "algebraic_explicit" and e.guard.strip()}
+    rewritten: list = []
+    changed = False
+    for f in core.functionals:
+        if f.op not in GLOBAL_OPS:
+            rewritten.append(f)
+            continue
+        mode, target = GLOBAL_OPS[f.op], f.target.strip()
+        folded = _ABS_TARGET.match(target)
+        name = folded.group(1) if folded else target
+        word = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(f.name)}(?![A-Za-z0-9_])")
+        readers = [c for c in core.claims if word.search(f"{c.lhs} {c.rhs}")]
+        favourable = {"max": ("<=", "<"), "min": (">=", ">")}[mode]
+        flipped = {"<=": ">=", "<": ">", ">=": "<=", ">": "<"}
+
+        def one_sided(c) -> bool:
+            if c.role != "HYPOTHESIS_CLAIM" or c.quantifier != "forall_domain":
+                return False
+            if c.lhs.strip() == f.name and not word.search(c.rhs):
+                return c.op in favourable
+            return c.rhs.strip() == f.name and not word.search(c.lhs) and flipped.get(c.op) in favourable
+
+        try:
+            over = {b.symbol: (_exact(b.low), _exact(b.high)) for b in f.box}
+        except (ValueError, ZeroDivisionError):
+            over = {}
+        elsewhere = any(word.search(f"{e.rhs} {e.guard}") for e in core.equations) \
+            or any(word.search(g.target) for g in core.functionals if g is not f)
+        exact = (
+            name in declared and name not in guarded and over and over == swept and readers and all(one_sided(c) for c in readers)
+            and not elsewhere and _reaches_state(name, states, defined) and (mode == "max" or not folded))
+        if not exact:
+            rewritten.append(f)
+            continue
+        op = "abs_max" if folded else mode
+        rewritten.append(f.model_copy(update={"op": op, "target": name, "box": []}))
+        notes.append(f"trajectory_global_extremum_as_{op}:{f.name}")
+        changed = True
+    return core.model_copy(update={"functionals": rewritten}) if changed else core
+
+
 def _pointwise_extremum_claims(core: IntentCore, notes: list[str]) -> IntentCore:
     """`max over the box of X >= c` IS "some point has X >= c", and `max X <= c` IS "every point has X <= c" (dually for min).
 
@@ -567,6 +638,7 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
         raise AssemblyError(str(exc)) from exc
     notes.extend(comb_notes)
 
+    core = _trajectory_global_extrema(core, notes)
     core = _pointwise_extremum_claims(core, notes)
     core = _lift_linear_trajectory_targets(core, notes)
 
