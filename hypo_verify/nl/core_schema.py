@@ -23,6 +23,7 @@ from hypo_verify.nl.contracts import (
     _check_symbol_name,
     _Wire,
 )
+from hypo_verify.nl.extremum_fold import ExtremumFoldError, fold_extremum_equations
 
 CORE_SCHEMA_VERSION = "invar.intent_core.v2"
 
@@ -184,6 +185,16 @@ class IntentCore(_Wire):
             isinstance(q, dict) and q.get("name") in fnames and q.get("name") not in defined
             and not str(q.get("value_expr", "")).strip() and q.get("role") in ("observable", "derived", "output_metric"))]
         return data if len(kept) == len(data["quantities"]) else {**data, "quantities": kept}
+
+    @model_validator(mode="before")
+    @classmethod
+    def _fold_extremum_equations(cls, data: Any) -> Any:
+        """`X = global_min(T, box)` written as an equation is the functional `X`; an embedded call is hoisted to one (see
+        `nl.extremum_fold`). Runs before the placeholder drop above (before-validators run last-defined first)."""
+        try:
+            return fold_extremum_equations(data)
+        except ExtremumFoldError as exc:
+            raise ValueError(str(exc)) from exc
 
     @model_validator(mode="before")
     @classmethod
