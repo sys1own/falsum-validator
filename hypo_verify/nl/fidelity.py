@@ -536,6 +536,10 @@ def check_fidelity(
                 )
                 continue
             cl_val = _decimal(cl.number_text)
+            sci = _SCI_TAIL_RE.match(prompt, cl.end)
+            if cl_val is not None and sci is not None:
+                # `5.5 \times 10^{-6}` is one threshold: compare the product, not its mantissa
+                cl_val = cl_val.scaleb(int(sci.group(1).replace("−", "-")))
             if cl_val is not None and not re.search(r"\bP\s*\([^)]*$", prompt[:cl.start]):
                 const_vals = {
                     s.name: _decimal(s.value_expr)

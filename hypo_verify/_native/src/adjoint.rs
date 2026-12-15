@@ -78,6 +78,12 @@ impl IntervalF64 {
         Self::outward(p.iter().copied().fold(f64::INFINITY, f64::min),
                       p.iter().copied().fold(f64::NEG_INFINITY, f64::max))
     }
+    /// Exact range of |x| over the interval: endpoint selection only, so no outward rounding is needed.
+    pub fn abs(self) -> Self {
+        if self.lo >= 0.0 { self }
+        else if self.hi <= 0.0 { Self { lo: -self.hi, hi: -self.lo } }
+        else { Self { lo: 0.0, hi: self.lo.abs().max(self.hi.abs()) } }
+    }
     pub fn div(self, rhs: Self) -> Self {
         if rhs.lo <= 0.0 && rhs.hi >= 0.0 {
             return Self { lo: f64::NEG_INFINITY, hi: f64::INFINITY };
@@ -199,6 +205,7 @@ pub(crate) fn eval_interval_with_deadline(expr: &CselExpr, env: &HashMap<String,
         CselExpr::Call { func, args } => {
             if args.len() != 1 { return Err("interval functions require one argument".into()); }
             let a = eval_interval_with_deadline(&args[0], env, deadline)?;
+            if matches!(func.as_str(), "abs" | "fabs") { return Ok(a.abs()); }  // exact: the lattice range of |x|
             let (lo, hi) = match func.as_str() {
                 "exp" => (a.lo.exp(), a.hi.exp()),
                 "log" if a.lo > 0.0 => (a.lo.ln(), a.hi.ln()),
@@ -413,6 +420,12 @@ fn certificate_derivative_with_deadline(expr: &CselExpr, var: &str, deadline: Op
         // min(a, b) / max(a, b) lies in the convex hull of the gradients of a and b, which is what `hull` encloses.
         CselExpr::Call { func, args } if args.len() == 2 && (func == "min" || func == "max") => {
             call2("hull", derivative(&args[0])?, derivative(&args[1])?)
+        }
+        // |g| is Lipschitz with a kink where g = 0: every Clarke gradient of |g| is +g' (g > 0), -g' (g < 0) or lies between
+        // them (g = 0), so by Lebourg's mean value theorem it is inside hull(g', -g'). Sound across the zero crossing.
+        CselExpr::Call { func, args } if args.len() == 1 && (func == "abs" || func == "fabs") => {
+            let da = derivative(&args[0])?;
+            call2("hull", da.clone(), neg(da))
         }
         CselExpr::Call { func, args } if args.len() == 1 => {
             let a = args[0].clone(); let da = derivative(&a)?;
@@ -1478,6 +1491,62 @@ mod certificate_extension_tests {
         env.insert("x".to_string(), IntervalF64 { lo: 1.0, hi: 2.0 });
         let s = eval_interval(&c1("sin", sym()), &env).unwrap();
         assert!(s.hi >= 1.0 - 1e-15 && s.hi <= 1.0, "sin over a range containing pi/2 reaches 1: {s:?}");
+    }
+
+    fn iv(lo: f64, hi: f64) -> IntervalF64 { IntervalF64 { lo, hi } }
+
+    #[test]
+    fn interval_abs_is_the_exact_range_of_the_magnitude() {
+        let (p, n, z) = (iv(2.0, 5.0).abs(), iv(-5.0, -2.0).abs(), iv(-3.0, 7.0).abs());
+        assert_eq!((p.lo, p.hi), (2.0, 5.0));          // non-negative: unchanged
+        assert_eq!((n.lo, n.hi), (2.0, 5.0));          // non-positive: reflected
+        assert_eq!((z.lo, z.hi), (0.0, 7.0));          // straddling zero: [0, max(|a|, |b|)]
+        let z2 = iv(-9.0, 4.0).abs();
+        assert_eq!((z2.lo, z2.hi), (0.0, 9.0));
+        let t = iv(0.0, 3.0).abs();
+        assert_eq!((t.lo, t.hi), (0.0, 3.0));           // touching zero from above
+        let u = iv(-3.0, 0.0).abs();
+        assert_eq!((u.lo, u.hi), (0.0, 3.0));           // touching zero from below
+    }
+
+    #[test]
+    fn abs_and_fabs_are_evaluated_by_the_interval_evaluator_and_contain_every_point_value() {
+        let e = c1("abs", bin("-", sym(), num(1.0)));
+        for (lo, hi) in [(-3.0, -2.0), (2.0, 4.0), (-1.0, 3.0), (0.5, 1.5)] {
+            let mut env = HashMap::new();
+            env.insert("x".to_string(), iv(lo, hi));
+            let out = eval_interval(&e, &env).unwrap();
+            assert_eq!(out.lo, eval_interval(&c1("fabs", bin("-", sym(), num(1.0))), &env).unwrap().lo);
+            for k in 0..=40 {
+                let x = lo + (hi - lo) * f64::from(k) / 40.0;
+                let v = (x - 1.0).abs();
+                assert!(out.lo <= v && v <= out.hi, "|x - 1| at {x} = {v} outside [{}, {}]", out.lo, out.hi);
+            }
+        }
+    }
+
+    #[test]
+    fn abs_derivative_encloses_both_branch_slopes_across_the_kink() {
+        let d = certificate_derivative(&c1("abs", sym()), "x").unwrap();
+        for (lo, hi) in [(-2.0, -1.0), (1.0, 2.0), (-1.0, 1.0)] {
+            let mut env = HashMap::new();
+            env.insert("x".to_string(), iv(lo, hi));
+            let g = eval_interval(&d, &env).unwrap();
+            assert!(g.lo <= -1.0 && 1.0 <= g.hi, "Clarke gradient of |x| over [{lo}, {hi}] must contain -1 and +1: {g:?}");
+        }
+    }
+
+    #[test]
+    fn branch_and_bound_certifies_a_bound_through_an_abs() {
+        // refuted means node < 0 on the whole box: |x - y| - 0.5 < 0 because |x - y| <= 0.4 over [0, 0.4]^2
+        let gap = || c1("abs", bin("-", CselExpr::Symbol { name: "x0".into() }, CselExpr::Symbol { name: "x1".into() }));
+        let json = serde_json::to_string(&bin("-", gap(), num(0.5))).unwrap();
+        let r = branch_and_bound_refute_budget(&json, &[0.0, 0.0], &[0.4, 0.4], 0.0, 4096, 20_000).unwrap();
+        assert!(r.refuted && !r.budget_exhausted, "{r:?}");
+        // |x - y| reaches 0.4 > 0.3 inside the box, so |x - y| - 0.3 < 0 is false there and must never be reported refuted
+        let json = serde_json::to_string(&bin("-", gap(), num(0.3))).unwrap();
+        let r = branch_and_bound_refute_budget(&json, &[0.0, 0.0], &[0.4, 0.4], 0.0, 4096, 20_000).unwrap();
+        assert!(!r.refuted, "{r:?}");
     }
 
     #[test]

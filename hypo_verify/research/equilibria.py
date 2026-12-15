@@ -263,6 +263,12 @@ def _stability(report: dict, is_map: bool) -> tuple[str, str, float | None]:
     trace = iv(" + ".join(f"j{i}_{i}" for i in range(n)))
     if trace.lo > 0:  # the eigenvalues sum to a positive number
         return "UNSTABLE", "INTERVAL_POSITIVE_TRACE", trace.lo / n
+    negative = [d["hi"] for d in certificate.get("hurwitz_determinants") or [] if d["hi"] < 0]
+    if negative:
+        # Hurwitz: asymptotic stability needs EVERY leading determinant of the characteristic polynomial strictly positive. One
+        # whose outward-rounded enclosure is strictly negative over the whole root box (for n = 3, a1*a2 - a3 < 0) rules it out.
+        # An enclosure that straddles zero proves nothing and falls through to UNKNOWN.
+        return "UNSTABLE", "INTERVAL_ROUTH_HURWITZ_UNSTABLE", -max(negative)
     if n <= 4:
         def determinant(rows, columns) -> str:
             if len(rows) == 1:
@@ -458,7 +464,11 @@ def certify_fixed_point(ihcg: IhcgGraph, fidelity: FidelityAudit, *, unique: boo
             harmless, boxes, excluded = _excluded_everywhere(system)
         if not harmless:
             # the residual coupling is reported so the certificate names the real reason, not a missing sensitivity
-            return refused("NO_CERTIFIED_STABLE_EQUILIBRIUM_AND_ABSENCE_NOT_PROVEN", _residual_coupling(system))
+            refusal = refused("NO_CERTIFIED_STABLE_EQUILIBRIUM_AND_ABSENCE_NOT_PROVEN", _residual_coupling(system))
+            # A Krawczyk-certified root inside the box is a model point of the contract (it is not a verdict): carrying it lets the
+            # contract audit see that the claim box and the residual equations are satisfiable without trusting a nominal run.
+            inside = next((report for report in roots if _inside(system, report)), None)
+            return EquilibriumDecision(refusal.positive, None, refusal.identifiability, inside, None)
         audit = _residual_coupling(system)
         certificate = FalsificationCertificate(
             mode="FIXED_POINT_EXHAUSTIVE_ENCLOSURE", ihcg_digest=ihcg.h_ihcg, epsilon_total=fidelity.epsilon_total,

@@ -598,8 +598,10 @@ def _lift_linear_trajectory_targets(core: IntentCore, notes: list[str]) -> Inten
     # `max_t A(t)` with `A = abs(D)` is `max_t |D(t)|`, the peak magnitude of `D` (an exact identity, as `_ABS_TARGET`)
     functionals = []
     for f in core.functionals:
-        folded = _ABS_TARGET.match(defined[f.target.strip()].rhs) if f.op == "max" and f.target.strip() in defined else None
+        folded = _ABS_TARGET.match(defined[f.target.strip()].rhs) if f.op in ("max", "abs_max") and f.target.strip() in defined else None
         functionals.append(f.model_copy(update={"op": "abs_max", "target": folded.group(1)}) if folded else f)
+        if folded:
+            notes.append(f"abs_observable_folded:{f.name}")
     lifted: dict[str, tuple[CoreEquation, str]] = {}
     for f in functionals:
         name = f.target.strip()
@@ -616,7 +618,25 @@ def _lift_linear_trajectory_targets(core: IntentCore, notes: list[str]) -> Inten
         rate = CoreEquation(name=f"d_{name}", form="ode", lhs=f"d({name})/dt", rhs=rhs, solve_for="", guard="", origin="derived")
         lifted[name] = (rate, repr(float(initial)))
     if not lifted:
-        return core
+        # the fold alone is the whole rewrite when the peaked quantity is already a state (`A = abs(x)`, `max_t A` -> `abs_max x`)
+        if functionals == list(core.functionals):
+            return core
+        # the folded observable has no reader left unless a claim, an equation or another functional still names it
+        orphans = set()
+        for before, after in zip(core.functionals, functionals):
+            name = before.target.strip()
+            if before is after or name not in defined:
+                continue
+            word = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])")
+            read = (any(word.search(f"{e.rhs} {e.guard}") for e in core.equations if e.lhs.strip() != name)
+                    or any(word.search(g.target) for g in functionals) or any(word.search(f"{cl.lhs} {cl.rhs}") for cl in core.claims))
+            if not read:
+                orphans.add(name)
+        if not orphans:
+            return core.model_copy(update={"functionals": functionals})
+        return core.model_copy(update={
+            "functionals": functionals, "quantities": [q for q in core.quantities if q.name not in orphans],
+            "equations": [e for e in core.equations if not (e.lhs.strip() in orphans and e.form == "algebraic_explicit")]})
     quantities = [q.model_copy(update={"role": "state", "value_expr": lifted[q.name][1]}) if q.name in lifted else q
                   for q in core.quantities]
     equations = [e for e in core.equations if e.lhs.strip() not in lifted or e.form != "algebraic_explicit"]

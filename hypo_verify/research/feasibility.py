@@ -583,6 +583,85 @@ _BOUNDARY_RATIONALE = (
 )
 
 
+# -- derived extrema: a symbol the request itself defines as the global max/min of an expression over a bounded box ----------
+
+_EXTREMUM_DEFINITION = re.compile(
+    r"(?P<sym>\$[^$]+\$|\b[A-Za-z][A-Za-z0-9_]*)\s+(?:be|denotes?|is|represents?)\s+the\s+(?:certified\s+|overall\s+)?"
+    r"(?:global\s+|overall\s+)?(?P<mode>maximum|minimum|max|min)(?:\s+value)?\s+of\s+(?P<target>\$[^$]+\$|\b[A-Za-z][A-Za-z0-9_]*)"
+    r"\s+(?:over|across|on|within)\s+(?P<box>.*?)(?:[.?](?:\s|$)|$)", re.I | re.S)
+_BOUNDED_INTERVAL = re.compile(r"\[[^\[\]]*\d[^\[\]]*,[^\[\]]*\d[^\[\]]*\]")
+_LATEX_WORDS = frozenset({"text", "mathrm", "mathbf", "mathit", "operatorname", "left", "right"})
+_EXTREMUM_WORD = re.compile(r"\b(?:max(?:imum)?|min(?:imum)?|extrem\w*|optim\w*|supremum|infimum)\b", re.I)
+
+
+def _symbol_chunks(latex: str) -> list[str]:
+    r"""``P_{\text{net},\max}`` -> ``["p", "net", "max"]``: the alphanumeric parts of a symbol, typesetting commands dropped."""
+    return [c for c in re.findall(r"[a-z0-9]+", latex.replace("$", "").lower()) if c not in _LATEX_WORDS]
+
+
+def _symbol_pattern(chunks: list[str]) -> "re.Pattern[str]":
+    parts = [re.escape(c) + ("(?:imum)?" if c in ("max", "min") else "") for c in chunks]
+    return re.compile(r"(?<![a-z0-9])" + r"[\s_{},\\^]*".join(parts) + r"(?![a-z0-9])", re.I)
+
+
+def derived_extremum_symbols(question: str) -> list[tuple[str, str, str]]:
+    """``(symbol, mode, target)`` for every symbol the request defines as the global max/min of ``target`` over a bounded box.
+
+    The box must state at least one finite ``[low, high]`` interval (one searched quantity or several), so a value defined
+    over an unbounded or unstated range is never treated as derivable."""
+    found: list[tuple[str, str, str]] = []
+    for match in _EXTREMUM_DEFINITION.finditer(question or ""):
+        if _BOUNDED_INTERVAL.search(match["box"]) and len(_symbol_chunks(match["sym"])) >= 1 and len("".join(_symbol_chunks(match["sym"]))) >= 2:
+            found.append((match["sym"], "global_max" if match["mode"].lower().startswith("max") else "global_min", match["target"]))
+    return found
+
+
+def _names_derived_extremum(item: str, derived: list[tuple[str, str, str]]) -> bool:
+    item = re.sub(r"\\(?:" + "|".join(sorted(_LATEX_WORDS)) + r")(?![A-Za-z])", "", item)  # `\text{net}` reads as `net`
+    for symbol, _mode, target in derived:
+        if _symbol_pattern(_symbol_chunks(symbol)).search(item):
+            return True
+        target_chunks = _symbol_chunks(target)
+        if target_chunks and "".join(target_chunks) and _symbol_pattern(target_chunks).search(item) and _EXTREMUM_WORD.search(item):
+            return True  # "the maximum value of P_net": the extremum of the very quantity the request defines
+    return False
+
+
+def resolve_derived_extremum_inputs(question: str, assessment: FeasibilityAssessment) -> FeasibilityAssessment:
+    """A symbol the request defines as the global max/min of an expression over bounded swept quantities is derived by the engine
+    (``PARAM_SWEEP_GLOBAL_EXTREMUM``), never a missing numerical input.
+
+    Only the clarification items that name such a symbol are cleared. Every other missing item still asks the user, and an
+    extremum defined over no stated finite box is left untouched, so a genuinely omitted parameter or domain interval is unchanged."""
+    if assessment.verdict != FeasibilityVerdict.NEEDS_CLARIFICATION or assessment.unsupported_class:
+        return assessment
+    manifest = get_manifest()
+    spec = manifest.target("PARAM_SWEEP_GLOBAL_EXTREMUM")
+    if spec is None or _active_nl_path() not in spec.nl_paths:
+        return assessment
+    if assessment.matched_target_id and not str(assessment.matched_target_id).startswith("PARAM_SWEEP"):
+        return assessment
+    derived = derived_extremum_symbols(question)
+    if not derived:
+        return assessment
+    keep = lambda items: [i for i in items if not _names_derived_extremum(i, derived)]  # noqa: E731
+    # The missing inputs are the model's statement of what is absent; its questions are only their wording.
+    asked = assessment.missing_required_inputs or [*assessment.questions, *assessment.missing_fields]
+    remaining = keep(asked)
+    if not asked or len(remaining) == len(asked):
+        return assessment  # nothing names a derived extremum: the clarification stands as asked
+    if remaining:
+        return assessment.model_copy(update={"missing_required_inputs": keep(assessment.missing_required_inputs),
+                                             "questions": keep(assessment.questions), "missing_fields": keep(assessment.missing_fields)})
+    names = ", ".join(sorted({d[0].strip("$") for d in derived}))
+    return assessment.model_copy(update={
+        "verdict": FeasibilityVerdict.OPTIMAL_DIRECT, "matched_target_id": "PARAM_SWEEP_GLOBAL_EXTREMUM",
+        "missing_required_inputs": [], "questions": [], "missing_fields": [],
+        "rationale": truncate_at_sentence(
+            f"{names} is defined by the request as a global extremum over a bounded box: the engine derives it as a certified "
+            f"global_max/global_min functional, so no numerical value is missing.", 1200)})
+
+
 def _route_boundary_question(question: str, assessment: FeasibilityAssessment) -> FeasibilityAssessment:
     """The wording of a boundary-discovery question decides its target; a model's refusal or question still stands."""
     from ..nl.fidelity import asks_boundary_discovery
@@ -639,8 +718,8 @@ async def evaluate_research_feasibility(
                             matched_target_id="FIXED_POINT_STABILITY",
                             assessed_by=llm_assessment.assessed_by,
                         )
-                    return _route_boundary_question(
-                        question, override_refusal_for_computational_benchmark(question, llm_assessment))
+                    return _route_boundary_question(question, resolve_derived_extremum_inputs(
+                        question, override_refusal_for_computational_benchmark(question, llm_assessment)))
         except Exception:  # noqa: BLE001 - offline heuristic stands on LLM failure
             pass
     return heuristic

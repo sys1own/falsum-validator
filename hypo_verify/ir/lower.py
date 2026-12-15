@@ -873,7 +873,14 @@ def sciir_to_research_blueprint(
             domain[s.name] = [lo, hi]
             init_v = float(s.initial_or_default)
             if not lo <= init_v <= hi:
-                init_v = lo if s.role == SlotRole.INDEPENDENT_VAR else 0.5 * (lo + hi)
+                if s.role == SlotRole.INDEPENDENT_VAR and ir.archetype.value == "ODE_PDE":
+                    # A claim interval on the clock (`t in [5, 10]`) is a WINDOW of the claim, not where the integration starts:
+                    # the initial conditions hold at the declared start, and a clock moved to the window's edge would gate the
+                    # window on the wrong physical times (the transient instead of the post-transient). Widen the stated
+                    # domain to cover the declared start; the horizon and the window gate stay as the form declared them.
+                    domain[s.name] = [min(lo, init_v), max(hi, init_v)]
+                else:
+                    init_v = lo if s.role == SlotRole.INDEPENDENT_VAR else 0.5 * (lo + hi)
         elif s.domain is not None:
             lo, hi = float(s.domain.lo), float(s.domain.hi)
             if lo > hi:

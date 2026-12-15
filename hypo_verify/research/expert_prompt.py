@@ -21,6 +21,7 @@ from .feasibility import (
     format_advisory_hint,
     is_computational_dynamical_benchmark,
     override_refusal_for_computational_benchmark,
+    resolve_derived_extremum_inputs,
 )
 
 _THINK_BLOCK = re.compile(r"<think>.*?</think>", re.S | re.I)
@@ -137,6 +138,20 @@ async def _generate_expert_research_prompt(
         return {"feasibility": heuristic, "expert_prompt": text[:8000], "source": "llm_text"}
     feasibility = _assessment_from_llm(data.get("feasibility") or {}) or heuristic
     expert_prompt = str(data.get("expert_prompt") or "").strip()
+    asked = feasibility
+    feasibility = resolve_derived_extremum_inputs(question, feasibility)
+    if feasibility is not asked and not expert_prompt and not _is_refusal(feasibility) and (
+            str(getattr(feasibility.verdict, "value", feasibility.verdict)).upper() != "NEEDS_CLARIFICATION"):
+        # The request defines the extremum itself, so nothing is missing; the planner only left the brief empty because it asked.
+        rescue = (prompt + "\n\nIMPORTANT OVERRIDE: every symbol the request defines as a global maximum or minimum over a bounded box "
+                  "is derived by the engine (PARAM_SWEEP_GLOBAL_EXTREMUM), so no numerical value is missing. The verdict is "
+                  "OPTIMAL_DIRECT: emit the complete expert_prompt.")
+        with llm_call_context("expert_prompt_derived_extremum", attempt=2):
+            raw2 = await llm_complete(rescue)
+        data2 = _extract_json(clean_prompt_text(raw2))
+        expert_prompt = str(data2.get("expert_prompt") or "").strip() if isinstance(data2, dict) else ""
+        if not expert_prompt:
+            feasibility = asked  # no brief to run: the original clarification stands
     feasibility = _with_brief_target(feasibility, expert_prompt)
     if _is_refusal(feasibility):
         if getattr(feasibility, "unsupported_class", None) or not is_computational_dynamical_benchmark(question):

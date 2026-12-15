@@ -42,6 +42,8 @@ _QUANT_PHRASE_RE = re.compile(
     re.IGNORECASE,
 )
 _NUM_TOKEN_RE = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
+# Scientific notation typeset as a product (`5.5 \times 10^{-6}`, `5.5 × 10^-6`): one literal whose value is mantissa * 10^exponent.
+_SCI_TAIL = re.compile(r"\s*(?:\\times|\\cdot|×|⋅|\*|x)\s*10\s*\^\s*\{?\s*([+\-−]?\d+)\s*\}?")
 
 
 class QuantitativeClause(BaseModel):
@@ -66,6 +68,20 @@ def _decimal(text: str) -> Decimal | None:
         return Decimal(str(text).replace("−", "-").strip())
     except Exception:  # noqa: BLE001 - fail closed: a numeral that is not a number grounds nothing
         return None
+
+
+def _scientific_products(quote: str, matches: "tuple[re.Match[str], ...]") -> "set[Decimal]":
+    """The exact value of every ``mantissa \\times 10^{exponent}`` literal the quote writes; only the exact product is added."""
+    products: set[Decimal] = set()
+    for match in matches:
+        tail = _SCI_TAIL.match(quote, match.end())
+        mantissa = _decimal(match[0])
+        if tail is None or mantissa is None:
+            continue
+        exponent = int(tail[1].replace("−", "-"))
+        if abs(exponent) <= 300:
+            products.add(mantissa.scaleb(exponent))
+    return products
 
 
 def collapse_exact_decimal_ratios(expression: str) -> str:
@@ -104,6 +120,7 @@ def bind_obligation_provenance(prompt: str, obligation: dict, *, question_kind: 
     quote_matches = tuple(_NUMBER.finditer(quote))
     quote_numbers = {match[0] for match in quote_matches}
     quote_values = {_decimal(text) for text in quote_numbers} - {None}
+    quote_values |= _scientific_products(quote, quote_matches)
     threshold_values = {_decimal(text) for text in provenance.thresholds}
     expression = collapse_exact_decimal_ratios(str(obligation.get("expression") or ""))
     expression_numbers = {
