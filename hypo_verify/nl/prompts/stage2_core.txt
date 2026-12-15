@@ -36,7 +36,8 @@ RULES
    whole-horizon one. The maximum or minimum of a declared quantity over a parameter box uses op global_max or
    global_min with target = that quantity (defined by explicit equations), box = one {symbol, low, high} per searched
    quantity, and the claim refers to the functional's name (for example "P_L >= 0.80 * P_Lmax"); the functional is
-   read only by claims, never by an equation. A probability uses op prob_exceed with target = an expression of
+   read only by claims, never by an equation: do not write the extremum as an equation (no "P_Lmax = global_max(...)"),
+   and keep a comparison against it inside the claim ("L <= 1.03 * L_min"), never through a ratio equation. A probability uses op prob_exceed with target = an expression of
    random_var quantities and level = an exact number: it is P(target > level) over the draws, with no window and no box
    ("P(C2 > C1)" is target "C2 - C1", level "0"; the target uses ONLY declared quantity names, so write the difference inline and
    never invent a name for it). A claim about probabilities refers ONLY to prob_exceed functionals

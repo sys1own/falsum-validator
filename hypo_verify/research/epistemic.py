@@ -385,6 +385,11 @@ def evaluate_execution(blueprint, graph, evidence, *, executable_digest, vault, 
         decision = m.RouteDecision(action="TERMINATE_INCONCLUSIVE", reason=positive.failure_reason if positive else None)
     if action == "RUN_MODE1_FALSIFICATION_CERTIFIER":
         proof = run_mode1_deductive_falsification(graph, fidelity=fidelity)
+        if (not proof.passed and proof.failure_reason == "SYMBOLIC_ENCODING_UNSUPPORTED" and graph.quantifier_mode == "EXISTS"
+                and evidence.margin_spec is not None):
+            # The SMT translation has no exact encoding for a transcendental model, but the native interval enclosure does; for an
+            # existence claim that refutation is complete over the whole box and carries its own certificate, so it may stand in.
+            proof = run_mode2b_exhaustive_refutation(graph, evidence.margin_spec, fidelity)
     elif action == "RUN_MODE2A_COUNTEREXAMPLE_CERTIFIER" and evidence.theta_star is not None:
         proof = run_mode2a_counterexample_falsification(graph, evidence.theta_star, evaluation, fidelity)
     elif action == "RUN_MODE2B_EXHAUSTIVE_REFUTATION":

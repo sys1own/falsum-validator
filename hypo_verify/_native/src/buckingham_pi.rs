@@ -644,6 +644,40 @@ impl Value {
                     bounds,
                 })
             }
+            "min" | "max" => {
+                // Positively homogeneous of degree one (max(la, lb) = l max(a, b) for l > 0), hence unit-covariant when
+                // both arguments share one SI dimension D; the result carries D. A literal zero adopts the other
+                // argument's dimension exactly as in `+`; any other mismatch fails closed.
+                need(2)?;
+                let (a, b) = (&args[0], &args[1]);
+                let (a_zero, b_zero) = (a.form.0.is_empty(), b.form.0.is_empty());
+                if !a_zero && !b_zero && a.dimension != b.dimension {
+                    return Err(format!("inhomogeneous dimensional {op}"));
+                }
+                let dimension = if a_zero { b.dimension.clone() } else { a.dimension.clone() };
+                let is_max = op == "max";
+                let bounds = match (a.bounds, b.bounds) {
+                    (Some((a0, a1)), Some((b0, b1))) => Some(if is_max {
+                        (a0.max(b0), a1.max(b1))
+                    } else {
+                        (a0.min(b0), a1.min(b1))
+                    }),
+                    _ => None,
+                };
+                let mut value = Self::scalar(Polynomial::atom(format!(
+                    "({op} {} {})",
+                    a.form.text(),
+                    b.form.text()
+                )));
+                value.dimension = dimension;
+                value.positive = if is_max {
+                    a.positive || b.positive
+                } else {
+                    a.positive && b.positive
+                } || bounds.map_or(false, |(lo, _)| lo > 0.0);
+                value.bounds = bounds;
+                Ok(value)
+            }
             _ => {
                 if args
                     .iter()
@@ -668,6 +702,10 @@ impl Value {
                         .join(" ")
                 )));
                 value.positive = matches!(op, "safe_exp" | "logistic_sigmoid");
+                // ln(x) > 0 exactly when x > 1: a domain-proven argument above one makes the logarithm a legal denominator.
+                if op == "safe_log" && args.len() == 1 {
+                    value.positive = args[0].bounds.map_or(false, |(lo, hi)| lo > 1.0 && hi.is_finite());
+                }
                 Ok(value)
             }
         }
@@ -1342,6 +1380,49 @@ mod tests {
         for expression in ["(- y (/ 1 (+ r (^ x 3))))", "(- y (/ 1 (sqrt (+ (^ x 2) (^ x 4)))))", "(- y (/ 1 (^ x 2)))",
                            "(- y (/ 1 (- r (^ x 2))))"] {
             assert!(check(expression).is_err(), "{expression}");
+        }
+    }
+
+    fn typed(dim: [i8; 7], domain: Option<[f64; 2]>) -> CanonicalSymbol {
+        CanonicalSymbol { role: WireRole::ControlParam, si_dim: dim, semantic_tag: 0, unit_scale: [1, 1], positive: false, domain }
+    }
+
+    #[test]
+    fn min_max_clamp_are_unit_covariant_only_on_one_shared_dimension() {
+        let amp = [0, 0, 0, 1, 0, 0, 0];
+        let volt = [1, 2, -3, -1, 0, 0, 0];
+        let symbols = BTreeMap::from([
+            ("i_cmd".into(), typed(amp, Some([-5.0, 12.5]))), ("i_min".into(), typed(amp, None)), ("i_max".into(), typed(amp, None)),
+            ("v_oc".into(), typed(volt, Some([3.0, 4.25]))), ("k".into(), typed([0; 7], None)),
+        ]);
+        let check = |expr: &str| canonical_system(&[TaggedCselEq { expr: expr.into(), symbols: symbols.clone() }], 64);
+        // clamp(x, lo, hi) lowers to min(max(x, lo), hi): every argument shares the dimension of x
+        for good in ["(- (min (max i_cmd i_min) i_max) i_max)", "(- (max i_cmd i_min) i_min)", "(- (max i_cmd 0) i_min)"] {
+            let r = check(good);
+            assert!(r.is_ok(), "{good}: {:?}", r.err());
+        }
+        // a mismatched pair (A with V, an ampere with a bare number) can not be compared: fail closed
+        for bad in ["(- (max v_oc i_max) i_max)", "(- (min (max i_cmd v_oc) i_max) i_max)", "(- (min i_cmd i_max) v_oc)",
+                    "(- (max i_cmd 1) i_min)"] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
+        // genuinely non-homogeneous functions keep requiring a dimensionless argument
+        for bad in ["(safe_exp v_oc)", "(safe_log i_max)", "(safe_tanh i_cmd)"] {
+            assert!(check(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_logarithm_of_a_domain_proven_argument_above_one_is_a_nonzero_denominator() {
+        let check = |lo: f64, text: &str| {
+            let symbols = BTreeMap::from([("r".into(), typed([0; 7], Some([lo, 12.0]))), ("y".into(), typed([0; 7], None))]);
+            canonical_system(&[TaggedCselEq { expr: text.into(), symbols }], 64)
+        };
+        for text in ["(- y (/ 1 (log r)))"] {
+            assert!(check(1.5, text).is_ok(), "{text}: {:?}", check(1.5, text).err());
+            // log(1) = 0 and log of anything below one is not positive: the denominator may vanish
+            assert!(check(1.0, text).is_err(), "{text} lo=1");
+            assert!(check(0.5, text).is_err(), "{text} lo=0.5");
         }
     }
 

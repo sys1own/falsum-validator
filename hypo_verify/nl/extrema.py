@@ -52,8 +52,11 @@ class BoundExtremum:
     box: tuple[tuple[str, float, float], ...]
 
 
-_SAFE_CALLS = {"sqrt": sp.sqrt, "exp": sp.exp, "ln": sp.log, "log": sp.log, "sin": sp.sin, "cos": sp.cos, "tan": sp.tan,
-               "tanh": sp.tanh, "erf": sp.erf, "abs": sp.Abs}
+_SAFE_CALLS = {"sqrt": sp.sqrt, "exp": sp.exp, "ln": sp.log, "log": sp.log, "log10": lambda x: sp.log(x, 10), "sin": sp.sin,
+               "cos": sp.cos, "tan": sp.tan, "tanh": sp.tanh, "erf": sp.erf, "abs": sp.Abs}
+#: Mathematical constants an expression may name without declaring them (a declared quantity of the same name wins).
+_CONSTANTS = {"pi": sp.pi}
+_PI_LITERAL = "3.141592653589793"
 
 
 def _to_sympy(text: str, names: Mapping[str, sp.Symbol]) -> sp.Expr:
@@ -63,6 +66,8 @@ def _to_sympy(text: str, names: Mapping[str, sp.Symbol]) -> sp.Expr:
             return sp.Rational(str(node.value))
         if isinstance(node, ast.Name) and node.id in names:
             return names[node.id]
+        if isinstance(node, ast.Name) and node.id in _CONSTANTS:
+            return _CONSTANTS[node.id]
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
             return -walk(node.operand) if isinstance(node.op, ast.USub) else walk(node.operand)
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow)):
@@ -186,7 +191,8 @@ def bind_global_functional(core: IntentCore, f: CoreFunctional, predicates: Sequ
         raise ExtremumError(f"E_UNCERTIFIED_GLOBAL_EXTREMUM: the target does not depend on exactly the box symbols (uses {sorted(used)})")
     centre = expr.subs({sp.Symbol(n): (lo + hi) / 2 for n, (lo, hi) in box.items()})
     scale = abs(float(sp.N(centre))) if centre.is_number and sp.N(centre).is_finite else 1.0
-    text = sp.sstr(expr)
+    # The oracle reads numeric literals only; pi is a correctly rounded double (error far below the bracket tolerance).
+    text = re.sub(r"(?<![A-Za-z0-9_])pi(?![A-Za-z0-9_])", _PI_LITERAL, sp.sstr(expr))
     try:
         result = _ORACLE(text, box, mode=mode, abs_tol=1e-7 * max(1.0, scale))
     except ValueError as exc:
