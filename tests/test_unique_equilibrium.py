@@ -30,17 +30,18 @@ ONE_ROOT = "a - x"
 
 
 @pytest.mark.serial
-@pytest.mark.parametrize("wording, balance, verified", [
-    ("a unique stable equilibrium", BISTABLE, False),
-    ("exactly one stable equilibrium", BISTABLE, False),
-    ("a stable equilibrium", BISTABLE, True),
-    ("a unique stable equilibrium", ONE_ROOT, True),
+@pytest.mark.parametrize("wording, balance, verdict", [
+    ("a unique stable equilibrium", BISTABLE, "VERIFIED_FALSIFICATION"),     # roots 1, 2, 3: two disjoint certified boxes refute it
+    ("exactly one stable equilibrium", BISTABLE, "VERIFIED_FALSIFICATION"),
+    ("a stable equilibrium", BISTABLE, "VERIFIED_DISCOVERY"),                # existence alone does not ask for uniqueness
+    ("a unique stable equilibrium", ONE_ROOT, "VERIFIED_DISCOVERY"),
 ])
-def test_uniqueness_is_proven_before_it_is_certified(wording, balance, verified):
+def test_uniqueness_is_proven_before_it_is_certified_and_refuted_by_two_certified_roots(wording, balance, verdict):
     result = _run(wording, balance)
-    assert (result.epistemic_verdict == "VERIFIED_DISCOVERY") is verified, result.epistemic_verdict
-    if not verified:
-        assert result.meaningfulness_certificate.positive_certificate.failure_reason == "UNIQUE_EQUILIBRIUM_NOT_PROVEN"
+    assert result.epistemic_verdict == verdict, result.epistemic_verdict
+    if verdict == "VERIFIED_FALSIFICATION":
+        assert result.meaningfulness_certificate.falsification_certificate.mode == "FIXED_POINT_MULTIPLE_ROOTS"
+        assert len(result.meaningfulness_certificate.falsification_certificate.equilibria) >= 2
 
 
 def test_uniqueness_wording():

@@ -13,6 +13,7 @@ import copy
 import itertools
 import json
 import math
+import re
 import time
 from fractions import Fraction
 from types import MappingProxyType
@@ -25,7 +26,8 @@ from . import meaningfulness as m
 from .extractor import ReferenceRegistry as LEGACY_REFERENCE_REGISTRY, parse_equation
 
 
-VaultClass = Literal["NOVEL_FIRST_IN_VAULT", "NOVEL_INDEPENDENT", "EXACT_ALGEBRAIC_DUPLICATE", "VALID_DOMAIN_EXTENSION", "VALID_BOUND_SHARPENING", "VALID_COUPLED_EXTENSION", "VALID_REFUTATION_OF_PRIOR"]
+VaultClass = Literal["NOVEL_FIRST_IN_VAULT", "NOVEL_INDEPENDENT", "EXACT_ALGEBRAIC_DUPLICATE", "VALID_DOMAIN_EXTENSION", "VALID_BOUND_SHARPENING", "VALID_COUPLED_EXTENSION", "VALID_REFUTATION_OF_PRIOR",
+                    "UNRESOLVED_PRIOR_RELATION", "UNCOUPLED_MODEL_SUBSTITUTION"]
 
 
 class CanonicalizationError(ValueError):
@@ -814,6 +816,11 @@ def si_error_budgets(ihcg,epsilon_disc,epsilon_total):
     return converted
 
 
+def _claim_is_informative(cds: CdsTriplet) -> bool:
+    """True when some canonical claim predicate still constrains a Pi coordinate."""
+    return any(re.search(r"\bpi\d+\b", expression) for expression in cds.canonical_claim_expressions)
+
+
 def check_intra_vault_uniqueness(candidate_cds: CdsTriplet, ihcg: m.IhcgGraph, verdict: m.EpistemicVerdict,
                                 vault_entries: Sequence[VaultEntry], *, epsilon_disc: float, epsilon_total: float,
                                 active_audit: m.IdentifiabilityAudit | None = None, significance_audit: m.SignificanceAudit | None = None,
@@ -879,15 +886,18 @@ def check_intra_vault_uniqueness(candidate_cds: CdsTriplet, ihcg: m.IhcgGraph, v
         if compared_run_id is not None and compared_run_id in {e.run_id for e in entries}:
             if active_audit and active_audit.coupling_passed and significance_audit and significance_audit.passed:
                 return VaultUniquenessAudit(passed=True, vault_class="VALID_COUPLED_EXTENSION", related_run_id=f"@research:{compared_run_id}", lineage_edge="coupled_extension_of")
-            return VaultUniquenessAudit(passed=False, failure_reason="ACTIVE_COUPLING_AND_PRIOR_BASELINE_SIGNIFICANCE_REQUIRED")
+            return VaultUniquenessAudit(passed=False, vault_class="UNCOUPLED_MODEL_SUBSTITUTION", failure_reason="ACTIVE_COUPLING_AND_PRIOR_BASELINE_SIGNIFICANCE_REQUIRED")
         # ARCH-003 (BUG-008): A model whose canonical family does not exist in the Vault
         # is NOVEL_INDEPENDENT if its claim is also distinct from existing vault entries;
         # if it reuses an existing entry's exact claim_hash over a swapped model without
         # active coupling + baseline significance, reject as uncoupled model substitution.
-        if any(entry.cds.canonical_claim == candidate_cds.canonical_claim for entry in entries):
-            return VaultUniquenessAudit(passed=False, failure_reason="ACTIVE_COUPLING_AND_PRIOR_BASELINE_SIGNIFICANCE_REQUIRED")
+        # A claim whose normal form mentions no Pi coordinate (every quantity it compares collapsed onto the repeating set,
+        # e.g. `1 >= 0`) is the same string for unrelated models, so its equality identifies nothing.
+        if _claim_is_informative(candidate_cds) and any(entry.cds.canonical_claim == candidate_cds.canonical_claim for entry in entries):
+            return VaultUniquenessAudit(passed=False, vault_class="UNCOUPLED_MODEL_SUBSTITUTION", failure_reason="ACTIVE_COUPLING_AND_PRIOR_BASELINE_SIGNIFICANCE_REQUIRED")
         return VaultUniquenessAudit(passed=True, vault_class="NOVEL_INDEPENDENT")
-    return VaultUniquenessAudit(passed=False, failure_reason="PI_DOMAIN_OR_STRICT_STRENGTHENING_UNPROVEN" if unresolved else "NOVELTY_UNPROVEN")
+    return VaultUniquenessAudit(passed=False, vault_class="UNRESOLVED_PRIOR_RELATION",
+                                failure_reason="PI_DOMAIN_OR_STRICT_STRENGTHENING_UNPROVEN" if unresolved else "NOVELTY_UNPROVEN")
 
 
 def reference_fingerprint(

@@ -13,6 +13,7 @@ from typing import Any, Dict, List, Tuple
 
 from ..latex_normalizer import format_contract_constraint_math, normalize_report_latex
 from ..schemas.research import ResearchBlueprint, SimulationResult
+from .typography import math_inline, pretty_unit
 
 
 _TITLE_TAIL_WORDS = frozenset({
@@ -201,7 +202,7 @@ def _number(value) -> str:
 def _values(table, units) -> str:
     """``x = 1.2 m, y = ...`` with each name's SI unit when the model declares one."""
     units = units or {}
-    return ", ".join(f"`{k}` = {_number(v)}" + (f" {units[k]}" if units.get(k) not in (None, "", "1") else "")
+    return ", ".join(f"`{k}` = {_number(v)}" + (f" {pretty_unit(units[k])}" if units.get(k) not in (None, "", "1") else "")
                      for k, v in sorted((table or {}).items())) or "n/a"
 
 
@@ -237,6 +238,13 @@ def proof_lines(certificate, units=None) -> list:
             holds = {True: "holds", False: "is violated", None: "is undecided"}[root.get("claim_holds")]
             lines.append(f"- Root {_ranges(root.get('box'))}: {root.get('stability')} (`{root.get('method')}`), claim {holds}")
         return lines
+    if mode == "FIXED_POINT_MULTIPLE_ROOTS":
+        lines = [f"**Proof mode:** `{mode}` - the question asks for a unique equilibrium, and Krawczyk certifies "
+                 f"{len(refutation.equilibria)} pairwise-disjoint boxes inside the state box, each holding exactly one equilibrium."]
+        for index, root in enumerate(refutation.equilibria, 1):
+            lines.append(f"- Equilibrium box X{index}: {_ranges(root.get('box'))} ({str(root.get('stability')).lower()}, `{root.get('method')}`)")
+        lines.append("- The boxes share no point, so the equilibrium is not unique.")
+        return lines
     if positive is None:
         return []
     lines = [f"**Proof mode:** `{positive.mode}` (deterministic formal certification)"
@@ -247,7 +255,7 @@ def proof_lines(certificate, units=None) -> list:
         lines += [f"- **Model consistency:** `{positive.model_consistency_status}` before refuting the negated claim",
                   f"- **Z3 tier:** `{positive.z3_tier_used}`; checker: `{positive.proof_checker}`; solver calls: {positive.solver_calls}",
                   "- **Minimal unsatisfiable core (MUS):** " + ", ".join(f"`{c}`" for c in positive.minimal_unsat_core)]
-        lines += [f"  - `{name}`: `{positive.proof_constraints.get(name, '')}`" for name in positive.minimal_unsat_core]
+        lines += [f"  - `{name}`: {math_inline(positive.proof_constraints.get(name, ''))}" for name in positive.minimal_unsat_core]
         lines += [f"- **Proof digest:** `{positive.proof_digest}`", f"- **Domain:** {_ranges(positive.domain)}"]
     elif positive.mode == "DUAL_MODE2B_UNIVERSAL_INTERVAL":
         lines += [f"- **Certified margin lower bound over the whole domain:** {_number(positive.certified_margin_lower_bound)}",
@@ -264,8 +272,8 @@ def proof_lines(certificate, units=None) -> list:
         lines += [f"- **Equilibrium box X:** {_ranges(positive.equilibrium_box)}",
                   f"- **Krawczyk contraction norm:** {_number(positive.krawczyk_contraction_norm)}",
                   f"- **Stability:** `{positive.stability_method}`, certified margin {_number(positive.stability_margin)}",
-                  "- **IFT sensitivities dx*/dp:** " + ("; ".join(
-                      f"`{state}`: " + ", ".join(f"{p} {_number(v)}" for p, v in sorted(row.items()))
+                  "- **IFT sensitivities** $\\partial x^{*}/\\partial p$: " + ("; ".join(
+                      f"`{state}`: " + ", ".join(f"`{p}` {_number(v)}" for p, v in sorted(row.items()))
                       for state, row in sorted((positive.ift_sensitivities or {}).items())) or "n/a")]
     return lines
 

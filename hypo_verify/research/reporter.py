@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..schemas.research import ResearchBlueprint, SimulationResult
 from .report import _fmt_value, concise_title, extract_observables
+from .typography import math_inline, metric_label, pretty_unit
 
 # Multi-character suffixes are checked first (longest match), case-insensitively.
 # Single-letter SI suffixes are strictly case-sensitive so biological/state
@@ -124,7 +125,7 @@ def _symbol_for(name: str) -> str:
 
 
 def _nice_metric(name: str) -> str:
-    return name.replace("_", " ").strip().capitalize()
+    return metric_label(name)
 
 
 def _enum_value(value: Any) -> str:
@@ -241,7 +242,7 @@ class _ReportContext:
             else:
                 shown = "derived"
             role = meta.get("role") or slot_roles.get(str(name)) or ("PARAMETER" if bounds is not None else "DERIVED")
-            unit = f"[{meta['unit']}]" if meta.get("unit") else "n/a"
+            unit = f"[{pretty_unit(meta['unit'])}]" if meta.get("unit") else "n/a"
             rows.append({"name": str(name), "role": role.lower().replace("_", " "), "unit": unit, "value": shown})
         return rows
 
@@ -306,7 +307,7 @@ def _constraint_lines(constraints: Dict[str, str], core: List[str]) -> List[str]
         text = str(constraints.get(key, "")).strip()
         kind, _, rest = key.partition(":")
         label = {"model": "model", "domain": "domain", "env": "environment", "h_user": "hypothesis"}.get(kind, kind)
-        out.append(f"  - ({label}) `{text or key}`")
+        out.append(f"  - ({label}) {math_inline(text) if text else f'`{key}`'}")
     return out
 
 
@@ -317,20 +318,20 @@ def _verdict_summary(ctx: _ReportContext, verdict_val: str) -> List[str]:
     if cert is None:
         return []
     out: List[str] = []
-    hypothesis = ctx.bp.falsifiable_hypothesis
+    hypothesis = math_inline(ctx.bp.falsifiable_hypothesis)
     from .report import proof_lines
 
     units = {name: meta.get("unit") for name, meta in ctx.sym_meta.items()}
     if verdict in {"VERIFIED_DISCOVERY", "VERIFIED_FALSIFICATION"} and (
             _get(cert, "positive_certificate") is not None and verdict == "VERIFIED_DISCOVERY"
-            or ctx.mode in {"FIXED_POINT_EXHAUSTIVE_ENCLOSURE", "MC_CLOPPER_PEARSON"}):
+            or ctx.mode in {"FIXED_POINT_EXHAUSTIVE_ENCLOSURE", "FIXED_POINT_MULTIPLE_ROOTS", "MC_CLOPPER_PEARSON"}):
         word = "Verified discovery" if verdict == "VERIFIED_DISCOVERY" else "Falsified"
-        return [f"**{word}** for `{hypothesis}`.", "", *proof_lines(cert, units), ""]
+        return [f"**{word}** for {hypothesis}.", "", *proof_lines(cert, units), ""]
     if verdict == "VERIFIED_FALSIFICATION" and f is not None:
         if ctx.mode.startswith("MODE1"):
             consistency = _get(f, "model_consistency_status") or "SAT"
             out.append(f"**Falsified deductively.** The sealed model and domain are consistent (`{consistency}`), but the "
-                       f"hypothesis `{hypothesis}` is unsatisfiable together with them: no point of the domain meets it.")
+                       f"hypothesis {hypothesis} is unsatisfiable together with them: no point of the domain meets it.")
             out.append("")
             out.append(f"- **Proof method:** `{_get(f, 'proof_checker') or 'z3_quickxplain'}` "
                        f"(Z3 `{_get(cert, 'z3_tier_used') or 'QF_NRA'}`); solver calls: {_get(f, 'solver_calls')}; "
@@ -342,13 +343,13 @@ def _verdict_summary(ctx: _ReportContext, verdict_val: str) -> List[str]:
                 out.append("- **Minimal unsatisfiable core** (removing any one constraint makes the rest satisfiable):")
                 out.extend(_constraint_lines(dict(_get(f, "proof_constraints") or {}), core))
         elif ctx.mode.startswith("MODE2A"):
-            out.append(f"**Falsified by a certified counterexample** to `{hypothesis}`.")
+            out.append(f"**Falsified by a certified counterexample** to {hypothesis}.")
             out.append("")
             out.append(f"- **Witness:** {_theta(_get(f, 'counterexample_theta'))}")
             out.append(f"- **Signed margin at the witness:** {_num(_get(f, 'signed_margin_at_witness'))} (negative violates the claim)")
             out.append(f"- **Certified error bound ε_total:** {_num(_get(f, 'epsilon_total'))}")
         else:
-            out.append(f"**Falsified by exhaustive enclosure** of `{hypothesis}` over the whole domain.")
+            out.append(f"**Falsified by exhaustive enclosure** of {hypothesis} over the whole domain.")
             out.append("")
             out.append(f"- **Certified whole-domain upper bound of the margin:** {_num(_get(f, 'certified_sup_upper_bound'))}")
             out.append(f"- **Boxes evaluated:** {_get(f, 'boxes_evaluated')}; certified sub-boxes: {_get(f, 'certified_subbox_count')}; "
@@ -377,7 +378,7 @@ def _verdict_summary(ctx: _ReportContext, verdict_val: str) -> List[str]:
     elif verdict == "VERIFIED_DISCOVERY":
         sig = _get(cert, "significance_audit")
         fid = _get(cert, "fidelity_audit")
-        out.append(f"**Verified discovery** for `{hypothesis}`.")
+        out.append(f"**Verified discovery** for {hypothesis}.")
         out.append("")
         if sig is not None:
             out.append(f"- **Significance:** `{_get(sig, 'method')}`; effect size {_num(_get(sig, 'effect_size_estimate'))} "
@@ -493,7 +494,7 @@ def generate_comprehensive_research_report(
     lines.append(f"# Quantitative Research Report: {concise_title(bp.title, 100)}")
     lines.append("")
     lines.append(f"**Blueprint:** `{bp.blueprint_id}`  ")
-    lines.append(f"**Hypothesis:** {bp.falsifiable_hypothesis}")
+    lines.append(f"**Hypothesis:** {math_inline(bp.falsifiable_hypothesis)}")
     from .report import statistical_mode
     from .meaningfulness import STATISTICAL_CERTIFICATION_LABEL
 
@@ -524,7 +525,7 @@ def generate_comprehensive_research_report(
                 obs.get("value"),
                 violated=(str(obs.get("status") or "").upper() == "FALSIFIED"),
             )
-            unit = sealed_units.get(name) or _unit_for(name, blueprint=bp)
+            unit = pretty_unit(sealed_units.get(name) or _unit_for(name, blueprint=bp))
             lines.append(
                 f"| {_nice_metric(name)} | `{_symbol_for(name)}` | "
                 f"**{_fmt_value(obs['value'])}** | {unit} | `{ev_status}` |")

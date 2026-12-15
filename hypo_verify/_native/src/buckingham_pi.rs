@@ -685,6 +685,21 @@ impl Value {
                 {
                     return Err(format!("{op} requires dimensionless arguments (totalized dimensional functions are not unit-covariant)"));
                 }
+                // A trigonometric call over a domain-bounded argument inherits the outward-rounded interval enclosure of its
+                // range, so `tan(u) = sin(u) / cos(u)` divides by a denominator whose enclosure excludes zero exactly when
+                // the argument interval is pole-free; an interval containing pi/2 + k pi keeps no bounds and fails closed.
+                let trig_bounds = match (op, args.as_slice()) {
+                    ("sin" | "cos" | "safe_sin" | "safe_cos", [a]) => a.bounds.and_then(|(lo, hi)| {
+                        use crate::adjoint::{eval_interval, IntervalF64};
+                        let call = CselExpr::Call {
+                            func: op.trim_start_matches("safe_").to_string(),
+                            args: vec![CselExpr::Symbol { name: "x".into() }],
+                        };
+                        let env = std::collections::HashMap::from([("x".to_string(), IntervalF64 { lo, hi })]);
+                        eval_interval(&call, &env).ok().map(|iv| (iv.lo, iv.hi)).filter(|(l, h)| l.is_finite() && h.is_finite())
+                    }),
+                    _ => None,
+                };
                 let op = match op {
                     "exp" => "safe_exp",
                     "log" => "safe_log",
@@ -702,6 +717,10 @@ impl Value {
                         .join(" ")
                 )));
                 value.positive = matches!(op, "safe_exp" | "logistic_sigmoid");
+                if let Some((lo, hi)) = trig_bounds {
+                    value.bounds = Some((lo, hi));
+                    value.positive = lo > 0.0;
+                }
                 // ln(x) > 0 exactly when x > 1: a domain-proven argument above one makes the logarithm a legal denominator.
                 if op == "safe_log" && args.len() == 1 {
                     value.positive = args[0].bounds.map_or(false, |(lo, hi)| lo > 1.0 && hi.is_finite());
@@ -1490,5 +1509,39 @@ mod tests {
         assert!(canonical_system(&[unguarded], 64)
             .unwrap_err()
             .contains("nonzero denominator"));
+    }
+
+    fn tan_system(low: f64, high: f64) -> Result<AlphaCanonicalResult> {
+        let symbol = |positive: bool, domain: Option<[f64; 2]>| CanonicalSymbol {
+            role: WireRole::ControlParam, si_dim: [0; 7], semantic_tag: 0, unit_scale: [1, 1], positive, domain };
+        let eq = TaggedCselEq {
+            // M = u tan(u) - 1/2, with tan expanded exactly as the front end writes it
+            expr: "(- (* u (/ (sin u) (cos u))) 0.5)".into(),
+            symbols: BTreeMap::from([("u".to_string(), symbol(true, Some([low, high])))]),
+        };
+        canonical_system(&[eq], 64)
+    }
+
+    #[test]
+    fn tan_denominator_is_certified_on_a_pole_free_interval_and_refused_across_the_pole() {
+        // cos([0.20, 0.75]) = [0.7317, 0.9801] is strictly positive
+        assert!(tan_system(0.20, 0.75).is_ok());
+        assert!(tan_system(1.0e-3, 1.5).is_ok());
+        // pi/2 strictly inside the interval, a narrow interval around it, and one wider than pi
+        for (lo, hi) in [(0.20, 2.0), (1.5, 1.6), (-0.5, 4.0)] {
+            let error = tan_system(lo, hi).unwrap_err();
+            assert!(error.contains("nonzero denominator"), "[{lo}, {hi}]: {error}");
+        }
+    }
+
+    #[test]
+    fn micro_scale_positive_denominators_are_not_rejected_by_magnitude() {
+        let symbol = |domain: [f64; 2]| CanonicalSymbol {
+            role: WireRole::ControlParam, si_dim: [0, 1, 0, 0, 0, 0, 0], semantic_tag: 0, unit_scale: [1, 1], positive: true, domain: Some(domain) };
+        let eq = TaggedCselEq {
+            expr: "(/ a lambda0)".into(),
+            symbols: BTreeMap::from([("a".to_string(), symbol([5.0e-7, 5.0e-7])), ("lambda0".to_string(), symbol([1.55e-6, 1.55e-6]))]),
+        };
+        assert!(canonical_system(&[eq], 64).is_ok());
     }
 }

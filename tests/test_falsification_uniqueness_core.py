@@ -235,7 +235,8 @@ def test_environment_changes_are_not_silently_treated_as_domain_duplicates():
     assert first.full_hash != second.full_hash
     prior = u.VaultEntry(run_id="old", cds=first, verdict=m.EpistemicVerdict.VERIFIED_DISCOVERY, epsilon_disc=1e-6, epsilon_total=1e-6)
     decision = u.check_intra_vault_uniqueness(second, b, m.EpistemicVerdict.VERIFIED_DISCOVERY, [prior], epsilon_disc=1e-6, epsilon_total=1e-6)
-    assert not decision.passed and decision.vault_class is None
+    # fail-closed, named (never UNCLASSIFIED) and not mistaken for a duplicate
+    assert not decision.passed and decision.vault_class == "UNRESOLVED_PRIOR_RELATION"
 
 
 def test_vault_loader_accepts_only_matching_receipted_signatures(tmp_path):

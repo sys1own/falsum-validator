@@ -283,20 +283,72 @@ function sanitize(root) {
   };
   walk(root); return root;
 }
+// Offline fallback for math when KaTeX is absent or rejects an expression: escaped text plus <sup>/<sub>/Unicode only,
+// so neither raw TeX nor a raw ^ is shown, and nothing but those two tags can ever be produced.
+const TEX_SYMBOLS = {le:'≤', leq:'≤', ge:'≥', geq:'≥', ne:'≠', neq:'≠', in:'∈', notin:'∉', cdot:'·', times:'×', pm:'±', mp:'∓',
+  approx:'≈', sim:'∼', to:'→', rightarrow:'→', leftarrow:'←', infty:'∞', partial:'∂', nabla:'∇', neg:'¬', land:'∧', lor:'∨',
+  forall:'∀', exists:'∃', sum:'Σ', prod:'Π', int:'∫', circ:'∘', degree:'°', ldots:'…', dots:'…', cdots:'⋯', equiv:'≡',
+  subset:'⊂', subseteq:'⊆', cup:'∪', cap:'∩', ll:'≪', gg:'≫', propto:'∝', angle:'∠',
+  alpha:'α', beta:'β', gamma:'γ', delta:'δ', epsilon:'ε', varepsilon:'ε', zeta:'ζ', eta:'η', theta:'θ', vartheta:'ϑ', iota:'ι',
+  kappa:'κ', lambda:'λ', mu:'μ', nu:'ν', xi:'ξ', pi:'π', rho:'ρ', sigma:'σ', tau:'τ', upsilon:'υ', phi:'φ', varphi:'φ',
+  chi:'χ', psi:'ψ', omega:'ω', Gamma:'Γ', Delta:'Δ', Theta:'Θ', Lambda:'Λ', Xi:'Ξ', Pi:'Π', Sigma:'Σ', Phi:'Φ', Psi:'Ψ', Omega:'Ω'};
+const TEX_WORDS = new Set(['exp','log','ln','sin','cos','tan','sinh','cosh','tanh','min','max','lim','det','erf']);
+function texFallback(expr) {
+  const src = String(expr == null ? '' : expr);
+  let i = 0;
+  // one script argument: a {group} or a single token (a letter run is one symbol, a digit run one number)
+  const group = () => {
+    if (src[i] === '{') {
+      let depth = 1, j = i + 1;
+      while (j < src.length && depth) { depth += src[j] === '{' ? 1 : src[j] === '}' ? -1 : 0; j++; }
+      const inner = src.slice(i + 1, depth ? j : j - 1); i = j; return inner;
+    }
+    if (src[i] === '\\') { const m = /^\\[A-Za-z]+|^\\./.exec(src.slice(i)); i += m ? m[0].length : 1; return m ? m[0] : ''; }
+    const m = /^(?:[0-9.]+|[A-Za-z])/.exec(src.slice(i)); const t = m ? m[0] : src.slice(i, i + 1); i += t.length || 1; return t;
+  };
+  let out = '';
+  while (i < src.length) {
+    const c = src[i];
+    if (c === '^' || c === '_') { i++; const tag = c === '^' ? 'sup' : 'sub'; out += '<' + tag + '>' + texFallback(group()) + '</' + tag + '>'; continue; }
+    if (c === '{' || c === '}') { i++; continue; }
+    if (c === '\\') {
+      const m = /^\\([A-Za-z]+)/.exec(src.slice(i));
+      if (!m) { const next = src[i + 1] || ''; i += 2; out += /[,;:! ]/.test(next) ? ' ' : /[{}%$#&_]/.test(next) ? esc(next) : ''; continue; }
+      i += m[0].length; const name = m[1];
+      if (['text', 'mathrm', 'mathbf', 'mathit', 'operatorname', 'textbf', 'boldsymbol', 'mathcal'].includes(name)) {
+        while (src[i] === ' ') i++; out += src[i] === '{' ? texFallback(group()) : ''; continue;
+      }
+      if (name === 'frac' || name === 'dfrac') { const a = texFallback(group()), b = texFallback(group()); out += '(' + a + ')/(' + b + ')'; continue; }
+      if (name === 'sqrt') { out += '√(' + texFallback(group()) + ')'; continue; }
+      if (name === 'left' || name === 'right' || name === 'displaystyle') { if (src[i] === '.') i++; continue; }
+      if (Object.prototype.hasOwnProperty.call(TEX_SYMBOLS, name)) { out += TEX_SYMBOLS[name]; continue; }
+      if (TEX_WORDS.has(name)) { out += name; continue; }
+      continue; // an unknown command is dropped, never echoed as raw TeX
+    }
+    i++; out += esc(c);
+  }
+  return out;
+}
 function renderMath(expr, display) {
-  if (!window.katex) return '<code>' + esc(expr) + '</code>';
-  try { return window.katex.renderToString(expr, {displayMode: display, throwOnError: false, trust: false, strict: 'ignore'}); }
-  catch (_) { return '<code>' + esc(expr) + '</code>'; }
+  const fallback = () => '<span class="math-fallback">' + texFallback(expr) + '</span>';
+  if (!window.katex) return fallback();
+  try { return window.katex.renderToString(expr, {displayMode: display, throwOnError: true, trust: false, strict: 'ignore'}); }
+  catch (_) { return fallback(); }
 }
 function renderMarkdown(text) {
   const stash = [];
   // Private-use delimiters: an HTML parser drops or replaces NUL, which left the bare tokens M0, M1, ... on screen.
   const keep = (expr, display) => { stash.push([expr, display]); return '\uE000M' + (stash.length - 1) + '\uE001'; };
   let src = String(text || '').replace(/[\uE000\uE001]/g, '');
+  // Code is literal: fenced blocks and inline code are set aside first so a `$` or an underscore inside them is never read as math.
+  const code = [];
+  const park = (m) => { code.push(m); return '\uE000C' + (code.length - 1) + '\uE001'; };
+  src = src.replace(/(^|\n)(```|~~~)[^\n]*\n[\s\S]*?\n\2[^\n]*(?=\n|$)/g, park).replace(/(`+)[^`\n]*?\1(?!`)/g, park);
   src = src.replace(/\$\$([\s\S]+?)\$\$/g, (_, e) => keep(e, true))
            .replace(/\\\[([\s\S]+?)\\\]/g, (_, e) => keep(e, true))
            .replace(/\\\(([\s\S]+?)\\\)/g, (_, e) => keep(e, false))
            .replace(/(^|[^\\$\w])\$([^\s$](?:[^$\n]*?[^\s$])?)\$(?![\w$])/g, (m, pre, e) => pre + keep(e, false));
+  src = src.replace(/\uE000C(\d+)\uE001/g, (_, i) => code[+i]);
   let html = window.marked ? window.marked.parse(src, {gfm: true, breaks: false}) : '<pre>' + esc(src) + '</pre>';
   const box = document.createElement('div'); box.innerHTML = html; sanitize(box);
   let out = box.innerHTML.replace(/\uE000M(\d+)\uE001/g, (_, i) => renderMath(stash[+i][0], stash[+i][1]));

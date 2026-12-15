@@ -298,6 +298,20 @@ def _claim_truth(system, box) -> bool | None:
         return None
 
 
+def _disjoint(a, b) -> bool:
+    """The certified enclosures ``X`` of two roots (each holding exactly one root) are strictly separated on some state."""
+    return any(x["hi"] < y["lo"] or y["hi"] < x["lo"] for x, y in zip(a["box_z"], b["box_z"]))
+
+
+def _distinct_certified_roots(system, roots) -> list[dict]:
+    """Greedily chosen pairwise-disjoint Krawczyk enclosures (K(X) in int(X)) lying inside the state box."""
+    chosen: list[dict] = []
+    for report in roots:
+        if report.get("certified") and _inside(system, report) and all(_disjoint(report, other) for other in chosen):
+            chosen.append(report)
+    return chosen
+
+
 def _inside(system, report) -> bool:
     return all(system.state_box[s][0] <= x["lo"] and x["hi"] <= system.state_box[s][1]
                for s, x in zip(system.states, report["box_z"]))
@@ -371,6 +385,22 @@ def stable_root(ihcg: IhcgGraph) -> tuple[dict[str, float], dict[str, float]] | 
     return None
 
 
+def _multiple_roots(ihcg, fidelity, system, distinct, judged, boxes, excluded) -> EquilibriumDecision:
+    """``FIXED_POINT_MULTIPLE_ROOTS``: the sealed claim asks for a unique equilibrium and the box holds at least two."""
+    stability = {id(report): (verdict, method) for report, _, _, (verdict, method, _) in judged}
+    certificate = FalsificationCertificate(
+        mode="FIXED_POINT_MULTIPLE_ROOTS", ihcg_digest=ihcg.h_ihcg, epsilon_total=fidelity.epsilon_total,
+        fidelity_passed=fidelity.passed, reliability_passed=_gate(ihcg, fidelity) is None,
+        boxes_evaluated=boxes, certified_subbox_count=excluded, effective_max_boxes=_MAX_BOXES,
+        enclosure_method="INTERVAL_ROOT_ENUMERATION", epistemic_verdict=EpistemicVerdict.VERIFIED_FALSIFICATION,
+        equilibria=tuple({
+            "box": {s: [b["lo"], b["hi"]] for s, b in zip(system.states, report["box_z"])},
+            "certified_unique_root": True, "inside_domain": True,
+            "stability": stability[id(report)][0], "method": stability[id(report)][1],
+        } for report in distinct))
+    return EquilibriumDecision(None, certificate, _residual_coupling(system), distinct[0], None)
+
+
 def certify_fixed_point(ihcg: IhcgGraph, fidelity: FidelityAudit, *, unique: bool = False) -> EquilibriumDecision:
     ihcg.assert_sealed()
     base = dict(mode="FIXED_POINT_KRAWCZYK_HURWITZ", certification_basis="DETERMINISTIC_FORMAL", ihcg_digest=ihcg.h_ihcg,
@@ -393,6 +423,11 @@ def certify_fixed_point(ihcg: IhcgGraph, fidelity: FidelityAudit, *, unique: boo
         for report in roots:
             box = _root_box(system, report, controls)
             judged.append((report, box, _claim_truth(system, box), _stability(report, system.is_map)))
+        if unique and system.pinned:
+            # Uniqueness is refuted by two disjoint certified roots alone; the enumeration need not be complete.
+            distinct = _distinct_certified_roots(system, roots)
+            if len(distinct) >= 2:
+                return _multiple_roots(ihcg, fidelity, system, distinct, judged, boxes, excluded)
         for report, box, truth, (verdict, method, margin) in judged:
             if truth is True and verdict == "STABLE" and _inside(system, report):
                 point = {s: b["lo"] / 2 + b["hi"] / 2 for s, b in zip(system.states, report["krawczyk_box"])}

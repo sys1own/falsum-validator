@@ -286,7 +286,7 @@ def seal_meaningfulness(verdict, *, graph, formal_uast, vault, kwargs, active_au
     novel = check_intra_vault_uniqueness(signature, graph, verdict, vault_entries,
         epsilon_disc=disc_si, epsilon_total=total_si, active_audit=active_audit,
         significance_audit=significance, compared_run_id=compared_run_id, trajectory=trajectory)
-    if novel.vault_class in {None, "NOVEL_INDEPENDENT"}:
+    if novel.vault_class in {None, "NOVEL_INDEPENDENT", "UNRESOLVED_PRIOR_RELATION", "UNCOUPLED_MODEL_SUBSTITUTION"}:
         # the archive comparison ignores constants and initial values, so it must not see a provably different problem
         comparable = [e for e in vault_entries if trajectory is None or e.trajectory is None
                       or same_trajectory_problem(trajectory, e.trajectory, epsilon=total_si + e.epsilon_total) is not False]

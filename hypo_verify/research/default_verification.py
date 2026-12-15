@@ -1055,7 +1055,12 @@ class DefaultVerificationRunner:
             if not rows: raise UnsupportedVerification("MECHANISM_NOT_DECLARED")
             svd = json.loads(_native.py_compute_sensitivity_svd(rows))
             dead = tuple(parameters[i] for i in svd["dead_parameters"])
-            active = m.IdentifiabilityAudit(coupling_passed=not dead and svd["rank"] == len(parameters), dead_parameters=dead,
+            # A static sweep whose inputs act through a shared scalar intermediate (R_p = R_a R_b / (R_a + R_b), eta = x / (2 sqrt(a t)),
+            # a product) has a rank-deficient joint Jacobian by construction while every input still moves the claim. What the gate
+            # protects against is a parameter that does nothing, so for PARAM_SWEEP it is per-parameter: no dead column, and some
+            # column alive. Every other archetype keeps the full joint rank.
+            joint = svd["rank"] == len(parameters) or (graph.archetype == "PARAM_SWEEP" and svd["rank"] >= 1)
+            active = m.IdentifiabilityAudit(coupling_passed=not dead and joint, dead_parameters=dead,
                 column_norms=dict(zip(parameters,svd["column_norms"])), singular_values=tuple(svd["singular_values"]),
                 brun_collinearity_gamma_k=svd["brun_gamma_k"],fim_condition_number=svd["fim_condition_number"],excluded_certified_invariants=kernel.invariants)
         # An unidentified mechanism supports no positive or boundary evidence. Parameters that are only collinear (a

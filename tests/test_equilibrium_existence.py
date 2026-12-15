@@ -52,7 +52,7 @@ def _outcome(result) -> str:
     (dict(balance="a - x", a="5"), "VERIFIED_FALSIFICATION"),                       # the root is outside the range
     (dict(balance="(x - a) * (x + a)", a="2"), "VERIFIED_FALSIFICATION"),           # the only root is unstable
     (dict(balance="(x - a)^2 + 1"), "VERIFIED_FALSIFICATION"),                      # no real root at all
-    (dict(balance="-(x - a) * (x - 2) * (x - 3)", adjective="unique stable"), "UNIQUE_EQUILIBRIUM_NOT_PROVEN"),
+    (dict(balance="-(x - a) * (x - 2) * (x - 3)", adjective="unique stable"), "VERIFIED_FALSIFICATION"),  # two disjoint certified roots
     (dict(balance="a - x", extra=", with x greater than a"), "TAUTOLOGICAL_TARGET"),  # the form dropped a requirement
 ])
 def test_nothing_else_is_verified(case, expected):

@@ -460,7 +460,7 @@ class UniquenessAudit(StrictModel):
     cds_model_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     cds_claim_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     cds_full_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
-    vault_class: Literal["NOVEL_FIRST_IN_VAULT", "NOVEL_INDEPENDENT", "EXACT_ALGEBRAIC_DUPLICATE", "VALID_DOMAIN_EXTENSION", "VALID_BOUND_SHARPENING", "VALID_COUPLED_EXTENSION", "VALID_REFUTATION_OF_PRIOR"] | None
+    vault_class: Literal["NOVEL_FIRST_IN_VAULT", "NOVEL_INDEPENDENT", "EXACT_ALGEBRAIC_DUPLICATE", "VALID_DOMAIN_EXTENSION", "VALID_BOUND_SHARPENING", "VALID_COUPLED_EXTENSION", "VALID_REFUTATION_OF_PRIOR", "UNRESOLVED_PRIOR_RELATION", "UNCOUPLED_MODEL_SUBSTITUTION"] | None
     related_run_id: str | None = None
     reference_nontrivial: bool
     shbt_open_boundary_closure: bool = False
@@ -471,9 +471,16 @@ class UniquenessAudit(StrictModel):
         return self
 
 
+def _boxes_disjoint(a: Mapping[str, Any], b: Mapping[str, Any]) -> bool:
+    """Two closed boxes ``{name: [lo, hi]}`` over the same names with a coordinate on which they are strictly separated."""
+    if set(a) != set(b):
+        return False
+    return any(a[s][1] < b[s][0] or b[s][1] < a[s][0] for s in a)
+
+
 class FalsificationCertificate(StrictModel):
     mode: Literal["MODE1_DEDUCTIVE_MUS", "MODE2A_COUNTEREXAMPLE", "MODE2B_EXHAUSTIVE_ENCLOSURE",
-                  "FIXED_POINT_EXHAUSTIVE_ENCLOSURE", "MC_CLOPPER_PEARSON"]
+                  "FIXED_POINT_EXHAUSTIVE_ENCLOSURE", "FIXED_POINT_MULTIPLE_ROOTS", "MC_CLOPPER_PEARSON"]
     minimal_unsat_core: tuple[str, ...] | None = None
     proof_checker: Literal["z3_quickxplain", "cvc5_alethe_carcara"] | None = None
     proof_digest: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
@@ -534,6 +541,13 @@ class FalsificationCertificate(StrictModel):
             return (self.certified_refuted_volume_fraction == 1 and self.enclosure_method == "INTERVAL_ROOT_ENUMERATION"
                     and 0 < self.boxes_evaluated <= self.effective_max_boxes
                     and all(root.get("stability") == "UNSTABLE" or root.get("claim_holds") is False for root in self.equilibria))
+        if self.mode == "FIXED_POINT_MULTIPLE_ROOTS":
+            # non-uniqueness: two Krawczyk-certified root boxes (K(X) inside int(X)), each inside the state box, that share no point
+            roots = [r for r in self.equilibria if r.get("certified_unique_root") is True and r.get("inside_domain") is True]
+            boxes = [r.get("box") for r in roots]
+            return (self.enclosure_method == "INTERVAL_ROOT_ENUMERATION" and len(boxes) == len(self.equilibria) >= 2
+                    and all(isinstance(b, dict) and b for b in boxes)
+                    and all(_boxes_disjoint(boxes[i], boxes[j]) for i in range(len(boxes)) for j in range(i + 1, len(boxes))))
         return (self.certified_refuted_volume_fraction == 1 and self.certified_subbox_count > 0
                 and self.certified_subbox_count <= self.boxes_evaluated <= self.effective_max_boxes
                 and not self.unresolved_bound_unbounded and self.max_unresolved_upper_bound is None and self.certified_sup_upper_bound is not None

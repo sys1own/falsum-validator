@@ -2,7 +2,9 @@
 
 Root causes: docs/audit/existence_falsification_gap.md. Cause A (the model-derived range of an observable standing in for
 the model) and cause B (the identifiability gate, which a product never passes) are fixed. Cause B is lifted for
-refutation only: a collinear model still verifies nothing. A TRUE claim never comes out VERIFIED_FALSIFICATION.
+refutation only at the time. Since docs/audit/edge4_engine_fixes_2026-12-15.md a static sweep is identified when no input is dead,
+so a TRUE claim over live inputs that act jointly (a product) is VERIFIED_DISCOVERY. A TRUE claim never comes out
+VERIFIED_FALSIFICATION, and a dead input still blocks both.
 
 A claim is only false here when the prompt states the box. With no stated box the inputs are unbounded and an existence
 claim such as `y >= 9` is true: see docs/audit/unstated_domain_falsification.md.
@@ -60,9 +62,9 @@ def test_false_universal_claim_over_a_product_is_falsified(threshold):
     (">=", 2, "forall_domain"),       # true: the minimum is 2
     (">=", 6, "exists_domain"),       # true at the executed point
 ])
-def test_true_claim_over_a_product_is_neither_falsified_nor_verified(op, threshold, quantifier):
-    """The mechanism is unidentified, so the certified path still verifies nothing over it."""
-    assert _verdict(PRODUCT, op, threshold, quantifier, boxed=True) == "INCONCLUSIVE_UNVERIFIED"
+def test_true_claim_over_a_product_is_verified_never_falsified(op, threshold, quantifier):
+    """Both inputs move y (neither column of the sensitivity matrix is dead), so a rank-one Jacobian no longer blocks the proof."""
+    assert _verdict(PRODUCT, op, threshold, quantifier, boxed=True) == "VERIFIED_DISCOVERY"
 
 
 def test_a_false_claim_over_a_model_with_a_dead_parameter_stays_inconclusive():
@@ -74,8 +76,8 @@ def test_a_false_claim_over_a_model_with_a_dead_parameter_stays_inconclusive():
 @pytest.mark.parametrize("op, threshold, expected", [
     ("<=", 20, "VERIFIED_FALSIFICATION"),       # only near the corner (2, 3, 4), where all three inputs have moved
     (">=", 2.44, "VERIFIED_FALSIFICATION"),     # only near the corner (1, 1, 2)
-    ("<=", 24, "INCONCLUSIVE_UNVERIFIED"),      # true: the maximum
-    (">=", 2, "INCONCLUSIVE_UNVERIFIED"),       # true: the minimum
+    ("<=", 24, "VERIFIED_DISCOVERY"),           # true: the maximum
+    (">=", 2, "VERIFIED_DISCOVERY"),            # true: the minimum
 ])
 def test_a_product_of_three_inputs_is_searched_over_all_three(op, threshold, expected):
     """Only the first two swept inputs are declared as mechanisms; the counterexample search still moves the third."""
