@@ -526,6 +526,7 @@ def _pointwise_extremum_claims(core: IntentCore, notes: list[str]) -> IntentCore
     return core.model_copy(update={"functionals": kept, "claims": claims})
 
 
+_PLAIN_NUMBER = re.compile(r"[+]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
 _STATE_RATE = re.compile(r"d\(\s*([A-Za-z_]\w*)\s*\)\s*/\s*dt")
 
 
@@ -645,6 +646,37 @@ def _lift_linear_trajectory_targets(core: IntentCore, notes: list[str]) -> Inten
     return core.model_copy(update={"quantities": quantities, "equations": equations, "functionals": functionals})
 
 
+def _literal_assignments_to_parameters(core: IntentCore, notes: list[str]) -> IntentCore:
+    """`t_start = 5.0` for a quantity in seconds is a fixed parameter with the value 5.0 s, not an equation.
+
+    A bare number carries no unit, so the dimension check would read `t_start - 5.0` as a mixed-dimension equation and refuse
+    the whole model. The unit belongs to the quantity: when a quantity that has a physical unit has exactly one definition, an unguarded
+    explicit equation whose right side is a plain number, and no value of its own, it is declared a `parameter` holding that
+    number in its unit and the equation is dropped. Same value, same unit, same readers; a dimensionless quantity (nothing to
+    mismatch), or one with another definition, a guard, a stated value or a non-numeric right side, is left as written."""
+    by_name = {q.name: q for q in core.quantities}
+    defs: dict[str, list[CoreEquation]] = {}
+    for e in core.equations:
+        defs.setdefault(e.lhs.strip(), []).append(e)
+    moved: dict[str, str] = {}
+    for name, eqs in defs.items():
+        q = by_name.get(name)
+        if (q is None or q.role not in ("observable", "derived") or q.unit.strip() in ("", "1", "unknown")
+                or q.value_expr.strip() or len(eqs) != 1):
+            continue
+        e = eqs[0]
+        text = e.rhs.strip()
+        if e.form == "algebraic_explicit" and not e.guard.strip() and _PLAIN_NUMBER.fullmatch(text):
+            moved[name] = text
+    if not moved:
+        return core
+    notes.extend(f"literal_assignment_is_parameter:{n}" for n in sorted(moved))
+    return core.model_copy(update={
+        "quantities": [q.model_copy(update={"role": "parameter", "value_expr": moved[q.name]}) if q.name in moved else q
+                       for q in core.quantities],
+        "equations": [e for e in core.equations if not (e.lhs.strip() in moved and e.form == "algebraic_explicit")]})
+
+
 def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyResult:
     """Lift `core` into a validated `IntentBlueprint`. Deterministic; raises `AssemblyError` only on structural impossibility."""
     notes: list[str] = []
@@ -661,6 +693,7 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
     core = _trajectory_global_extrema(core, notes)
     core = _pointwise_extremum_claims(core, notes)
     core = _lift_linear_trajectory_targets(core, notes)
+    core = _literal_assignments_to_parameters(core, notes)
 
     # ---- symbols ----
     symbols: list[IntentSymbol] = []

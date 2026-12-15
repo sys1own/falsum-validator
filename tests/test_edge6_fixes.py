@@ -317,3 +317,66 @@ def test_an_abs_observable_that_something_else_reads_is_kept():
     out = _lift_linear_trajectory_targets(IntentCore.model_validate(payload), notes)
     assert "x_abs" in {x.name for x in out.quantities} and any(e.lhs == "x_abs" for e in out.equations)
     assert next(f for f in out.functionals if f.name == "x_abs_max_window").op == "abs_max"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Fix 4 (third part): a unit-bearing quantity defined only by a bare number is a fixed parameter, not a mixed-unit equation
+# ---------------------------------------------------------------------------------------------------------------------
+
+def _with_window_marks(limit: str = "0.50", marks: tuple[tuple[str, str], ...] = (("t_start", "5.0"), ("t_end", "10.0"))):
+    from tests.audit.authored import eq, q
+
+    payload = c.oscillator_core("A", limit)
+    for name, number in marks:
+        payload["quantities"].append(q(name, "s", "observable"))
+        payload["equations"].append(eq(f"set_{name}", "algebraic_explicit", name, number))
+    return payload
+
+
+def test_window_marks_defined_by_bare_numbers_no_longer_fail_the_dimension_check(tmp_path):
+    result = _run(c.OSCILLATOR_PROMPT, _with_window_marks(), tmp_path)
+    assert result.epistemic_verdict == "INCONCLUSIVE_UNVERIFIED"
+    assert "inhomogeneous" not in _reason(result) and "PLANNING_VALIDATION_FAILED" not in _reason(result)
+    assert "RESOLUTION_UNRESOLVED" not in _reason(result)
+
+
+def test_window_marks_do_not_stop_a_violated_window_bound_from_being_falsified(tmp_path):
+    result = _run(c.OSCILLATOR_PROMPT.replace("0.50", "0.10"), _with_window_marks("0.10"), tmp_path)
+    certificate, gates = _outcome(result)
+    assert all(gates.values()), gates
+    assert certificate["epistemic_verdict"] == "VERIFIED_FALSIFICATION"
+
+
+def test_a_literal_assignment_is_a_parameter_only_when_it_is_the_whole_definition():
+    from hypo_verify.nl.assemble import _literal_assignments_to_parameters
+    from hypo_verify.nl.core_schema import IntentCore
+    from tests.audit.authored import eq, q
+
+    def run(extra_q=(), extra_e=(), role="observable", value="", rhs="5.0", form="algebraic_explicit", guard="", unit="s"):
+        payload = c.oscillator_core("A")
+        payload["quantities"] += [q("t_start", unit, role, value=value), *extra_q]
+        payload["equations"] += [dict(eq("set", form, "t_start", rhs), guard=guard), *extra_e]
+        notes: list[str] = []
+        core = _literal_assignments_to_parameters(IntentCore.model_validate(payload), notes)
+        return core, notes
+
+    core, notes = run()
+    moved = next(x for x in core.quantities if x.name == "t_start")
+    assert (moved.role, moved.value_expr, moved.unit) == ("parameter", "5.0", "s")
+    assert not any(e.lhs == "t_start" for e in core.equations) and notes == ["literal_assignment_is_parameter:t_start"]
+    # anything that is not a bare number, or not the only definition, is left exactly as written
+    for kwargs in (dict(rhs="5.0 * x"), dict(rhs="t"), dict(guard="x > 0"), dict(value="5.0"), dict(role="state"),
+                   dict(unit="1"), dict(unit="unknown"), dict(extra_e=[eq("again", "algebraic_explicit", "t_start", "6.0")])):
+        core, notes = run(**kwargs)
+        assert notes == [] and any(e.lhs == "t_start" for e in core.equations)
+
+
+def test_a_literal_assignment_is_treated_exactly_like_a_declared_parameter(tmp_path):
+    # the conversion adds no leniency: the same quantity declared directly as a parameter gets the same verdict and reason
+    from tests.audit.authored import q
+
+    declared = c.oscillator_core("A")
+    declared["quantities"] += [q("t_start", "s", "parameter", value="5.0"), q("t_end", "s", "parameter", value="10.0")]
+    a = _run(c.OSCILLATOR_PROMPT, declared, tmp_path / "declared")
+    b = _run(c.OSCILLATOR_PROMPT, _with_window_marks(), tmp_path / "assigned")
+    assert (str(a.epistemic_verdict), _reason(a)) == (str(b.epistemic_verdict), _reason(b))
