@@ -9,7 +9,7 @@ from typing import Any, Optional, TYPE_CHECKING
 from hypo_verify.ir.constants import EXTREMUM_BOX
 from hypo_verify.ir.function_registry import FUNCTION_REGISTRY, MATH_FUNCS, MAX_BINOMIAL_N, lower_nary_binary_tree
 from hypo_verify.ir.ihcg_bridge import SealedSciIR
-from hypo_verify.ir.schema import SciIR, SlotRole, trajectory_reduction_diagnostics
+from hypo_verify.ir.schema import SciIR, SlotRole, state_initial_bindings, trajectory_reduction_diagnostics
 from hypo_verify.ir.forcing import aligned_steps
 
 if TYPE_CHECKING:
@@ -907,6 +907,12 @@ def sciir_to_research_blueprint(
             "semantic_tag": 0,
         })
 
+    # `state(0) = parameter`: the state starts at its parameter's nominal value here, and at the value a sweep gives that
+    # parameter on every later run (carried by the contract's `initial_bindings`, never frozen at the nominal point).
+    initial_bindings = state_initial_bindings(symbols_sorted)
+    for state_name, source in initial_bindings.items():
+        initial_state[slot_map[state_name]] = initial_state[slot_map[source]]
+
     # Inline let-bindings into IHCG formula expressions so IHCG sees only declared slot symbols
     let_map: dict[str, str] = {}
     for lb in ir.let_bindings:
@@ -1378,6 +1384,7 @@ def sciir_to_research_blueprint(
                 "dt": dt,
                 "steps": steps,
                 "invariants": invariants,
+                **({"initial_bindings": initial_bindings} if initial_bindings else {}),
             }
         ],
         "ihcg_evidence": ihcg_evidence,

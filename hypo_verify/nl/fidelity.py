@@ -244,12 +244,64 @@ _BOUNDARY_DISCOVERY = re.compile(
     r"(?:[^.?!]|\.(?=\d)){0,240}?\b(?:separat|divid)(?:e|es|ing)\b"
 )
 _SEARCH_BOX = re.compile(r"(?:\bin\b|\\in|∈)\s*\$?\[")
-_NOT_ALGEBRAIC = re.compile(r"(?i)\bd\s*\(?\s*[a-z]\w*\s*\)?\s*/\s*dt\b|\bprobabilit|\brandom\b")
+# What makes a question stochastic or dynamic, not algebraic: a rate of change, a random draw, trials, an event probability
+# (`P(...)`, "the probability that ..."). The bare word "probability" does not: "the bit-error probability is
+# P_e = 1 - normal_cdf(Q)" is a closed-form function of the control, and so is its boundary.
+_NOT_ALGEBRAIC = re.compile(
+    r"(?i)\bd\s*\(?\s*[a-z]\w*\s*\)?\s*/\s*dt\b|\brandom\b|\bbinomial\b|\btrials?\b|\bmonte[- ]carlo\b|\bprobability\s+(?:that|of\s+(?:an?|the)\s+event)\b"
+    r"|(?-i:\bP\s*\()"
+)
 
 
 def asks_boundary_discovery(prompt: str) -> bool:
     """True when the question asks for the control value, inside a box, where a stated requirement changes sides."""
     return bool(_BOUNDARY_DISCOVERY.search(prompt) and _SEARCH_BOX.search(prompt)) and not _NOT_ALGEBRAIC.search(prompt)
+
+
+_COMPLEMENT = {"<=": ">", "<": ">=", ">=": "<", ">": "<="}
+_CLAUSE_OP = {"≤": "<=", "≥": ">=", "<=": "<=", ">=": ">=", "<": "<", ">": ">"}
+_PREDICATE_RE = re.compile(r"^\s*(?P<lhs>.+?)\s*(?P<op><=|>=|<|>)\s*(?P<rhs>[^<>=]+?)\s*$")
+_TEXT_WRAPPER_RE = re.compile(r"\\(?:text|mathrm|mathit|operatorname)\b")
+
+
+def _observable_key(text: str) -> str:
+    return re.sub(r"[\\_{}$\s]", "", _TEXT_WRAPPER_RE.sub("", text or ""))
+
+
+def _clause_relation(prompt: str, cl) -> tuple[str, str, Decimal] | None:
+    """`(observable key, comparator, threshold)` of a scanned clause written `lhs <op> number`, else None."""
+    op = _CLAUSE_OP.get(normalize_latex_comparators(cl.comparator).strip())
+    value = _decimal(cl.number_text)
+    if op is None or value is None:
+        return None
+    before = prompt[:cl.start]
+    segment = before.rsplit("$", 1)[-1] if before.count("$") % 2 == 1 else before.split()[-1] if before.split() else ""
+    key = _observable_key(segment)
+    return (key, op, value) if key else None
+
+
+def _partition_cover(prompt: str, cl, claims: list[tuple[int, int, IntentClaim]]) -> list[IntentClaim]:
+    """The boundary claims that account for an otherwise uncovered clause of a two-sided partition.
+
+    A boundary question names the two sides of one requirement: `X <= c` (acceptable) and `X > c` (unacceptable). The single
+    canonical `boundary_threshold` claim states that requirement once, so the other side, or the same side quoted
+    elsewhere in the sentence, is that claim, not a dropped one. Only the exact relation counts: the same observable,
+    the same threshold value, and the same comparator or its exact complement (`<=`/`>`, `<`/`>=`). A different
+    observable, threshold or direction (`Q >= 3.0` beside `P_e <= 0.01`) is not accounted for and stays uncovered."""
+    relation = _clause_relation(prompt, cl)
+    if relation is None:
+        return []
+    key, op, value = relation
+    accounted = []
+    for _, _, item in claims:
+        if item.quantifier != "boundary_threshold":
+            continue
+        m = _PREDICATE_RE.match(collapse_exact_decimal_ratios(item.predicate_expr))
+        claim_value = _decimal(m["rhs"]) if m else None
+        if m and claim_value is not None and claim_value == value and _observable_key(m["lhs"]) == key \
+                and (m["op"] == op or _COMPLEMENT[m["op"]] == op):
+            accounted.append(item)
+    return accounted
 
 
 def compute_claim_lock(blueprint: IntentBlueprint) -> str:
@@ -470,6 +522,8 @@ def check_fidelity(
                 it for s, e, it in bound_hypothesis_claims
                 if not (cl.end <= s or cl.start >= e)
             ]
+            if not covering:
+                covering = _partition_cover(prompt, cl, bound_hypothesis_claims)
             if not covering:
                 diags.append(
                     DiagnosticItem(

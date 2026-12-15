@@ -460,6 +460,20 @@ fn eval_dual(
     }
 }
 
+/// Start every state that is declared as `state(0) = parameter` at the value that parameter has in `params` / `constants`.
+/// A state with no such binding keeps its own initial value, so a sweep of the parameter moves exactly the bound states.
+pub fn bind_initial_states(ir: &SciIR, spec: &SciBufferSpec, params: &[f64], constants: &[f64], y: &mut [f64]) {
+    for sym in &ir.symbols {
+        let Some(source) = sym.initial_from.as_deref() else { continue };
+        let Some(i) = spec.state_names.iter().position(|n| n == &sym.name) else { continue };
+        let value = spec.param_names.iter().position(|n| n == source).and_then(|j| params.get(j))
+            .or_else(|| spec.constant_names.iter().position(|n| n == source).and_then(|j| constants.get(j)));
+        if let (Some(v), Some(slot)) = (value, y.get_mut(i)) {
+            *slot = *v;
+        }
+    }
+}
+
 pub fn build_buffer_spec(ir: &SciIR) -> SciBufferSpec {
     let mut states = Vec::new();
     let mut params = Vec::new();

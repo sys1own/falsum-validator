@@ -169,6 +169,22 @@ def _equivalent(lhs, rhs, *, dynamic_symbols=()):
     return run_on_z3_thread(_z3_check_2)
 
 
+def _snap_to_omega(omega, point):
+    """A run's final point with every coordinate that overshoots its declared interval by a rounding error put back on it.
+
+    An accumulated clock (`t += dt` over thousands of steps) ends a few ulps past the horizon; a coordinate that is further
+    out than `1e-9` of the interval's scale is left as it is, so it is still refused as outside Omega."""
+    out = {}
+    for s, v in point.items():
+        if s in omega:
+            lo, hi = omega[s]
+            slack = 1e-9 * max(1.0, abs(lo), abs(hi))
+            out[s] = max(lo, min(hi, v)) if lo - slack <= v <= hi + slack else v
+        else:
+            out[s] = v
+    return out
+
+
 def _point_value(expression, values):
     interval = m._iv(m._parse(expression), {s: (v, v) for s,v in values.items()})
     if not math.isfinite(interval.lo) or not math.isfinite(interval.hi):
@@ -403,6 +419,11 @@ class _Kernel:
         self.slots = {s.symbol:s.slot_idx for s in self.graph.slots}
         self.initial = list(self.contract.initial_state)
         self.initial.extend([0.0]*max(0, max(self.slots.values())+1-len(self.initial)))
+        # `state(0) = parameter`: a state bound to a parameter starts at that parameter's value on every run, so a sweep,
+        # a counterexample witness, a GCI refinement and a sensitivity probe all move it together with the parameter.
+        self.initial_bindings = dict(getattr(self.contract, "initial_bindings", None) or {})
+        if any(name not in self.slots or source not in self.slots for name, source in self.initial_bindings.items()):
+            raise UnsupportedVerification("INITIAL_BINDING_UNBOUND")
         self.base = {s:self.initial[i] for s,i in self.slots.items()}
         # Seed t=0 values of pure algebraic DERIVED_OBSERVABLE / CONSERVATION_AUX slots from inputs
         # so uninitialized 0.0 placeholders satisfy algebraic definitions and CONSERVATION_GUARDs at t=0.
@@ -729,6 +750,8 @@ class _Kernel:
         code = instrument_purity(code or self.code)
         initial = list(self.initial)
         for name,value in (values or {}).items(): initial[self.slots[name]] = float(value)
+        for state,source in self.initial_bindings.items():
+            if state not in (values or {}): initial[self.slots[state]] = initial[self.slots[source]]
         steps = self.contract.steps*self.refinement if steps is None else steps
         dt = self.contract.dt/self.refinement if dt is None else dt
         if steps > 65536: raise UnsupportedVerification("VERIFICATION_GRID_BUDGET_EXCEEDED")
@@ -1071,7 +1094,7 @@ class DefaultVerificationRunner:
             return uncoupled
         if margin+fidelity.epsilon_total < 0 and graph.quantifier_mode in {"FORALL","EXISTS"}:
             return ExecutionEvidence(executable_digest=code_hash(code),formal_uast=kernel.formal,purity=purity,
-                identifiability=active,evaluation=evaluation,fidelity=fidelity,theta_star=point,
+                identifiability=active,evaluation=evaluation,fidelity=fidelity,theta_star=_snap_to_omega(graph.omega,point),
                 margin_spec=MarginSpec(expression=ast.unparse(kernel.margin)))
         if graph.quantifier_mode == "FORALL" and margin + fidelity.epsilon_total >= 0:
             # For universal claims (FORALL), probe domain boundary endpoints of varying
@@ -1101,12 +1124,7 @@ class DefaultVerificationRunner:
                     if _env_holds_at(cand_point, cand_box, max(1e-9, 100.0 * fidelity.epsilon_total)):
                         cand_fidelity = kernel.fidelity(cand_overrides)
                         if cand_fidelity.passed and cand_margin + cand_fidelity.epsilon_total < 0:
-                            theta_clean = {
-                                s: (max(graph.omega[s][0], min(graph.omega[s][1], v))
-                                    if s in graph.omega and (graph.omega[s][0] - 1e-9 * max(1.0, abs(graph.omega[s][0]), abs(graph.omega[s][1])) <= v <= graph.omega[s][1] + 1e-9 * max(1.0, abs(graph.omega[s][0]), abs(graph.omega[s][1])))
-                                    else v)
-                                for s, v in cand_point.items()
-                            }
+                            theta_clean = _snap_to_omega(graph.omega, cand_point)
                             return ExecutionEvidence(
                                 executable_digest=code_hash(code),
                                 formal_uast=kernel.formal,

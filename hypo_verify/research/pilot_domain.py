@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 from hypo_verify import _native
 from hypo_verify.ir.lower import _render_expr_to_python
-from hypo_verify.ir.schema import Archetype, SciIR, SlotRole
+from hypo_verify.ir.schema import Archetype, SciIR, SlotRole, state_initial_bindings
 from hypo_verify.research import meaningfulness as m
 from hypo_verify.research.forcing import aligned_steps, apply_forcing, forcing_grid, merge_segment_result
 from hypo_verify.runtime.kernel_runner import IsolatedKernelRunner, KernelExecutionError
@@ -239,6 +239,7 @@ def propose_domains(
         )
 
     # Build initial vector and parameter boxes
+    initial_bindings = state_initial_bindings(symbols_sorted)
     init_vec = [float(s.initial_or_default) for s in symbols_sorted]
     if getattr(contract, "initial_state", None):
         values = list(map(float, contract.initial_state))
@@ -279,6 +280,9 @@ def propose_domains(
         for p, v in pt.items():
             if p in slot_map:
                 vec[slot_map[p]] = float(v)
+        for state, source in initial_bindings.items():  # `state(0) = parameter` follows the sampled parameter value
+            if state not in pt:
+                vec[slot_map[state]] = vec[slot_map[source]]
         # Union initial point into envelope so INITIAL_POINT_OUTSIDE_OMEGA is impossible
         for s in symbols_sorted:
             val0 = vec[slot_map[s.name]]

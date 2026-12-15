@@ -160,6 +160,35 @@ def _eval_numeric_field(text: str, declared: frozenset[str], sym_id: str) -> tup
     return (0.0 if fval == 0.0 else fval), None
 
 
+_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+
+
+def _initial_source(state: Any, symbols: dict[str, Any]) -> Any | None:
+    """The declared parameter or constant a STATE starts at (`v1(0) = v0`), or None when its value is not written that way.
+
+    Only a single declared `parameter` or `constant` qualifies. A name that is undeclared, is another state, an
+    auxiliary or the state itself is not a source, so it keeps failing as an undefined symbol."""
+    text = state.value_expr.strip()
+    if state.role != "state" or not _IDENTIFIER.fullmatch(text):
+        return None
+    source = symbols.get(text)
+    return source if source is not None and source.role in ("parameter", "constant") else None
+
+
+def _nominal_value(symbol: Any) -> tuple[float | None, DiagnosticItem | None]:
+    """The value a parameter or constant has at the nominal point: its own value, else the midpoint of its range."""
+    value, diag = _eval_numeric_field(symbol.value_expr, frozenset(), symbol.name)
+    if diag is not None or value is not None:
+        return value, diag
+    low, ldiag = _eval_numeric_field(symbol.domain_low, frozenset(), symbol.name)
+    high, hdiag = _eval_numeric_field(symbol.domain_high, frozenset(), symbol.name)
+    if ldiag or hdiag:
+        return None, ldiag or hdiag
+    if low is None or high is None:
+        return None, None
+    return low / 2 + high / 2, None
+
+
 def _combine_regime_group(group: EquationGroup) -> Expr:
     """Fold a piecewise regime group into nested `Cond(guard, rhs, ...)`."""
     if len(group.parsed_rhs) == 1 and group.parsed_guards[0] is None:
@@ -327,6 +356,7 @@ def lower_to_sciir(
         return expr_text
 
     symbol_decls: list[SymbolDecl] = []
+    symbols_by_name = {s.name: s for s in blueprint.symbols}
     family_state_names = {f.state_name for f in blueprint.families}
     sym_numeric_values: dict[str, float] = {}
 
@@ -338,7 +368,26 @@ def lower_to_sciir(
                 if v is not None:
                     sym_numeric_values[s.name] = v
             continue
-        val, vdiag = _eval_numeric_field(s.value_expr, frozenset(), s.name)
+        source = _initial_source(s, symbols_by_name)
+        if source is None:
+            val, vdiag = _eval_numeric_field(s.value_expr, frozenset(), s.name)
+        else:
+            # `state(0) = parameter`: the state starts at the parameter's value, whatever value a sweep gives it.
+            up_s, up_p = parsed_unit_objs[s.name], parsed_unit_objs[source.name]
+            if (up_s.dim, up_s.scale, up_s.offset) != (up_p.dim, up_p.scale, up_p.offset):
+                diags.append(DiagnosticItem(
+                    error_code="E_DIMENSIONAL_MISMATCH", offending_collection="symbols", offending_id=s.name,
+                    math_explanation=(f"state {s.name!r} [{s.unit or '1'}] starts at parameter {source.name!r} "
+                                      f"[{source.unit or '1'}]: the two must be in the same unit."),
+                    valid_options=[]))
+                continue
+            val, vdiag = _nominal_value(source)
+            if val is None and vdiag is None:
+                vdiag = DiagnosticItem(
+                    error_code="E_UNDERDETERMINED_SYSTEM", offending_collection="symbols", offending_id=s.name,
+                    math_explanation=(f"state {s.name!r} starts at parameter {source.name!r}, which has neither a value "
+                                      "nor a finite range."),
+                    valid_options=[])
         if vdiag:
             diags.append(vdiag)
             continue
@@ -426,6 +475,7 @@ def lower_to_sciir(
                 strictly_positive=(s.positivity == "positive"),
                 discrete_values=dvals,
                 description=s.description,
+                initial_from=source.name if source is not None else None,
             )
         )
 

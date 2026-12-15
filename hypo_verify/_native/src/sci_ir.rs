@@ -121,6 +121,10 @@ pub struct SymbolDecl {
     pub pool_id: Option<String>,
     #[serde(default)]
     pub description: String,
+    /// A `STATE` whose initial value is a declared parameter or constant (`v1(0) = v0`): every run of the system, at any
+    /// parameter value, starts that state at the parameter's value. `initial_or_default` is its value at the nominal point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -424,6 +428,16 @@ impl SciIR {
                 if vals.is_empty() || vals.iter().any(|v| !v.is_finite()) {
                     return Err(format!("Invalid discrete_values for {}", sym.name));
                 }
+            }
+        }
+        for sym in &self.symbols {
+            let Some(source) = sym.initial_from.as_deref() else { continue };
+            if sym.role != SlotRole::State {
+                return Err(format!("initial_from is only meaningful for a STATE, not {}", sym.name));
+            }
+            match self.symbols.iter().find(|s| s.name == source) {
+                Some(s) if matches!(s.role, SlotRole::ControlParam | SlotRole::Constant) && s.dimension.exponents == sym.dimension.exponents => {}
+                _ => return Err(format!("initial value of {} must be a declared parameter or constant of the same dimension, not {source:?}", sym.name)),
             }
         }
         for lb in &self.let_bindings {

@@ -522,14 +522,17 @@ def _lexical_target(prompt: str) -> str | None:
     """A target only when the wording admits one reading; None keeps the full `IntentCore` contract."""
     ode, random, boundary, box = (bool(r.search(prompt)) for r in (_ODE, _RANDOM, _BOUNDARY, _BOX))
     exists, forall = bool(_EXISTS.search(prompt)), bool(_FORALL.search(prompt))
+    # An imperative to locate the boundary separating two sides of a requirement is read before the stochastic words:
+    # "noise RMS" and "bit-error probability" name closed-form quantities here. `asks_boundary_discovery` already refuses
+    # rates of change, random draws, trials and event probabilities.
+    if asks_boundary_discovery(prompt):
+        return "FIXED_POINT_BOUNDARY"
     if random:
         if _TRIALS.search(prompt) and re.search(r"\bP\s*\(", prompt) and not ode:
             return "MONTE_CARLO_PROBABILITY_CONTRAST"
         if _GAUSS_TAIL.search(prompt) and not (ode or box or exists or _TRIALS.search(prompt)):
             return "FIXED_VALUE_CLAIM_CHECK"
         return None
-    if asks_boundary_discovery(prompt):
-        return "FIXED_POINT_BOUNDARY"
     if boundary:
         return "FIXED_POINT_BOUNDARY" if box else None
     if _STABLE_POINT.search(prompt):

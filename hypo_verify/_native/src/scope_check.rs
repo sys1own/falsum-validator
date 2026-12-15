@@ -1422,12 +1422,12 @@ mod tests {
                 SymbolDecl {
                     name: "x".into(), display_symbol: "x".into(), role: SlotRole::State,
                     slot_index: 0, dimension: SiDimension::dimensionless(), initial_or_default: 1.0,
-                    domain: None, discrete_values: None, strictly_positive: false, pool_id: None, description: "".into(),
+                    domain: None, discrete_values: None, strictly_positive: false, pool_id: None, description: "".into(), initial_from: None,
                 },
                 SymbolDecl {
                     name: "obs_y".into(), display_symbol: "y".into(), role: SlotRole::DerivedObservable,
                     slot_index: 0, dimension: SiDimension::dimensionless(), initial_or_default: 0.0,
-                    domain: None, discrete_values: None, strictly_positive: false, pool_id: None, description: "".into(),
+                    domain: None, discrete_values: None, strictly_positive: false, pool_id: None, description: "".into(), initial_from: None,
                 },
             ],
             let_bindings: vec![],

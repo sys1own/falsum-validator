@@ -8,7 +8,7 @@ from enum import Enum
 from fractions import Fraction
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 
 def _clean_text(value: Any, fallback: str = "") -> str:
@@ -52,8 +52,17 @@ class VerificationContract(BaseModel):
     # Simulation parameters consumed by Sandbox_Execute.
     initial_state: Optional[List[float]] = Field(default=None, max_length=4096)
     initial_values: Optional[Dict[str, float]] = Field(default=None, max_length=4096)
+    # state symbol -> the parameter symbol whose value that state starts at (`v1(0) = v0`); unset when no state is bound
+    initial_bindings: Optional[Dict[str, str]] = Field(default=None, max_length=256)
     dt: float = Field(default=0.01, gt=0.0, le=1e8)
     steps: int = Field(default=1000, ge=1, le=100000)
+
+    @model_serializer(mode="wrap")
+    def _omit_unbound_initial_state(self, handler):
+        data = handler(self)
+        if self.initial_bindings is None:
+            data.pop("initial_bindings", None)
+        return data
 
 
 class ModuleLayer(BaseModel):

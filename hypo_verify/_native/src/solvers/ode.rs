@@ -15,7 +15,7 @@
 //!   bounded non-secular Hamiltonian energy error (`< 1e-3` over 10,000 steps)
 
 use crate::kernel_compiler::{
-    build_buffer_spec, eval_ir_df_dt, eval_ir_jacobian, eval_ir_observables, eval_ir_rhs,
+    bind_initial_states, build_buffer_spec, eval_ir_df_dt, eval_ir_jacobian, eval_ir_observables, eval_ir_rhs,
 };
 use crate::sci_ir::{ArchetypeConfig, SciIR};
 use serde::{Deserialize, Serialize};
@@ -412,6 +412,7 @@ pub fn integrate_sci_ir_ode(
     let df_dt = |t: f64, y: &[f64]| eval_ir_df_dt(ir, t, y, params, constants);
 
     let mut y = spec.initial_states.clone();
+    bind_initial_states(ir, &spec, params, constants, &mut y);
     let total_steps = (sample_points.saturating_sub(1)).max(1) * 4;
     let h = (t1 - t0) / (total_steps as f64);
 
@@ -569,6 +570,55 @@ pub fn windowed_trajectory_peak(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn oscillator_with_bound_velocity(source: &str, source_role: &str) -> SciIR {
+        let sym = |name: &str, role: &str, init: f64, extra: &str| format!(
+            r#"{{"name":"{name}","display_symbol":"{name}","role":"{role}","slot_index":0,"dimension":{{"exponents":[[0,1],[0,1],[0,1],[0,1],[0,1],[0,1],[0,1]],"unit_label":"1"}},"initial_or_default":{init}{extra}}}"#);
+        let node = |name: &str, role: &str, slot: usize| format!(r#"{{"kind":"sym","name":"{name}","role":"{role}","slot_index":{slot}}}"#);
+        let json = format!(
+            r#"{{"schema_version":"invar.sciir.v2","ir_id":"bound_ic","archetype":"ODE_PDE","domain":"PHYSICS_THERMO","user_prompt_digest":"d","assumptions_ledger":[],
+            "symbols":[{x},{v},{p}],
+            "dynamics_or_residuals":[
+              {{"target":"x","target_slot":0,"expr":{vx},"source_text":""}},
+              {{"target":"v","target_slot":1,"expr":{{"kind":"unary","op":"neg","arg":{xx}}},"source_text":""}}],
+            "obligations":[],
+            "config":{{"kind":"ode_pde","t_span":[0.0,6.0],"sample_points":601,"rtol":1e-8,"atol":1e-10,"preferred_solver":"RK4","enable_buckingham_scaling":false}}}}"#,
+            x = sym("x", "STATE", 0.0, ""),
+            v = sym("v", "STATE", 1.75, &format!(r#","initial_from":"{source}""#)),
+            p = sym(source, source_role, 1.75, ""),
+            vx = node("v", "STATE", 1), xx = node("x", "STATE", 0));
+        serde_json::from_str(&json).expect("valid SciIR")
+    }
+
+    #[test]
+    fn a_state_declared_as_a_parameter_follows_that_parameter_on_every_run() {
+        let ir = oscillator_with_bound_velocity("p", "CONTROL_PARAM");
+        ir.validate().unwrap();
+        // x'' = -x, x(0) = 0, x'(0) = p  =>  max |x| = p
+        let peak = |p: f64| integrate_sci_ir_ode(&ir, Some(&[p])).unwrap().states.iter().map(|s| s[0].abs()).fold(0.0, f64::max);
+        for p in [0.5, 1.75, 3.0] {
+            assert!((peak(p) - p).abs() < 1e-3 * p, "peak {} for p = {p}", peak(p));
+        }
+        // without an override the nominal parameter value is used, and the bound state really starts there
+        let nominal = integrate_sci_ir_ode(&ir, None).unwrap();
+        assert_eq!(nominal.states[0][1], 1.75);
+        assert_eq!(integrate_sci_ir_ode(&ir, Some(&[3.0])).unwrap().states[0][1], 3.0);
+    }
+
+    #[test]
+    fn an_initial_value_bound_to_a_constant_or_to_nothing_valid_fails_closed() {
+        assert!(oscillator_with_bound_velocity("c", "CONSTANT").validate().is_ok());
+        // bound to a state, or to a name that is not declared, is refused rather than frozen at its default
+        let mut ir = oscillator_with_bound_velocity("p", "CONTROL_PARAM");
+        ir.symbols[1].initial_from = Some("x".into());
+        assert!(ir.validate().is_err());
+        ir.symbols[1].initial_from = Some("undeclared".into());
+        assert!(ir.validate().is_err());
+        ir.symbols[1].initial_from = None;
+        ir.symbols[0].initial_from = Some("p".into());
+        ir.symbols[0].role = crate::sci_ir::SlotRole::ControlParam;
+        assert!(ir.validate().is_err()); // only a STATE may carry a bound initial value
+    }
 
     #[test]
     fn mprk22_rejects_alpha_not_equal_to_one() {

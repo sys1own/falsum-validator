@@ -1248,7 +1248,7 @@ def _iv(node: ast.AST, box: Bounds) -> _IV:
                     for _ in range(k):
                         out = out * a
                 return _IV(1) / out if exponent < 0 else out
-            return (_iv(node.right, box) * a.op("log")).op("exp")
+            return ((_IV.rational(exponent) if exponent is not None else _iv(node.right, box)) * a.op("log")).op("exp")
         if isinstance(node.op, ast.Mult) and ast.dump(node.left) == ast.dump(node.right):
             sq = a * a
             return _IV(max(0.0, sq.lo), sq.hi)
@@ -2563,7 +2563,9 @@ def _native_equation_domain_valid(node: ast.AST, box: Bounds) -> bool:
                 a, b = (n.left, n.right) if isinstance(n, ast.BinOp) else n.args
                 exponent = _fraction(b)
                 if exponent is None or exponent.denominator != 1:
-                    x, y = _iv(a, box), _iv(b, box)
+                    # A constant exponent (`-3.5`, `-7/2`, `-(7.0/2.0)`) is one exact point: the folded ratio's interval
+                    # image is merely outward-rounded, not a varying exponent.
+                    x, y = _iv(a, box), (_IV.rational(exponent) if exponent is not None else _iv(b, box))
                     # Near-integer exponent snapping is a healing operation.
                     if y.lo != y.hi or abs(y.lo-round(y.lo)) < 1e-12 or x.lo < 1e-30: return False
                     power = y * x.op("log")

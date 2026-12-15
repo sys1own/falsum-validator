@@ -455,6 +455,105 @@ def _pointwise_extremum_claims(core: IntentCore, notes: list[str]) -> IntentCore
     return core.model_copy(update={"functionals": kept, "claims": claims})
 
 
+_STATE_RATE = re.compile(r"d\(\s*([A-Za-z_]\w*)\s*\)\s*/\s*dt")
+
+
+def _linear_in_states(text: str, states: set[str], named: dict[str, str] | None = None
+                      ) -> tuple[dict[str, Fraction], Fraction] | None:
+    """`(coefficients, constant)` of an expression that is a constant-coefficient linear form of `states`, else None.
+
+    `named` maps an intermediate observable to its defining expression, so `D = x2 - x1` and `E = 2*D` resolve through."""
+    named = named or {}
+
+    def walk(node: ast.AST, depth: int = 0) -> tuple[dict[str, Fraction], Fraction] | None:
+        if depth > 16:
+            return None
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            return {}, Fraction(str(node.value))
+        if isinstance(node, ast.Name):
+            if node.id in states:
+                return {node.id: Fraction(1)}, Fraction(0)
+            if node.id in named:
+                try:
+                    return walk(ast.parse(named[node.id].replace("^", "**").strip(), mode="eval").body, depth + 1)
+                except (SyntaxError, ValueError):
+                    return None
+            return None
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
+            inner = walk(node.operand, depth + 1)
+            sign = -1 if isinstance(node.op, ast.USub) else 1
+            return None if inner is None else ({k: sign * v for k, v in inner[0].items()}, sign * inner[1])
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+            a, b = walk(node.left, depth + 1), walk(node.right, depth + 1)
+            if a is None or b is None:
+                return None
+            if isinstance(node.op, (ast.Add, ast.Sub)):
+                sign = 1 if isinstance(node.op, ast.Add) else -1
+                merged = dict(a[0])
+                for k, v in b[0].items():
+                    merged[k] = merged.get(k, Fraction(0)) + sign * v
+                return merged, a[1] + sign * b[1]
+            if isinstance(node.op, ast.Mult):
+                if a[0] and b[0]:
+                    return None  # a product of two states is not linear
+                (lin, scale) = (a, b[1]) if a[0] or not b[0] else (b, a[1])
+                return {k: v * scale for k, v in lin[0].items()}, lin[1] * scale
+            if b[0] or b[1] == 0:
+                return None
+            return {k: v / b[1] for k, v in a[0].items()}, a[1] / b[1]
+        return None
+    try:
+        return walk(ast.parse(text.replace("^", "**").strip(), mode="eval").body)
+    except (SyntaxError, ValueError):
+        return None
+
+
+def _lift_linear_trajectory_targets(core: IntentCore, notes: list[str]) -> IntentCore:
+    """A peak / extremum of `D = a1 x1 + a2 x2 + c` is a peak of a state: `D` gets its own rate `a1 x1' + a2 x2'`.
+
+    Certified trajectory extrema read a differentiated STATE. A derived observable that is a constant-coefficient linear
+    form of ODE states (a relative displacement `x2 - x1`) is an exact state of the same system: `D(0)` is the form at
+    the initial values and `D' = sum a_i x_i'` (the Runge-Kutta stages of `D` are the same combination of the stages of the
+    `x_i`, so the integrated `D` is the combination of the integrated `x_i`). Nothing is lifted unless every state it reads has one
+    unguarded rate and a plain numeric initial value; any other target stays as written and is refused as before."""
+    rates = {}
+    for e in core.equations:
+        m = _STATE_RATE.fullmatch(e.lhs.strip()) if e.form == "ode" else None
+        if m:
+            rates.setdefault(m.group(1), []).append(e)
+    states = {q.name: q for q in core.quantities if q.role == "state"}
+    defined = {e.lhs.strip(): e for e in core.equations if e.form == "algebraic_explicit" and not e.guard.strip()}
+    named = {name: e.rhs for name, e in defined.items()}
+    # `max_t A(t)` with `A = abs(D)` is `max_t |D(t)|`, the peak magnitude of `D` (an exact identity, as `_ABS_TARGET`)
+    functionals = []
+    for f in core.functionals:
+        folded = _ABS_TARGET.match(defined[f.target.strip()].rhs) if f.op == "max" and f.target.strip() in defined else None
+        functionals.append(f.model_copy(update={"op": "abs_max", "target": folded.group(1)}) if folded else f)
+    lifted: dict[str, tuple[CoreEquation, str]] = {}
+    for f in functionals:
+        name = f.target.strip()
+        if f.op not in ("max", "min", "abs_max") or name in states or name in lifted or name not in defined:
+            continue
+        form = _linear_in_states(defined[name].rhs, set(states), named)
+        if form is None or not form[0] or any(len(rates.get(s, ())) != 1 or rates[s][0].guard.strip() for s in form[0]):
+            continue
+        try:
+            initial = form[1] + sum(c * Fraction(states[s].value_expr.strip()) for s, c in form[0].items())
+        except (ValueError, ZeroDivisionError):
+            continue  # an initial value that is not a plain number (a parameter, an expression) is not lifted
+        rhs = " + ".join(f"({c}) * ({rates[s][0].rhs.strip()})" for s, c in sorted(form[0].items()))
+        rate = CoreEquation(name=f"d_{name}", form="ode", lhs=f"d({name})/dt", rhs=rhs, solve_for="", guard="", origin="derived")
+        lifted[name] = (rate, repr(float(initial)))
+    if not lifted:
+        return core
+    quantities = [q.model_copy(update={"role": "state", "value_expr": lifted[q.name][1]}) if q.name in lifted else q
+                  for q in core.quantities]
+    equations = [e for e in core.equations if e.lhs.strip() not in lifted or e.form != "algebraic_explicit"]
+    equations += [rate for rate, _ in lifted.values()]
+    notes.append("linear_trajectory_target_lifted_to_state:" + ",".join(sorted(lifted)))
+    return core.model_copy(update={"quantities": quantities, "equations": equations, "functionals": functionals})
+
+
 def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyResult:
     """Lift `core` into a validated `IntentBlueprint`. Deterministic; raises `AssemblyError` only on structural impossibility."""
     notes: list[str] = []
@@ -469,6 +568,7 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
     notes.extend(comb_notes)
 
     core = _pointwise_extremum_claims(core, notes)
+    core = _lift_linear_trajectory_targets(core, notes)
 
     # ---- symbols ----
     symbols: list[IntentSymbol] = []

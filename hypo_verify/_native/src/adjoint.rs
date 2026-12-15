@@ -108,13 +108,29 @@ fn iv_trig(a: IntervalF64, is_sin: bool) -> IntervalF64 {
     IntervalF64 { lo: out.lo.max(-1.0), hi: out.hi.min(1.0) }
 }
 
-/// a^c for a literal exponent c: integer powers by outward-rounded multiplication (even powers keep the [0, .] floor),
+/// Value of a variable-free exponent: a literal, a signed literal (`-3.5`) or an exact constant ratio (`-(7.0/2.0)`, `1/3`).
+/// Anything containing a symbol or call is not constant here, and a non-finite result is refused.
+pub(crate) fn const_value(expr: &CselExpr) -> Option<f64> {
+    let v = match expr {
+        CselExpr::Literal { value } => *value,
+        CselExpr::Unary { op, arg } if op == "-" || op == "neg" => -const_value(arg)?,
+        CselExpr::Unary { op, arg } if op == "+" => const_value(arg)?,
+        CselExpr::Binary { op, left, right } => {
+            let (a, b) = (const_value(left)?, const_value(right)?);
+            match op.as_str() { "+" => a + b, "-" => a - b, "*" => a * b, "/" if b != 0.0 => a / b, _ => return None }
+        }
+        _ => return None,
+    };
+    v.is_finite().then_some(v)
+}
+
+/// a^c for a constant exponent c: integer powers by outward-rounded multiplication (even powers keep the [0, .] floor),
 /// negative integers by division, non-integer c only for a strictly positive base (monotone, 16-ULP widened).
 fn iv_pow_const(a: IntervalF64, exponent: &CselExpr) -> Result<IntervalF64, String> {
-    let c = match exponent {
-        CselExpr::Literal { value } => *value,
-        CselExpr::Unary { op, arg } if op == "-" || op == "neg" => match &**arg { CselExpr::Literal { value } => -*value, _ => return Err("unsupported non-constant exponent".into()) },
-        _ => return Err("unsupported non-constant exponent".into()),
+    let c = match const_value(exponent) {
+        Some(c) => c,
+        None if matches!(exponent, CselExpr::Literal { .. }) => return Err("unsupported non-finite exponent".into()),
+        None => return Err("unsupported non-constant exponent".into()),
     };
     if !c.is_finite() { return Err("unsupported non-finite exponent".into()); }
     if c == c.round() && c.abs() <= 64.0 {
@@ -441,10 +457,7 @@ pub(crate) fn parse_certificate_expressions(exprs: &[String], n: usize) -> Resul
 
 /// d/dx a^c = c * a^(c-1) * a' for a literal exponent c (integer or rational); anything else fails closed.
 fn power_rule(base: &CselExpr, exponent: &CselExpr, da: CselExpr) -> Result<CselExpr, String> {
-    let c = match exponent {
-        CselExpr::Literal { value } if value.is_finite() => *value,
-        _ => return Err("unsupported certificate exponent: only literal constants are differentiable".into()),
-    };
+    let c = const_value(exponent).ok_or_else(|| String::from("unsupported certificate exponent: only constant exponents are differentiable"))?;
     let reduced = if c == 2.0 { base.clone() } else if c == 1.0 { lit(1.0) } else {
         CselExpr::Binary { op: "^".into(), left: Box::new(base.clone()), right: Box::new(lit(c - 1.0)) }
     };
@@ -886,12 +899,12 @@ pub fn reverse_adjoint(
                 reverse_adjoint(right, dr, grads)
             }
             "^" | "**" => {
-                if let CselExpr::Literal { value: p } = right.as_ref() {
+                if let Some(p) = const_value(right) {
                     let pow_m1 = CselExpr::Call {
                         func: "safe_pow".into(),
                         args: vec![*left.clone(), lit(p - 1.0)],
                     };
-                    let dl = mul(adjoint, mul(lit(*p), pow_m1));
+                    let dl = mul(adjoint, mul(lit(p), pow_m1));
                     reverse_adjoint(left, dl, grads)
                 } else {
                     // d/dl (l^r) = r * l^(r-1)
@@ -1410,6 +1423,12 @@ mod certificate_extension_tests {
             ("x^0.5 + x^-1", bin("+", bin("^", sym(), num(0.5)), bin("^", sym(), num(-1.0))), 0.3, 4.0),
             ("erf(x/2)*exp(x)", bin("*", c1("erf", bin("/", sym(), num(2.0))), c1("exp", sym())), -2.0, 2.0),
             ("pow(x,4)", CselExpr::Call { func: "pow".into(), args: vec![sym(), num(4.0)] }, -1.5, 1.5),
+            ("x^(-3.5) with a signed literal exponent", bin("^", sym(), CselExpr::Unary { op: "-".into(), arg: Box::new(num(3.5)) }), 0.3, 4.0),
+            ("x^(-(7.0/2.0)) with a folded ratio exponent", bin("^", sym(), CselExpr::Unary { op: "-".into(), arg: Box::new(bin("/", num(7.0), num(2.0))) }), 0.3, 4.0),
+            ("x^(-0.5)", bin("^", sym(), num(-0.5)), 0.3, 4.0),
+            ("isentropic (1 + 0.2 x^2)^(-3.5)", bin("^", bin("+", num(1.0), bin("*", num(0.2), bin("^", sym(), num(2.0)))),
+                CselExpr::Unary { op: "-".into(), arg: Box::new(bin("/", num(7.0), num(2.0))) }), 0.4, 3.0),
+            ("pow(x, -(7/2))", CselExpr::Call { func: "pow".into(), args: vec![sym(), CselExpr::Unary { op: "-".into(), arg: Box::new(bin("/", num(7.0), num(2.0))) }] }, 0.3, 4.0),
         ]
     }
 
@@ -1468,6 +1487,27 @@ mod certificate_extension_tests {
         let mut env = HashMap::new();
         env.insert("x".to_string(), IntervalF64 { lo: -1.0, hi: 1.0 });
         assert!(eval_interval(&bin("^", sym(), num(0.5)), &env).is_err()); // fractional power over a non-positive base
+    }
+
+    #[test]
+    fn negative_and_fractional_constant_powers_fail_closed_unless_the_base_is_strictly_positive() {
+        let env = |lo: f64, hi: f64| HashMap::from([("x".to_string(), IntervalF64 { lo, hi })]);
+        for exponent in [-3.5, -0.5, -7.0 / 2.0] {
+            let e = bin("^", sym(), CselExpr::Unary { op: "-".into(), arg: Box::new(num(-exponent)) });
+            for (lo, hi) in [(-1.0, 2.0), (0.0, 2.0), (-2.0, -1.0), (-0.0, 0.0)] {
+                assert!(eval_interval(&e, &env(lo, hi)).is_err(), "x^{exponent} on [{lo}, {hi}] must fail closed");
+            }
+            let ok = eval_interval(&e, &env(0.5, 2.0)).unwrap();
+            let (a, b) = (0.5f64.powf(exponent), 2.0f64.powf(exponent));
+            assert!(ok.lo <= a.min(b) && ok.hi >= a.max(b), "{ok:?} must enclose [{}, {}]", a.min(b), a.max(b));
+            assert!(ok.lo > 0.0 && ok.hi.is_finite());
+        }
+        // a non-constant exponent (a symbol, or a call on a symbol) is never folded
+        assert!(eval_interval(&bin("^", sym(), sym()), &env(1.0, 2.0)).is_err());
+        assert!(eval_interval(&bin("^", sym(), c1("exp", sym())), &env(1.0, 2.0)).is_err());
+        // division by a constant zero is not a constant exponent
+        assert!(eval_interval(&bin("^", sym(), bin("/", num(1.0), num(0.0))), &env(1.0, 2.0)).is_err());
+        assert!(certificate_derivative(&bin("^", sym(), c1("sin", sym())), "x").is_err());
     }
 
     #[test]

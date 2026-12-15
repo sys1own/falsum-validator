@@ -145,6 +145,16 @@ class SymbolDecl(BaseModel):
     strictly_positive: bool = False
     pool_id: Optional[str] = None
     description: str = ""
+    # A STATE whose initial value is a declared parameter or constant (`v1(0) = v0`). `initial_or_default` is its value at
+    # the nominal parameter point; every run at another parameter value starts the state at that value instead.
+    initial_from: Optional[str] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unbound_initial(self, handler):
+        data = handler(self)
+        if self.initial_from is None:
+            data.pop("initial_from", None)
+        return data
 
     @model_validator(mode="after")
     def _validate_fields(self) -> "SymbolDecl":
@@ -158,6 +168,26 @@ class SymbolDecl(BaseModel):
             ):
                 raise ValueError(f"Invalid discrete_values for {self.name}")
         return self
+
+
+def state_initial_bindings(symbols) -> dict[str, str]:
+    """`{state: source}` for every STATE that starts at a declared parameter or constant (`v1(0) = v0`).
+
+    Fails closed: only a STATE may carry a binding, and its source must be a declared CONTROL_PARAM or CONSTANT of the
+    same dimension, so no binding can point at another state (a cycle), at nothing, or at a quantity of another kind."""
+    by_name = {s.name: s for s in symbols}
+    bindings: dict[str, str] = {}
+    for s in symbols:
+        source = getattr(s, "initial_from", None)
+        if source is None:
+            continue
+        origin = by_name.get(source)
+        if (s.role != SlotRole.STATE or origin is None or origin.role not in (SlotRole.CONTROL_PARAM, SlotRole.CONSTANT)
+                or list(origin.dimension.exponents) != list(s.dimension.exponents)):
+            raise ValueError(
+                f"initial value of {s.name!r} must be a declared parameter or constant of the same dimension, not {source!r}")
+        bindings[s.name] = source
+    return bindings
 
 
 class ConservationPoolSpec(BaseModel):
@@ -580,6 +610,11 @@ class SciIR(BaseModel):
     config: ArchetypeConfig = Field(default_factory=OdePdeConfig)
     builder_studio: BuilderStudioSpec = Field(default_factory=BuilderStudioSpec)
     ihcg_commitment_blake3: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _state_initial_values_name_parameters(self) -> "SciIR":
+        state_initial_bindings(self.symbols)
+        return self
 
     def to_macro_domain(self) -> str:
         return to_macro_domain(self.domain)
