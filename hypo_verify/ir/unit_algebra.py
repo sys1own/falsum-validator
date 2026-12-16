@@ -1,8 +1,8 @@
 """Pass 2: Exact rational dimension & scale algebra over `invar.expr.v1` AST (layer 2: ir).
 
 Canonical dimension order is `[M, L, T, I, Theta, N, J]` (`ir.units.SCI_ORDER`).
-Research computes in the user's declared units by inserting exact rational conversion
-factors without rewriting user numbers or claim thresholds.
+Research computes in the user's declared units by inserting exact conversion factors
+(rationals, or expressions in ``pi``) without rewriting user numbers or claim thresholds.
 """
 from __future__ import annotations
 
@@ -29,6 +29,8 @@ from hypo_verify.ir.expr_ast import (
 from hypo_verify.ir.units import (
     DIM_ZERO,
     Dim,
+    ExactScale,
+    IrrationalScale,
     UnitError,
     UnitParse,
     _dim_add,
@@ -70,7 +72,7 @@ class UnitAlgebraError(ValueError):
 @dataclass(frozen=True)
 class NodeUnit:
     dim: Dim
-    scale: Fraction | float
+    scale: ExactScale
     offset: Fraction = Fraction(0)
     kind: Literal["linear", "affine"] = "linear"
     wildcard: bool = False
@@ -91,42 +93,51 @@ class UnitRewriteResult:
     changed: bool
 
 
-def _to_fraction_or_incoherent(val: Fraction | float, context: str) -> Fraction:
-    if isinstance(val, Fraction):
-        return val
-    if not math.isfinite(val):
-        raise UnitAlgebraError("E_UNIT_INCOHERENT", f"Non-finite scale factor in {context}")
-    return Fraction(val).limit_denominator(10**12)
-
-
-def _scale_ratio(src: Fraction | float, dst: Fraction | float) -> Fraction:
+def _scale_ratio(src: ExactScale, dst: ExactScale) -> ExactScale:
+    if isinstance(src, float) or isinstance(dst, float):  # a rounded factor could certify a false claim
+        raise UnitAlgebraError("E_UNIT_INCOHERENT", f"Inexact unit scale {src!r} -> {dst!r}")
     if src == dst:
         return Fraction(1)
-    if isinstance(src, Fraction) and isinstance(dst, Fraction):
-        if dst == 0:
-            raise UnitAlgebraError("E_UNIT_INCOHERENT", "Zero destination unit scale")
-        return src / dst
-    sf = _to_fraction_or_incoherent(src, "source scale")
-    df = _to_fraction_or_incoherent(dst, "target scale")
-    if df == 0:
+    if dst == 0:
         raise UnitAlgebraError("E_UNIT_INCOHERENT", "Zero destination unit scale")
-    return sf / df
+    return src / dst
 
 
 def _const_node(frac: Fraction) -> Const:
     return Const(num=str(frac.numerator), den=str(frac.denominator))
 
 
-def _mul_factor(node: Expr, factor: Fraction) -> Expr:
+def _scale_node(factor: ExactScale) -> Expr:
+    """The conversion factor as an expression: ``pi`` and ``log(2)`` stay named, so a prover bounds them itself."""
+    if not isinstance(factor, IrrationalScale):
+        return _const_node(factor)
+    node: Expr = _const_node(factor.rational)
+    for atom, exponent in factor.powers:
+        if atom == "pi":
+            base: Expr = Sym(name="pi")
+        elif atom == "ln2":
+            base = Call(fn="log", args=(_const_node(Fraction(2)),))
+        else:
+            base = _const_node(Fraction(atom))
+        size = abs(exponent)
+        if size == Fraction(1, 2):
+            base = Call(fn="sqrt", args=(base,))
+        elif size != 1:
+            base = Binary(op="pow", lhs=base, rhs=_const_node(size))
+        node = Binary(op="mul" if exponent > 0 else "div", lhs=node, rhs=base)
+    return node
+
+
+def _mul_factor(node: Expr, factor: ExactScale) -> Expr:
     if factor == 1:
         return node
-    return Binary(op="mul", lhs=_const_node(factor), rhs=node)
+    return Binary(op="mul", lhs=_scale_node(factor), rhs=node)
 
 
 def _affine_to_absolute(node: Expr, unit: NodeUnit, conversions: list[ScaleConversion]) -> tuple[Expr, NodeUnit]:
     if unit.kind != "affine":
         return node, unit
-    sc = _to_fraction_or_incoherent(unit.scale, "affine scale")
+    sc = unit.scale
     off = unit.offset
     scaled = _mul_factor(node, sc)
     abs_expr: Expr = Binary(op="add", lhs=scaled, rhs=_const_node(off)) if off != 0 else scaled
@@ -230,14 +241,14 @@ def _align_additive(
 
     if lu.kind == "affine" and ru.wildcard:
         cval = _extract_const_rational(re)
-        expected_off = lu.offset / _to_fraction_or_incoherent(lu.scale, "affine scale")
+        expected_off = lu.offset / lu.scale
         if op == "add" and cval is not None and cval == expected_off:
             return le, re, NodeUnit(dim=lu.dim, scale=lu.scale, offset=Fraction(0), kind="linear", wildcard=False)
         return le, re, lu
 
     if ru.kind == "affine" and lu.wildcard:
         cval = _extract_const_rational(le)
-        expected_off = ru.offset / _to_fraction_or_incoherent(ru.scale, "affine scale")
+        expected_off = ru.offset / ru.scale
         if op == "add" and cval is not None and cval == expected_off:
             return le, re, NodeUnit(dim=ru.dim, scale=ru.scale, offset=Fraction(0), kind="linear", wildcard=False)
         return le, re, ru
@@ -316,18 +327,10 @@ def _infer_expr(
                 re, ru = _affine_to_absolute(re, ru, conversions)
             if node.op == "mul":
                 new_dim = _dim_add(lu.dim, ru.dim)
-                new_scale = (
-                    lu.scale * ru.scale
-                    if isinstance(lu.scale, Fraction) and isinstance(ru.scale, Fraction)
-                    else float(lu.scale) * float(ru.scale)
-                )
+                new_scale = lu.scale * ru.scale
             else:
                 new_dim = _dim_sub(lu.dim, ru.dim)
-                new_scale = (
-                    lu.scale / ru.scale
-                    if isinstance(lu.scale, Fraction) and isinstance(ru.scale, Fraction)
-                    else float(lu.scale) / float(ru.scale)
-                )
+                new_scale = lu.scale / ru.scale
             return (
                 Binary(op=node.op, lhs=le, rhs=re),
                 NodeUnit(dim=new_dim, scale=new_scale, wildcard=(lu.wildcard and ru.wildcard)),
@@ -367,10 +370,7 @@ def _infer_expr(
                 conversions.append(ScaleConversion(reason="pow_fractional_base_si", factor=str(l_fac)))
                 lu = NodeUnit(dim=lu.dim, scale=Fraction(1))
             new_dim = _dim_scale(lu.dim, q)
-            if isinstance(lu.scale, Fraction) and q.denominator == 1:
-                new_sc: Fraction | float = lu.scale ** q.numerator
-            else:
-                new_sc = Fraction(1)
+            new_sc = lu.scale ** q.numerator if q.denominator == 1 else Fraction(1)
             return Binary(op="pow", lhs=le, rhs=re), NodeUnit(dim=new_dim, scale=new_sc)
 
     if isinstance(node, Call):
@@ -410,19 +410,14 @@ def _infer_expr(
             new_dim = _dim_scale(au.dim, Fraction(1, 2))
             if au.scale == 1:
                 new_sc = Fraction(1)
-            elif isinstance(au.scale, Fraction):
-                sq = _is_perfect_rational_square(au.scale)
+            else:
+                sq = _is_perfect_rational_square(au.scale) if isinstance(au.scale, Fraction) else None
                 if sq is not None:
                     new_sc = sq
                 else:
                     ae = _mul_factor(ae, au.scale)
                     conversions.append(ScaleConversion(reason="sqrt_base_si", factor=str(au.scale)))
                     new_sc = Fraction(1)
-            else:
-                fac = _scale_ratio(au.scale, Fraction(1))
-                ae = _mul_factor(ae, fac)
-                conversions.append(ScaleConversion(reason="sqrt_base_si", factor=str(fac)))
-                new_sc = Fraction(1)
             return Call(fn=node.fn, args=(ae,)), NodeUnit(dim=new_dim, scale=new_sc, wildcard=au.wildcard)
 
         if fn in ("abs", "fabs") and len(inferred) == 1:
@@ -518,7 +513,7 @@ def rewrite_expression_units(
     *,
     render_dialect: str = "formal",
 ) -> UnitRewriteResult:
-    """Infer dimensions & scales for an expression and insert exact rational conversion factors."""
+    """Infer dimensions & scales for an expression and insert exact conversion factors."""
     ast_node = parse_expr(expr_or_text, "formal") if isinstance(expr_or_text, str) else expr_or_text
     conversions: list[ScaleConversion] = []
     rewritten, inferred = _infer_expr(ast_node, symbol_units, conversions)
@@ -620,11 +615,7 @@ def rewrite_model_body_units(
     for target_name, semantics, expr_text in dynamics:
         target_u = sym_units.get(target_name)
         if semantics == "DERIVATIVE" and target_u is not None and t_unit is not None:
-            sc = (
-                target_u.scale / t_unit.scale
-                if isinstance(target_u.scale, Fraction) and isinstance(t_unit.scale, Fraction)
-                else float(target_u.scale) / float(t_unit.scale)
-            )
+            sc = target_u.scale / t_unit.scale
             eff_target: NodeUnit | None = NodeUnit(
                 dim=_dim_sub(target_u.dim, t_unit.dim),
                 scale=sc,

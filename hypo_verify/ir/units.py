@@ -43,10 +43,116 @@ class UnitError(ValueError):
         super().__init__(f"{code}: {message}" if message else code)
 
 
+# Rational brackets of the two transcendental bases, one unit apart in the last of 36 digits.
+_ATOM_BOUNDS = {
+    "pi": (Fraction("3.14159265358979323846264338327950288"), Fraction("3.14159265358979323846264338327950289")),
+    "ln2": (Fraction("0.693147180559945309417232121458176568"), Fraction("0.693147180559945309417232121458176569")),
+}
+
+
+def _integer_root(n: int, k: int) -> int:
+    """floor(n ** (1/k)) for n >= 0."""
+    if n < 2 or k == 1:
+        return n
+    x = 1 << -(-n.bit_length() // k)
+    while (y := ((k - 1) * x + n // x ** (k - 1)) // k) < x:
+        x = y
+    return x
+
+
+@dataclass(frozen=True)
+class IrrationalScale:
+    """``rational * product(atom ** exponent)``, kept symbolic; an atom is ``pi``, ``ln2`` or a rational radicand.
+
+    No double and no fraction is pi/180. A conversion written with a nearby one lets a prover certify a false claim
+    (``90 deg <= 1.5707963267948966``), so the conversion keeps the constant's name until a prover bounds it on both sides.
+    """
+
+    rational: Fraction
+    powers: tuple[tuple[str, Fraction], ...]
+
+    def __mul__(self, other):
+        if isinstance(other, IrrationalScale):
+            merged = dict(self.powers)
+            for atom, exponent in other.powers:
+                merged[atom] = merged.get(atom, Fraction(0)) + exponent
+            return _make_scale(self.rational * other.rational, merged)
+        if isinstance(other, (int, Fraction)):
+            return _make_scale(self.rational * other, dict(self.powers))
+        return NotImplemented
+
+    __rmul__ = __mul__
+
+    def __pow__(self, exponent):
+        return scale_power(self, Fraction(exponent))
+
+    def __truediv__(self, other):
+        if isinstance(other, (int, Fraction, IrrationalScale)):
+            return self * scale_power(other, Fraction(-1))
+        return NotImplemented
+
+    def __rtruediv__(self, other):
+        return scale_power(self, Fraction(-1)) * other
+
+    def __float__(self) -> float:
+        value = 1.0
+        for atom, exponent in self.powers:
+            base = math.pi if atom == "pi" else math.log(2.0) if atom == "ln2" else float(Fraction(atom))
+            value *= base ** float(exponent)
+        return value * self.rational.numerator / self.rational.denominator
+
+    def bounds(self) -> tuple[Fraction, Fraction]:
+        lo = hi = abs(self.rational)
+        for atom, exponent in self.powers:
+            if atom in _ATOM_BOUNDS:
+                a, b = _ATOM_BOUNDS[atom]
+            else:
+                a = b = Fraction(atom)
+            k, grid = exponent.denominator, 10**40
+            if k > 1:
+                a = Fraction(_integer_root(a.numerator * grid**k // a.denominator, k), grid)
+                b = Fraction(_integer_root(b.numerator * grid**k // b.denominator, k) + 1, grid)
+            n = exponent.numerator
+            a, b = (a**n, b**n) if n > 0 else (b**n, a**n)
+            lo, hi = lo * a, hi * b
+        return (lo, hi) if self.rational >= 0 else (-hi, -lo)
+
+    def __str__(self) -> str:
+        return "*".join([str(self.rational)] + [a if e == 1 else f"{a}^({e})" for a, e in self.powers])
+
+
+ExactScale = Fraction | IrrationalScale
+
+
+def _make_scale(rational: Fraction, powers: dict[str, Fraction]) -> ExactScale:
+    kept = {}
+    for atom, exponent in powers.items():
+        if atom not in _ATOM_BOUNDS and exponent.denominator == 1:
+            rational *= Fraction(atom) ** exponent.numerator
+        elif exponent != 0:
+            kept[atom] = exponent
+    return IrrationalScale(rational, tuple(sorted(kept.items()))) if kept and rational else rational
+
+
+def scale_power(scale: int | ExactScale, exponent: Fraction) -> ExactScale:
+    """``scale ** exponent`` without rounding: a root that is not rational stays symbolic."""
+    rational = scale.rational if isinstance(scale, IrrationalScale) else Fraction(scale)
+    powers = {a: e * exponent for a, e in scale.powers} if isinstance(scale, IrrationalScale) else {}
+    n, k = exponent.numerator, exponent.denominator
+    if k == 1:
+        return _make_scale(rational**n, powers)
+    root = Fraction(_integer_root(abs(rational.numerator), k), _integer_root(rational.denominator, k))
+    if root**k == rational:
+        return _make_scale(root**n, powers)
+    atom = str(rational)
+    powers[atom] = powers.get(atom, Fraction(0)) + exponent
+    return _make_scale(Fraction(1), powers)
+
+
 @dataclass(frozen=True)
 class UnitParse:
     dim: Dim
-    scale: Fraction | float
+    scale: ExactScale
     offset: Fraction = Fraction(0)
     kind: Literal["linear", "affine"] = "linear"
     tags: frozenset[str] = field(default_factory=frozenset)
@@ -57,11 +163,18 @@ class UnitParse:
         return all(e == 0 for e in self.dim)
 
     def to_si_rational(self, value: Fraction | int | float | str) -> Fraction:
+        """The exact SI value; an irrational scale (degrees, nats) has none, see ``to_si_bounds``."""
+        if isinstance(self.scale, IrrationalScale):
+            raise UnitError("UNIT_SCALE_IRRATIONAL", f"no rational SI value for scale {self.scale}")
+        return self.to_si_bounds(value)[0]
+
+    def to_si_bounds(self, value: Fraction | int | float | str) -> tuple[Fraction, Fraction]:
+        """``value`` of this unit in SI as ``(lo, hi)``: equal when the scale is rational, a tight bracket otherwise."""
         v = value if isinstance(value, Fraction) else Fraction(str(value))
-        sc = self.scale if isinstance(self.scale, Fraction) else Fraction(str(self.scale))
-        if self.kind == "affine":
-            return v * sc + self.offset
-        return v * sc
+        lo, hi = self.scale.bounds() if isinstance(self.scale, IrrationalScale) else (self.scale, self.scale)
+        off = self.offset if self.kind == "affine" else Fraction(0)
+        a, b = v * lo + off, v * hi + off
+        return (a, b) if a <= b else (b, a)
 
     def canonical_si_unit(self) -> str:
         if self.is_dimensionless:
@@ -127,9 +240,9 @@ _PREFIXES: dict[str, Fraction] = {
 }
 
 # (dim, scale, prefixable, offset, kind, tags)
-_UnitDef = tuple[Dim, Fraction | float, bool, Fraction, Literal["linear", "affine"], frozenset[str]]
+_UnitDef = tuple[Dim, ExactScale, bool, Fraction, Literal["linear", "affine"], frozenset[str]]
 
-def _u(dim: Dim, scale: Fraction | float = Fraction(1), prefixable: bool = True,
+def _u(dim: Dim, scale: ExactScale = Fraction(1), prefixable: bool = True,
        offset: Fraction = Fraction(0), kind: Literal["linear", "affine"] = "linear",
        tags: frozenset[str] = frozenset()) -> _UnitDef:
     return (dim, scale, prefixable, offset, kind, tags)
@@ -143,11 +256,11 @@ _UNITS: dict[str, _UnitDef] = {
     "none": _u(DIM_ZERO, Fraction(1), False),
     "rad": _u(DIM_ZERO, Fraction(1), True),
     "sr": _u(DIM_ZERO, Fraction(1), True),
-    "deg": _u(DIM_ZERO, math.pi / 180.0, False),
+    "deg": _u(DIM_ZERO, IrrationalScale(Fraction(1, 180), (("pi", Fraction(1)),)), False),
     "bit": _u(DIM_ZERO, Fraction(1), True),
     "bits": _u(DIM_ZERO, Fraction(1), False),
-    "nat": _u(DIM_ZERO, 1.0 / math.log(2.0), False),
-    "nats": _u(DIM_ZERO, 1.0 / math.log(2.0), False),
+    "nat": _u(DIM_ZERO, IrrationalScale(Fraction(1), (("ln2", Fraction(-1)),)), False),
+    "nats": _u(DIM_ZERO, IrrationalScale(Fraction(1), (("ln2", Fraction(-1)),)), False),
     "bp": _u(DIM_ZERO, Fraction(1), True),
     "%": _u(DIM_ZERO, Fraction(1, 100), False),
     "percent": _u(DIM_ZERO, Fraction(1, 100), False),
@@ -399,10 +512,10 @@ def parse_unit(label: str) -> UnitParse:
                     rhs = UnitParse(dim=rhs.dim, scale=rhs.scale, offset=Fraction(0), kind="linear", tags=rhs.tags)
             if op == "MUL":
                 new_dim = _dim_add(acc.dim, rhs.dim)
-                new_sc = (acc.scale * rhs.scale) if isinstance(acc.scale, Fraction) and isinstance(rhs.scale, Fraction) else float(acc.scale) * float(rhs.scale)
+                new_sc = acc.scale * rhs.scale
             else:
                 new_dim = _dim_sub(acc.dim, rhs.dim)
-                new_sc = (acc.scale / rhs.scale) if isinstance(acc.scale, Fraction) and isinstance(rhs.scale, Fraction) else float(acc.scale) / float(rhs.scale)
+                new_sc = acc.scale / rhs.scale
             acc = UnitParse(dim=new_dim, scale=new_sc, tags=acc.tags | rhs.tags)
         return acc
 
@@ -433,10 +546,7 @@ def parse_unit(label: str) -> UnitParse:
                 atom = UnitParse(dim=atom.dim, scale=atom.scale, offset=Fraction(0), kind="linear", tags=atom.tags)
             compound_ops += 1
             new_dim = _dim_scale(atom.dim, exp)
-            if isinstance(atom.scale, Fraction) and exp.denominator == 1:
-                new_sc: Fraction | float = atom.scale ** exp.numerator
-            else:
-                new_sc = float(atom.scale) ** float(exp)
+            new_sc = scale_power(atom.scale, exp)
             return UnitParse(dim=new_dim, scale=new_sc, offset=atom.offset if exp == 1 else Fraction(0), kind=atom.kind, tags=atom.tags)
         return atom
 
@@ -453,7 +563,7 @@ def parse_unit(label: str) -> UnitParse:
             if inner.kind == "affine":
                 raise UnitError("UNIT_AFFINE_IN_COMPOUND", f"Affine unit inside sqrt in {label!r}")
             new_dim = _dim_scale(inner.dim, Fraction(1, 2))
-            new_sc = math.sqrt(float(inner.scale))
+            new_sc = scale_power(inner.scale, Fraction(1, 2))
             return UnitParse(dim=new_dim, scale=new_sc, tags=inner.tags)
         if t[0] == "LPAREN":
             consume()

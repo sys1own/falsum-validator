@@ -613,11 +613,7 @@ def lower_to_sciir(
             sem = "DERIVATIVE"
             tu = sym_units.get(tgt)
             if tu is not None and indep_unit is not None:
-                sc = (
-                    tu.scale / indep_unit.scale
-                    if isinstance(tu.scale, Fraction) and isinstance(indep_unit.scale, Fraction)
-                    else float(tu.scale) / float(indep_unit.scale)
-                )
+                sc = tu.scale / indep_unit.scale
                 eff_target: NodeUnit | None = NodeUnit(dim=_dim_sub(tu.dim, indep_unit.dim), scale=sc)
             else:
                 eff_target = tu
@@ -859,7 +855,7 @@ def lower_to_sciir(
                         continue
                     if su.scale != claim_unit_parse.scale and su.dim == claim_unit_parse.dim:
                         # Add derived observable `<name>_claim_unit = factor * <name>`
-                        from hypo_verify.ir.unit_algebra import _scale_ratio
+                        from hypo_verify.ir.unit_algebra import _mul_factor, _scale_ratio
 
                         fac = _scale_ratio(su.scale, claim_unit_parse.scale)
                         cu_name = f"{cmp_node.lhs.name}_claim_unit"
@@ -879,7 +875,9 @@ def lower_to_sciir(
                                 RawEquationDraft(
                                     target=cu_name,
                                     semantics="ASSIGN",
-                                    expr_text=f"({fac.numerator}/{fac.denominator}) * {cmp_node.lhs.name}",
+                                    expr_text=(f"({fac.numerator}/{fac.denominator}) * {cmp_node.lhs.name}"
+                                               if isinstance(fac, Fraction)
+                                               else render_for_sciir(_mul_factor(_Sym(name=cmp_node.lhs.name), fac))),
                                 )
                             )
                         lhs_text = cu_name

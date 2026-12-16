@@ -5,6 +5,7 @@ from __future__ import annotations
 import ast
 from enum import Enum
 from fractions import Fraction
+import math
 import re
 import unicodedata
 from typing import Dict, List, Literal, Optional, Tuple
@@ -188,6 +189,8 @@ def detect_contradiction(
             continue
 
         # Parse units and verify shared dimension
+        # A threshold in an irrational unit (90 deg) is a bracket, and every relation takes its weakest end: a
+        # contradiction is reported only when it holds for the true value.
         parsed_entries: list[tuple[ClaimRecord, Fraction, Fraction | None, tuple, str]] = []
         dims_seen: set[tuple] = set()
         unit_error = False
@@ -202,8 +205,11 @@ def detect_contradiction(
                     advisories.append(f"CONTRADICTION_UNIT_UNPARSED:{r.id}:{exc.code}")
                     unit_error = True
                     break
-                si_lo = up.to_si_rational(val_lo)
-                si_hi = up.to_si_rational(val_hi) if val_hi is not None else None
+                below, above = up.to_si_bounds(val_lo)
+                si_lo = above if r.relation in (Relation.LT, Relation.LE) else below
+                si_hi = up.to_si_bounds(val_hi)[1] if val_hi is not None else None
+                if r.relation == Relation.EQ and below != above:
+                    si_hi = above
                 dims_seen.add(up.dim)
                 si_u = up.canonical_si_unit()
             else:
@@ -235,8 +241,10 @@ def detect_contradiction(
                     expr = var > lo_rv
                 elif rec.relation == Relation.GE:
                     expr = var >= lo_rv
-                elif rec.relation == Relation.EQ:
+                elif rec.relation == Relation.EQ and si_hi is None:
                     expr = var == lo_rv
+                elif rec.relation == Relation.EQ:
+                    expr = z3.And(var >= lo_rv, var <= z3.Q(si_hi.numerator, si_hi.denominator))
                 elif rec.relation == Relation.IN and si_hi is not None:
                     hi_rv = z3.Q(si_hi.numerator, si_hi.denominator)
                     expr = z3.And(var >= lo_rv, var <= hi_rv)
@@ -309,6 +317,34 @@ from hypo_verify.ir.provenance import (
     enforce_role_admissibility,
     scan_quantitative_clauses,
 )
+
+
+def _claimed_si_bounds(rec: ClaimRecord) -> tuple[Fraction, Fraction]:
+    """The claim's threshold in SI as ``(lo, hi)``; an unreadable unit leaves the number as written."""
+    value = Fraction(rec.value)
+    if rec.unit and rec.unit.strip():
+        try:
+            return parse_unit(rec.unit).to_si_bounds(value)
+        except UnitError:
+            pass
+    return value, value
+
+
+def _synthesized_threshold(relation: Relation, lo: Fraction, hi: Fraction) -> float | None:
+    """The double to write into a synthesized obligation. An irrational bound is rounded so the obligation is stronger
+    than the claim (the provers read the printed decimal); an irrational equality has no such double."""
+    if lo == hi:
+        return float(lo)
+    if relation in (Relation.LE, Relation.LT):
+        limit, toward, fits = lo, -math.inf, lambda v: Fraction(repr(v)) <= lo
+    elif relation in (Relation.GE, Relation.GT):
+        limit, toward, fits = hi, math.inf, lambda v: Fraction(repr(v)) >= hi
+    else:
+        return None
+    value = float(limit)
+    while not fits(value):
+        value = math.nextafter(value, toward)
+    return value
 
 
 def _parse_obligation_bound(expr: str) -> Optional[tuple[str, str, Fraction]]:
@@ -384,14 +420,11 @@ def check_claim_coverage_and_strength(
         ]
         if not matched_obs:
             # Attempt deterministic synthesis when fully typed
+            threshold = None
             if rec.symbol and rec.relation not in (Relation.NONE, Relation.IN) and rec.value is not None:
-                val_si = Fraction(rec.value)
-                if rec.unit and rec.unit.strip():
-                    try:
-                        val_si = parse_unit(rec.unit).to_si_rational(val_si)
-                    except UnitError:
-                        pass
-                expr_s = f"{rec.symbol} {rec.relation.value} {float(val_si)!r}"
+                threshold = _synthesized_threshold(rec.relation, *_claimed_si_bounds(rec))
+            if threshold is not None:
+                expr_s = f"{rec.symbol} {rec.relation.value} {threshold!r}"
                 synthesized.append({
                     "id": f"synth_{rec.id}",
                     "obligation_class": "HYPOTHESIS_TARGET",
@@ -418,12 +451,9 @@ def check_claim_coverage_and_strength(
 
         # Exact rational CLAIM_WEAKENED check
         if rec.value is not None and rec.relation in (Relation.LT, Relation.LE, Relation.GT, Relation.GE):
-            claimed_si = Fraction(rec.value)
-            if rec.unit and rec.unit.strip():
-                try:
-                    claimed_si = parse_unit(rec.unit).to_si_rational(claimed_si)
-                except UnitError:
-                    pass
+            # An obligation must be at least as strong as the claim for every value the claimed bound may have.
+            below, above = _claimed_si_bounds(rec)
+            claimed_si = below if rec.relation in (Relation.LE, Relation.LT) else above
             for ob in matched_obs:
                 parsed = _parse_obligation_bound(str(ob.get("expression", "")))
                 if parsed is None:

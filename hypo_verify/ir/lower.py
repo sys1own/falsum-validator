@@ -1167,7 +1167,7 @@ def sciir_to_research_blueprint(
                 _time_scale_frac = (
                     _up.scale
                     if isinstance(_up.scale, Fraction)
-                    else Fraction(str(_up.scale))
+                    else Fraction(str(float(_up.scale)))
                 )
         except Exception:
             _time_scale_frac = Fraction(1)
