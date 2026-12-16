@@ -276,3 +276,32 @@ No raw `^`, broken underscore or leaked placeholder was seen in the three certif
 Intentional fail-closed behaviour, to keep as is: the test 3 rejection, the zero-margin outcome in test 6, the `INCONCLUSIVE` on strict `r < 1.0`, and refusal of non-positive bases under fractional powers.
 
 Run every regression offline (replay) before any further live verification.
+
+## 6. Resolution addendum
+
+The sections above describe the code at `7dfeebd` and are left as written. S1 was fixed in `f893dcc`, the degree and nat unit conversions in `6c1383a`, and the rest in `bc1f9da`.
+
+| ID | Status | What changed |
+|---|---|---|
+| E1, E2 | Closed | Constant exponents are folded into exact rationals; anything else on a dimensioned base fails closed. |
+| C1, C2 | Closed | One constant table; a declared `e` wins (it appears as `e_q` in artifacts). Windows are normalized before extrema are read pointwise; a narrower window on a static model fails closed. |
+| E3 | Closed | Non-negativity survives products and sums and never proves a value nonzero. |
+| V1, D1, R1, R3, T3 | Closed | As proposed. |
+| R2, R4, R6 | Closed | Display only. |
+| R5 | Partly closed | The headline is unchanged; the report now also quotes the claim as asked. |
+| K1 | Closed differently | The kernel still writes the balance value, because the fidelity audit samples it (not writing it broke 36 tests). A residual-balance model now runs one step, so nothing is iterated. |
+| New | Closed | A claim unit that contradicts a dimensionless quantity and the quote's own "dimensionless" wording is cleared. Found in the live re-run of test 3. |
+
+Offline gates on `bc1f9da`: `cargo test --release` 75 passed; `ruff --select F821,PLW1514` clean; `pytest -m "not live" -n 4` 1757 passed, 1 skipped.
+
+Live re-verification (one draw per prompt, `deepseek-v4-pro`, workspace outside the git tree, deleted afterwards):
+
+| Prompt | Verdict | Proof mode | Gates | `vault verify` | Tokens in / out |
+|---|---|---|---|---|---|
+| 1, cube-root speed | `VERIFIED_DISCOVERY` | `DUAL_MODE2B_UNIVERSAL_INTERVAL` | 8/8 | ok, `EVIDENCE` | 4,556 / 1,413 |
+| 3, one crossing | `VERIFIED_BOUNDARY_DISCOVERY` | boundary | 8/8 | ok, `EVIDENCE` | 9,306 / 2,562 |
+| 3, trap, first draw | `INCONCLUSIVE_UNVERIFIED` (`E_CLAIM_UNIT_MISMATCH`) | none (planning) | n/a | manifest ok, not admissible | 14,362 / 9,320 |
+| 3, trap, after the fix | `INCONCLUSIVE_UNVERIFIED` ("no transition in the stated domain") | none (planning) | n/a | manifest ok, not admissible | 11,812 / 3,255 |
+| 6, zero margin | `INCONCLUSIVE_UNVERIFIED` (`BUDGET_EXHAUSTED`) | `DUAL_MODE2B_UNIVERSAL_INTERVAL`, not closed | 7/8 | manifest ok, not admissible | 4,491 / 970 |
+
+The second trap draw is not evidence that the new unit rule fired live; the rule is covered by offline replay.
