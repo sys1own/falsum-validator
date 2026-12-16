@@ -114,6 +114,10 @@ async def finalize_sealed_blueprint(
         )
         if cls_res.get("abort_tautological") and not existence_only:
             message = "TAUTOLOGICAL_TARGET: hypothesis obligation is definitional or domain-entailed"
+            boundary_asked = ihcg_ev.get("quantifier_mode") == "BOUNDARY" or bool(boundary_target_span(question))
+            if boundary_asked and "DOMAIN_ENTAILED" in (cls_res.get("classifications") or {}).values():
+                # a boundary was asked for and the claim holds everywhere: say what that means, certify nothing
+                message += " (no transition in the stated domain)"
             diagnostic: dict[str, Any] = {"code": "TAUTOLOGICAL_TARGET", "classifications": cls_res.get("classifications", {})}
             message = await _with_advisory(sealed, message, diagnostic)
             raise FormalizationError([{

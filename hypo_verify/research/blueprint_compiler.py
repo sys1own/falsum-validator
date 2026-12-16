@@ -35,7 +35,7 @@ from hypo_verify.ir.constants import STANDARD_SI_CONSTANTS
 
 BUILTIN_MATH_AND_RUNTIME: Set[str] = {
     "math", "exp", "log", "log10", "sqrt", "abs", "min", "max",
-    "sin", "cos", "tan", "tanh", "erf", "erfc", "pow", "pi", "e", "inf", "isfinite",
+    "sin", "cos", "tan", "tanh", "erf", "erfc", "pow", "pi", "e", "e_euler", "inf", "isfinite",
     "t", "dt", "state", "initial", "telemetry", "variants",
     *m._ARITIES.keys(),
 }
@@ -1580,10 +1580,10 @@ def compile_and_preflight_blueprint(
                 "source": "LLM_DOMAIN_DEFAULT",
                 "rationale": f"Bound module-level constant {sym} from simulation code_template.",
             })
-        elif sym == "pi":
-            constants["pi"] = {
-                "symbol": "pi",
-                "value": math.pi,
+        elif sym in ("pi", "e_euler"):
+            constants[sym] = {
+                "symbol": sym,
+                "value": math.pi if sym == "pi" else math.e,
                 "si_unit": "",
                 "si_dim": [0] * 7,
                 "source": "REFERENCE_REGISTRY",

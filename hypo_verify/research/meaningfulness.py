@@ -2591,7 +2591,8 @@ def _native_equation_domain_valid(node: ast.AST, box: Bounds) -> bool:
                     # image is merely outward-rounded, not a varying exponent.
                     x, y = _iv(a, box), (_IV.rational(exponent) if exponent is not None else _iv(b, box))
                     # Near-integer exponent snapping is a healing operation.
-                    if not fixed and (y.lo != y.hi or abs(y.lo-round(y.lo)) < 1e-12) or x.lo < 1e-30: return False
+                    varying = exponent is None and not fixed and y.lo != y.hi
+                    if varying or (not fixed and abs(y.lo-round(y.lo)) < 1e-12) or x.lo < 1e-30: return False
                     power = y * x.op("log")
                     if power.lo < -80 or power.hi > 80: return False
                 value = _iv(n, box)
@@ -2622,6 +2623,31 @@ def _equation_arithmetic(expression):
             for a,b in zip([comparison.left,*comparison.comparators],comparison.comparators)]
 
 
+def hin_quantities(ihcg: IhcgGraph, terms: Sequence[ast.AST]) -> tuple[list[dict[str, Any]], int] | None:
+    """The native dimension checker's quantities, with every SI exponent times one integer ``scale``.
+
+    The checker holds integer exponents, so ``scale`` clears the declared fractions and the denominators of every constant
+    root or rational power in ``terms``. None when the scaled exponents do not fit its ``i8``: callers fail closed."""
+    def roots(node: ast.AST) -> int:
+        inner = math.lcm(*(roots(child) for child in ast.iter_child_nodes(node)), 1)
+        exponent = None
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Pow):
+            exponent = _fraction(node.right)
+        elif isinstance(node, ast.Call) and node.func.id == "pow":
+            exponent = _fraction(node.args[1])
+        elif isinstance(node, ast.Call) and node.func.id in {"sqrt", "cbrt"}:
+            exponent = Fraction(1, 2 if node.func.id == "sqrt" else 3)
+        return inner * (exponent.denominator if exponent is not None and exponent.denominator <= 24 else 1)
+
+    declared = [*(s.si_dim for s in ihcg.slots), *(e.si_dim for e in ihcg.equations.values())]
+    scale = math.lcm(1, *(Fraction(float(x)).limit_denominator(24).denominator for dim in declared for x in dim))
+    scale *= math.lcm(1, *(roots(term) for term in terms))
+    if scale > 127 or any(abs(x) * scale > 127 for dim in declared for x in dim):
+        return None
+    return [{"symbol": s.symbol, "si_dimension": [int(round(x * scale)) for x in s.si_dim], "interval": ihcg.omega[s.symbol],
+             "is_state_variable": s.role == "DYNAMIC_STATE", "semantic_tag": s.semantic_tag} for s in ihcg.slots], scale
+
+
 def certify_implementation_fidelity(ihcg: IhcgGraph, uast: Mapping[str, Any], sandbox_runner: Callable[..., Any],
                                     *, budget_seconds: float = 30.0) -> FidelityAudit:
     """Runner adapter: six GridRuns, MC blocks, or a fixed-point residual oracle.
@@ -2639,25 +2665,19 @@ def certify_implementation_fidelity(ihcg: IhcgGraph, uast: Mapping[str, Any], sa
             continue
         result = json.loads(_native.py_check_algebraic_equivalence(_json(_csel(_parse(expected.expression))), _json(_csel(_parse(equations[name]))), iter_limit=30, node_limit=10000, time_limit_ms=5))
         alg = alg and result["equivalent"]
-    # R2-ARCH-006: Uniformly scale rational quarter/half-integer SI exponents to exact ints for Rust HIN.
-    dim_scale = 1
-    for dvec in [*(s.si_dim for s in ihcg.slots), *(e.si_dim for e in ihcg.equations.values())]:
-        if any(isinstance(x, float) and not float(x).is_integer() for x in dvec):
-            if any(abs(x * 2.0 - round(x * 2.0)) > 1e-9 for x in dvec):
-                dim_scale = 4
-            elif dim_scale < 2:
-                dim_scale = 2
-    quantities = [{"symbol": s.symbol, "si_dimension": [int(round(x * dim_scale)) for x in s.si_dim], "interval": ihcg.omega[s.symbol],
-                   "is_state_variable": s.role == "DYNAMIC_STATE", "semantic_tag": s.semantic_tag} for s in ihcg.slots]
+    terms_of = {name: _equation_arithmetic(expression) for name, expression in equations.items()}
+    scaled = hin_quantities(ihcg, [term for terms in terms_of.values() for term in terms])
+    quantities, dim_scale = scaled if scaled is not None else ([], 1)
     arithmetic = {}
     owners = {}
-    for name, expression in equations.items():
-        terms = _equation_arithmetic(expression)
+    for name, terms in terms_of.items():
         for i, term in enumerate(terms):
             key = f"{name}:{i}"
             arithmetic[key] = _csel(term)
             owners[key] = name
-    reports = json.loads(_native.PyHolographicHin(_json(quantities)).verify_equations(_json(arithmetic)))
+    reports = {"all_valid": False, "equations": []}
+    if scaled is not None:
+        reports = json.loads(_native.PyHolographicHin(_json(quantities), dim_scale=dim_scale).verify_equations(_json(arithmetic)))
     dim = reports["all_valid"] and set(equations) == set(ihcg.equations)
     for report in reports["equations"]:
         eq_name = owners[report["equation_name"]]

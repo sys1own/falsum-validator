@@ -114,12 +114,12 @@ def _ast_to_sympy(node: Any, sp: Any, local_syms: Optional[Mapping[str, Any]] = 
         frac = node.as_fraction()
         return sp.Rational(frac.numerator, frac.denominator)
     if isinstance(node, Sym):
-        if node.name == "pi":
-            return sp.pi
-        if node.name == "e":
-            return sp.E
         if local_syms and node.name in local_syms:
             return local_syms[node.name]
+        if node.name == "pi":
+            return sp.pi
+        if node.name in ("e", "e_euler"):
+            return sp.E
         return sp.Symbol(node.name)
     if isinstance(node, Unary):
         return -_ast_to_sympy(node.arg, sp, local_syms)

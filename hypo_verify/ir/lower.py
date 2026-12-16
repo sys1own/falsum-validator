@@ -1367,6 +1367,12 @@ def sciir_to_research_blueprint(
         if tok.lower() not in {"verify", "whether", "check", "compute", "model", "with", "that", "from", "this", "using", "given", "show", "prove"}
     ]
     derived_query = " ".join(prompt_tokens[:8]) or (title or getattr(ir, "title", None) or ir.ir_id)
+    # A balance writes f(x) over x. For a residual (f(x) = 0, or dx/dt = f(x) sought at rest) that is not the model's
+    # iteration and can run away, so the kernel evaluates it once; a declared map keeps iterating.
+    semantics = {str(getattr(e.semantics, "value", e.semantics)) for e in ir.dynamics_or_residuals}
+    if ir.archetype.value == "FIXED_POINT" and "RESIDUAL" in semantics and "MAP" not in semantics:
+        steps = 1
+
     return {
         "blueprint_id": ir.ir_id[:32],
         "title": title or getattr(ir, "title", None) or ir.ir_id,

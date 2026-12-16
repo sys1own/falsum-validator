@@ -426,6 +426,30 @@ impl SIDimensionVector {
         }
     }
 
+    /// Every exponent times `p/q`, or None when a result is not an integer that fits `i8`.
+    pub fn scale_dim(self, p: i32, q: i32) -> Option<Self> {
+        let scale = |d: i8| -> Option<i8> {
+            let n = (d as i32).checked_mul(p)?;
+            if q == 0 || n % q != 0 { None } else { i8::try_from(n / q).ok() }
+        };
+        Some(Self {
+            mass: scale(self.mass)?,
+            length: scale(self.length)?,
+            time: scale(self.time)?,
+            current: scale(self.current)?,
+            temperature: scale(self.temperature)?,
+            amount: scale(self.amount)?,
+            luminosity: scale(self.luminosity)?,
+            semantic_tag: if p == q { self.semantic_tag } else { 0 },
+        })
+    }
+
+    /// True when the componentwise sum (`sign = 1`) or difference (`sign = -1`) leaves `i8`.
+    pub fn combination_overflows(self, other: Self, sign: i32) -> bool {
+        self.to_vec().into_iter().zip(other.to_vec())
+            .any(|(a, b)| i8::try_from(a as i32 + sign * b as i32).is_err())
+    }
+
     pub fn pow_dim(self, exp: i8) -> Self {
         Self {
             mass: self.mass.saturating_mul(exp),
@@ -750,6 +774,10 @@ pub struct HolographicHinArena {
     nodes: Vec<HinNode>,
     active_pairs_reduced: usize,
     wire_metadata: std::collections::BTreeMap<String,WireMetadata>,
+    /// The factor the caller applied to every declared SI exponent (to keep roots integral); `t` takes it too.
+    dim_scale: i8,
+    /// Why the current equation has no exact dimension, if it has none.
+    dimension_fault: Option<String>,
 }
 
 impl HolographicHinArena {
@@ -763,7 +791,47 @@ impl HolographicHinArena {
             nodes: Vec::new(),
             active_pairs_reduced: 0,
             wire_metadata: std::collections::BTreeMap::new(),
+            dim_scale: 1,
+            dimension_fault: None,
         }
+    }
+
+    pub fn set_dim_scale(&mut self, dim_scale: i8) {
+        self.dim_scale = dim_scale.max(1);
+    }
+
+    fn fault(&mut self, warnings: &mut Vec<String>, eq_name: &str, why: &str) {
+        let message = format!("Dimensional Inconsistency at {eq_name}: {why}");
+        warnings.push(message.clone());
+        self.dimension_fault.get_or_insert(message);
+    }
+
+    /// The dimension of `base ^ exponent`. A dimensioned base needs a constant rational exponent.
+    fn power_dim(&mut self, base: SIDimensionVector, exponent: Option<&CselExpr>, eq_name: &str,
+                 warnings: &mut Vec<String>) -> SIDimensionVector {
+        if base.is_dimensionless() {
+            return match exponent {
+                Some(CselExpr::Literal { value }) if (value - value.round()).abs() < 1e-12 && value.abs() <= 12.0 =>
+                    base.pow_dim(value.round() as i8),
+                _ => SIDimensionVector::dimensionless(),
+            };
+        }
+        let ratio = exponent.and_then(crate::adjoint::const_value).and_then(crate::scope_check::rational_from_f64);
+        match ratio {
+            Some((p, q)) => self.scaled_dim(base, p, q, eq_name, warnings),
+            None => {
+                self.fault(warnings, eq_name, "the exponent of a dimensioned base is not a constant rational number");
+                base
+            }
+        }
+    }
+
+    fn scaled_dim(&mut self, base: SIDimensionVector, p: i32, q: i32, eq_name: &str,
+                  warnings: &mut Vec<String>) -> SIDimensionVector {
+        base.scale_dim(p, q).unwrap_or_else(|| {
+            self.fault(warnings, eq_name, "a fractional or out-of-range SI exponent has no exact representation");
+            base
+        })
     }
 
     fn alloc_node(&mut self, kind: HinAgentKind, out_port: HolographicPort) -> usize {
@@ -817,11 +885,12 @@ impl HolographicHinArena {
         let mut promotion_agents = Vec::new();
         let mut dereliction_agents = Vec::new();
         let mut dimensional_warnings = Vec::new();
+        self.dimension_fault = None;
 
         // Check every referenced symbol against the ontology (strictly catch unbound wires)
         let mut ordered_counts:Vec<_>=counts.iter().collect(); ordered_counts.sort_by(|(a,_),(b,_)| a.cmp(b));
         for (sym, &count) in ordered_counts {
-            if !self.ontology.contains_key(sym) && sym != "t" && sym != "pi" && sym != "e" {
+            if !self.ontology.contains_key(sym) && sym != "t" && sym != "pi" && sym != "e" && sym != "e_euler" {
                 unbound_symbols.push(sym.clone());
             } else if count > 1 {
                 promotion_agents.push(format!("!{} (x{})", sym, count));
@@ -925,9 +994,10 @@ impl HolographicHinArena {
         let mut dim_arr = [0i8; 7];
         dim_arr.copy_from_slice(&dim_vec);
 
+        let fault = self.dimension_fault.take();
         EquationReport {
             equation_name: equation_name.to_string(),
-            valid: true,
+            valid: fault.is_none(),
             output_dimensions: dim_arr,
             output_semantic_tag: out_port.dimensions.semantic_tag,
             output_bound: [out_port.bound.lower, out_port.bound.upper],
@@ -935,7 +1005,7 @@ impl HolographicHinArena {
             dereliction_agents,
             unbound_symbols,
             dimensional_warnings,
-            error_message: None,
+            error_message: fault,
         }
     }
 
@@ -964,7 +1034,7 @@ impl HolographicHinArena {
                         dimensions: SIDimensionVector {
                             mass: 0,
                             length: 0,
-                            time: 1,
+                            time: self.dim_scale,
                             current: 0,
                             temperature: 0,
                             amount: 0,
@@ -978,7 +1048,8 @@ impl HolographicHinArena {
                     self.alloc_node(HinAgentKind::StateSource { symbol: "t".into() }, port.clone());
                     return port;
                 }
-                if name == "pi" || name == "e" {
+                // a declared quantity named like a constant keeps its own dimension
+                if !self.ontology.contains_key(name) && (name == "pi" || name == "e" || name == "e_euler") {
                     let v = if name == "pi" { std::f64::consts::PI } else { std::f64::consts::E };
                     let port = HolographicPort {
                         mell_type: MELLType::Linear,
@@ -1038,26 +1109,28 @@ impl HolographicHinArena {
                         };
                         (d, inf, b)
                     }
-                    "*" => (
-                        lp.dimensions.mul_dim(rp.dimensions),
-                        lp.inferable_dimension && rp.inferable_dimension,
-                        lp.bound.mul(rp.bound),
-                    ),
-                    "/" => (
-                        lp.dimensions.div_dim(rp.dimensions),
-                        lp.inferable_dimension && rp.inferable_dimension,
-                        lp.bound.safe_div(rp.bound),
-                    ),
+                    "*" => {
+                        if lp.dimensions.combination_overflows(rp.dimensions, 1) {
+                            self.fault(warnings, eq_name, "SI exponent overflow in a product");
+                        }
+                        (
+                            lp.dimensions.mul_dim(rp.dimensions),
+                            lp.inferable_dimension && rp.inferable_dimension,
+                            lp.bound.mul(rp.bound),
+                        )
+                    }
+                    "/" => {
+                        if lp.dimensions.combination_overflows(rp.dimensions, -1) {
+                            self.fault(warnings, eq_name, "SI exponent overflow in a quotient");
+                        }
+                        (
+                            lp.dimensions.div_dim(rp.dimensions),
+                            lp.inferable_dimension && rp.inferable_dimension,
+                            lp.bound.safe_div(rp.bound),
+                        )
+                    }
                     "^" | "**" => {
-                        let dim = if let CselExpr::Literal { value } = right.as_ref() {
-                            if (value - value.round()).abs() < 1e-12 && value.abs() <= 12.0 {
-                                lp.dimensions.pow_dim(value.round() as i8)
-                            } else {
-                                SIDimensionVector::dimensionless()
-                            }
-                        } else {
-                            SIDimensionVector::dimensionless()
-                        };
+                        let dim = self.power_dim(lp.dimensions, Some(right.as_ref()), eq_name, warnings);
                         (dim, lp.inferable_dimension, IntervalBound::unbounded())
                     }
                     _ => (SIDimensionVector::dimensionless(), true, IntervalBound::unbounded()),
@@ -1096,17 +1169,16 @@ impl HolographicHinArena {
                         p0.bound.safe_div(p1.bound),
                     ),
                     "safe_sqrt" | "sqrt" => {
-                        let d = SIDimensionVector {
-                            mass: p0.dimensions.mass / 2,
-                            length: p0.dimensions.length / 2,
-                            time: p0.dimensions.time / 2,
-                            current: p0.dimensions.current / 2,
-                            temperature: p0.dimensions.temperature / 2,
-                            amount: p0.dimensions.amount / 2,
-                            luminosity: p0.dimensions.luminosity / 2,
-                            semantic_tag: 0,
-                        };
+                        let d = self.scaled_dim(p0.dimensions.with_semantic_tag(0), 1, 2, eq_name, warnings);
                         (d, p0.inferable_dimension, p0.bound.safe_sqrt())
+                    }
+                    "safe_cbrt" | "cbrt" => {
+                        let d = self.scaled_dim(p0.dimensions.with_semantic_tag(0), 1, 3, eq_name, warnings);
+                        (d, p0.inferable_dimension, IntervalBound::unbounded())
+                    }
+                    "pow" => {
+                        let d = self.power_dim(p0.dimensions, args.get(1), eq_name, warnings);
+                        (d, p0.inferable_dimension, IntervalBound::unbounded())
                     }
                     "safe_exp" | "exp" => (
                         SIDimensionVector::dimensionless(),
@@ -1261,6 +1333,7 @@ fn unify_additive_dimensions(
 
 #[pyclass(module = "hypo_verify._native", name = "PyHolographicHin")]
 pub struct PyHolographicHin {
+    dim_scale: i8,
     quantities: Vec<QuantitySpec>,
     wire_metadata: std::collections::BTreeMap<String,WireMetadata>,
 }
@@ -1268,20 +1341,21 @@ pub struct PyHolographicHin {
 #[pymethods]
 impl PyHolographicHin {
     #[new]
-    #[pyo3(signature=(quantities_json, wire_metadata_json=None))]
-    pub fn new(quantities_json: &str, wire_metadata_json: Option<&str>) -> PyResult<Self> {
+    #[pyo3(signature=(quantities_json, wire_metadata_json=None, dim_scale=None))]
+    pub fn new(quantities_json: &str, wire_metadata_json: Option<&str>, dim_scale: Option<i8>) -> PyResult<Self> {
         let quantities: Vec<QuantitySpec> = serde_json::from_str(quantities_json)
             .map_err(|e| PyValueError::new_err(format!("Invalid quantities JSON: {}", e)))?;
         let wire_metadata:std::collections::BTreeMap<String,WireMetadata>=serde_json::from_str(wire_metadata_json.unwrap_or("{}")).map_err(|e| PyValueError::new_err(format!("Invalid wire metadata JSON: {e}")))?;
         let mut arena=HolographicHinArena::new(quantities.clone());
         arena.set_wire_metadata(wire_metadata.clone()).map_err(PyValueError::new_err)?;
-        Ok(Self { quantities, wire_metadata })
+        Ok(Self { quantities, wire_metadata, dim_scale: dim_scale.unwrap_or(1) })
     }
 
     pub fn verify_observational_purity(&self, py: Python<'_>, equations_json: &str) -> PyResult<String> {
         let eqs: std::collections::BTreeMap<String,CselExpr>=serde_json::from_str(equations_json).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let result=py.allow_threads(|| -> Result<serde_json::Value,String> {
             let mut arena=HolographicHinArena::new(self.quantities.clone());
+            arena.set_dim_scale(self.dim_scale);
             arena.set_wire_metadata(self.wire_metadata.clone())?;
             for (name,expr) in eqs { let report=arena.verify_equation(&name,&expr); if !report.valid { return Err(report.error_message.unwrap_or_else(|| "arena lowering failed".into())); } }
             match arena.audit_observational_purity() {
@@ -1299,9 +1373,11 @@ impl PyHolographicHin {
             .map_err(|e| PyValueError::new_err(format!("Invalid equations JSON: {}", e)))?;
         let quantities = self.quantities.clone();
         let wire_metadata=self.wire_metadata.clone();
+        let dim_scale = self.dim_scale;
 
         let result = py.allow_threads(move || {
             let mut arena = HolographicHinArena::new(quantities);
+            arena.set_dim_scale(dim_scale);
             arena.set_wire_metadata(wire_metadata).expect("constructor validates wire metadata");
             let mut keys: Vec<String> = eqs.keys().cloned().collect();
             keys.sort();

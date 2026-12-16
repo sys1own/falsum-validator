@@ -11,6 +11,7 @@ and [] an absent list, so the portable schema compiles for every provider.
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Literal
 
@@ -37,6 +38,22 @@ CoreFunctionalOp = Literal[
     "max", "min", "final", "abs_max", "argmax", "integral", "crossing_time", "eval_at",
     "global_max", "global_min", "prob_exceed", "period",
 ]
+
+
+def _restates_constant(quantity: dict) -> bool:
+    """A declared ``pi`` / ``e`` that only repeats the built-in constant, not a quantity that reuses the name."""
+    value = {"pi": math.pi, "e": math.e, "e_euler": math.e}.get(quantity.get("name"))
+    if value is None or str(quantity.get("role", "")).lower() != "parameter":
+        return False
+    if quantity.get("domain_low") or quantity.get("domain_high") or str(quantity.get("unit", "")).strip() not in ("", "1", "dimensionless"):
+        return False
+    text = str(quantity.get("value_expr", "")).strip()
+    if text in ("", "pi", "e", "e_euler", "exp(1)"):
+        return True
+    try:
+        return abs(float(text) - value) <= 1e-9
+    except ValueError:
+        return False
 
 
 #: reserved names that only mean something when called: `d(x)/dt`, `d2(u)`, `ddx(u)`, `lap(u)`
@@ -153,11 +170,21 @@ class IntentCore(_Wire):
     @classmethod
     def _rename_operator_named_quantities(cls, data: Any) -> Any:
         """A prompt's `d_2` is often declared `d2`, which names the second-derivative operator. An operator is only ever a
-        call, so every non-call occurrence is the user's quantity and takes a free alias. Quotes and units are not touched."""
+        call, so every non-call occurrence is the user's quantity and takes a free alias. Quotes and units are not touched.
+
+        `e` names Euler's number only while no quantity is called that: a user's charge or eccentricity takes an alias, and
+        a declaration that merely restates a built-in constant is dropped."""
         if not isinstance(data, dict) or not isinstance(data.get("quantities"), list):
             return data
+        restated = [q for q in data["quantities"] if isinstance(q, dict) and _restates_constant(q)]
+        if restated:
+            data = {**data, "quantities": [q for q in data["quantities"] if q not in restated]}
         declared = {str(q.get("name")) for q in data["quantities"] if isinstance(q, dict)}
         aliases = {name: alias for name, alias in operator_aliases(declared).items() if alias not in declared}
+        if "e" in declared and "e_q" not in declared:
+            aliases["e"] = "e_q"
+        elif any(q.get("name") == "e" for q in restated):
+            aliases["e"] = "e_euler"
         if not aliases:
             return data
 

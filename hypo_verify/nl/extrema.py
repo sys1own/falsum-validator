@@ -55,7 +55,7 @@ class BoundExtremum:
 _SAFE_CALLS = {"sqrt": sp.sqrt, "exp": sp.exp, "ln": sp.log, "log": sp.log, "log10": lambda x: sp.log(x, 10), "sin": sp.sin,
                "cos": sp.cos, "tan": sp.tan, "tanh": sp.tanh, "erf": sp.erf, "abs": sp.Abs}
 #: Mathematical constants an expression may name without declaring them (a declared quantity of the same name wins).
-_CONSTANTS = {"pi": sp.pi}
+_CONSTANTS = {"pi": sp.pi, "e_euler": sp.E}
 _PI_LITERAL = "3.141592653589793"
 
 

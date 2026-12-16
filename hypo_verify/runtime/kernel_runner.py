@@ -89,7 +89,7 @@ RUNNER_INTRINSIC_NAMES = frozenset({
     "norm_cdf", "norm_ppf", "logistic_sigmoid", "logit", "hill_eq", "michaelis_menten",
     "kl_term", "shannon_term", "gammainc_reg", "betainc_reg",
     "sqrt", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "erf", "erfc",
-    "exp", "log", "log2", "log10", "floor", "ceil", "fabs", "isfinite", "isnan", "isinf", "pi", "e",
+    "exp", "log", "log2", "log10", "floor", "ceil", "fabs", "isfinite", "isnan", "isinf", "pi", "e", "e_euler",
 })
 
 _PURITY_HELPER_NAMES = frozenset({"_invar_purity_mark", "_invar_purity_value"})
@@ -444,7 +444,7 @@ namespace = {"__name__": "hypo_kernel_fallback", "math": math,
              "log": math.log, "log2": math.log2, "log10": math.log10,
              "floor": math.floor, "ceil": math.ceil, "fabs": math.fabs,
              "isfinite": math.isfinite, "isnan": math.isnan,
-             "isinf": math.isinf, "pi": math.pi, "e": math.e}
+             "isinf": math.isinf, "pi": math.pi, "e": math.e, "e_euler": math.e}
 for _n in ("invar_splitmix64_stateless", "invar_rand_u01", "invar_rand_normal",
            "invar_rand_poisson", "invar_rand_binomial", "welford_mean_update",
            "welford_m2_update", "welford_cov_update", "norm_cdf", "norm_ppf",

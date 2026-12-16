@@ -666,7 +666,10 @@ register(FunctionSpec(
 ))
 
 
-BUILTIN_CONSTANTS: Tuple[str, ...] = ("pi", "e_euler")
+#: The built-in constants every layer accepts, by name. ``e`` is NOT one of them: it is a free name (charge, eccentricity,
+#: strain) that the NL front end reads as ``e_euler`` only when no quantity of that name is declared.
+BUILTIN_CONSTANT_VALUES: Dict[str, float] = {"pi": math.pi, "e_euler": math.e}
+BUILTIN_CONSTANTS: Tuple[str, ...] = tuple(BUILTIN_CONSTANT_VALUES)
 
 # Scalar ``math`` module functions that kernels may call by bare name; ``ir.lower`` rewrites such
 # calls to ``math.<name>`` when emitting forced right-hand sides.

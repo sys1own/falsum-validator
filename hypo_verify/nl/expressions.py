@@ -13,6 +13,7 @@ from typing import Any, Mapping
 
 from hypo_verify.ir.constants import NL_AUTOBIND_CONSTANTS
 from hypo_verify.ir.expr_ast import (
+    substitute_expr,
     Binary,
     BoolN,
     Call,
@@ -27,7 +28,7 @@ from hypo_verify.ir.expr_ast import (
     parse_expr,
     render_expr,
 )
-from hypo_verify.ir.function_registry import FUNCTION_REGISTRY
+from hypo_verify.ir.function_registry import BUILTIN_CONSTANTS, FUNCTION_REGISTRY
 from hypo_verify.nl.contracts import DiagnosticItem, RESERVED_NAMES
 
 MAX_SURFACE_EXPR_LEN = 4096
@@ -50,7 +51,7 @@ _IMPLICIT_MUL_RE = re.compile(
 )
 _DUNDER_IDENT_RE = re.compile(r"\b[A-Za-z0-9_]*__[A-Za-z0-9_]*\b")
 _SPATIAL_OPS = frozenset({"lap", "ddx", "ddy", "ddz"})
-_BUILTIN_MATH_CONSTS = frozenset({"pi", "e"})
+_BUILTIN_MATH_CONSTS = frozenset(BUILTIN_CONSTANTS)
 
 
 @dataclass(frozen=True)
@@ -559,6 +560,10 @@ def parse_and_validate_expr(
         diags=diags,
     )
 
+    if "e" in syms and "e" not in declared_symbols:  # Euler's number, unless the model declares its own `e`
+        norm_ast = substitute_expr(norm_ast, {"e": Sym(name="e_euler")})
+        syms = (syms - {"e"}) | {"e_euler"}
+
     lag_names = {f"{base}__lag{k}" for base, k in lags}
     allowed_set = set(declared_symbols) | _BUILTIN_MATH_CONSTS | set(NL_AUTOBIND_CONSTANTS) | lag_names
     for s in sorted(syms):
@@ -708,12 +713,12 @@ def ast_to_sympy(node: Expr, sym_map: Mapping[str, Any] | None = None) -> Any:
         frac = node.as_fraction()
         return sp.Rational(frac.numerator, frac.denominator)
     if isinstance(node, Sym):
-        if node.name == "pi":
-            return sp.pi
-        if node.name == "e":
-            return sp.E
         if sym_map and node.name in sym_map:
             return sym_map[node.name]
+        if node.name == "pi":
+            return sp.pi
+        if node.name in ("e", "e_euler"):
+            return sp.E
         return sp.Symbol(node.name)
     if isinstance(node, Unary):
         return -ast_to_sympy(node.arg, sym_map)

@@ -129,6 +129,30 @@ def write_vault_manifest(
     return manifest
 
 
+def write_planning_record(
+    directory: Path,
+    *,
+    run_id: str,
+    question: str,
+    outcome: str,
+    certificate_json: str,
+    report_md: str,
+    metadata: Dict[str, Any],
+    llm_telemetry: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Persist a run that ended during planning, sealed by a manifest so its integrity can be checked. There is no sealed
+    model and no module, so both are placeholders and the certificate keeps the entry out of the evidence set."""
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "meaningfulness_certificate.json").write_text(certificate_json, encoding="utf-8")
+    (directory / "blueprint.json").write_text(
+        json.dumps({"blueprint_id": run_id, "research_prompt": question, "kind": "planning"}, indent=2), encoding="utf-8")
+    (directory / "unified_module.py").write_text("", encoding="utf-8")
+    (directory / "report.md").write_text(report_md, encoding="utf-8")
+    (directory / "metadata.json").write_text(json.dumps(metadata, indent=2, default=str), encoding="utf-8")
+    return write_vault_manifest(directory, run_id=run_id, epistemic_verdict=outcome, status=outcome,
+                                llm_telemetry=llm_telemetry)
+
+
 def verify_vault_manifest(directory: Path) -> Dict[str, Any]:
     """Verify Vault Manifest v2 and EVERY persisted artifact BEFORE parsing any file."""
     manifest_path = directory / "manifest.json"

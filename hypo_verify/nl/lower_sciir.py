@@ -17,6 +17,7 @@ from hypo_verify.ir.ihcg_bridge import (
 )
 from hypo_verify.ir.provenance import _NUMBER
 from hypo_verify.ir.schema import (
+    trajectory_reduction_diagnostics,
     AlgebraicClosureConfig,
     Archetype,
     AssumptionEntry,
@@ -1031,6 +1032,16 @@ def lower_to_sciir(
         )
 
     sealed = seal_sciir_ihcg(outcome.sci_ir)
+    # the research-side lowering refuses these too, but only here can the repair loop still answer them
+    if reductions := trajectory_reduction_diagnostics(sealed.ir):
+        return ResearchLoweringResult(
+            ok=False,
+            diagnostics=tuple(DiagnosticItem(
+                error_code="E_INVALID_FUNCTIONAL_SPEC", offending_collection="functionals", offending_id=str(d.symbol),
+                math_explanation=f"{d.code}: {d.message}", valid_options=[]) for d in reductions),
+            blueprint_jcs=bp_jcs,
+            blueprint_digest=bp_digest,
+        )
     analyses_out = tuple(a.model_dump(mode="json") for a in blueprint.analyses)
     return ResearchLoweringResult(
         ok=True,

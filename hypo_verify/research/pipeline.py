@@ -129,6 +129,20 @@ def _sha256(code: str) -> str:
 
 
 # --------------------------------------------------------------------------- typed stage results
+def _reason_code(terminal: AbsorbingVerdictState, certificate: Any) -> InconclusiveReasonCode:
+    """The typed reason behind an inconclusive receipt, read from the certificate's failure codes through the same mapping
+    that types exceptions. A code the mapping does not know stays NONE rather than becoming an internal fault."""
+    if terminal is not AbsorbingVerdictState.INCONCLUSIVE_ILL_POSED or certificate is None:
+        return InconclusiveReasonCode.NONE
+    parts = (certificate, getattr(certificate, "fidelity_audit", None), getattr(certificate, "positive_certificate", None))
+    for part in parts:
+        if reason := getattr(part, "failure_reason", None):
+            _, code = classify_exception_to_reason(RuntimeError(str(reason)))
+            if code is not InconclusiveReasonCode.INTERNAL_FAULT:
+                return code
+    return InconclusiveReasonCode.NONE
+
+
 @dataclass(frozen=True)
 class LiteratureStageResult:
     items: list[dict[str, Any]]
@@ -238,9 +252,17 @@ def _l2(xs: List[float]) -> float:
     return math.sqrt(sum(x * x for x in xs)) if xs else 0.0
 
 
+_TRACKER_SEED = 1e299
+
+
 def _telemetry(run: Dict[str, Any], initial: List[float]) -> Dict[str, float]:
     state = run["state"]
     finite = bool(run.get("finite", True))
+    # a windowed extremum tracker starts at +-1e300, the identity of its reduction: a bookkeeping slot, not a physical state
+    kept = [i for i, value in enumerate(initial) if abs(value) < _TRACKER_SEED]
+    if len(kept) < len(initial):
+        state = [state[i] for i in kept] if len(state) == len(initial) else state
+        initial = [initial[i] for i in kept]
     tel = {
         "execution_time_ms": max(0.0, float(run.get("execution_time_ms", 0.0))),
         "steps": float(run.get("steps", 0)),
@@ -689,7 +711,7 @@ class HypothesisPipeline:
 
     async def _plan_and_run_scoped(self, question: str, session: LLMTelemetrySession):
         from .epistemic import incomplete_certificate
-        from .vault import ResearchVaultManager
+        from .vault import ResearchVaultManager, write_planning_record
         self._provider_failure = None
         try:
             lit = await self.literature_stage(question)
@@ -735,13 +757,15 @@ class HypothesisPipeline:
                                validation_attempts=list(getattr(error, "validation_attempts", ())))
             certificate = incomplete_certificate(run_id, question, reason, diagnostics=diagnostics)
             session.run_id = session.run_id or run_id
-            directory = ResearchVaultManager(self.workspace_root).run_dir(run_id)
-            directory.mkdir(parents=True, exist_ok=True)
-            (directory / "meaningfulness_certificate.json").write_text(certificate.model_dump_json(indent=2), encoding="utf-8")
-            (directory / "report.md").write_text(f"# Research planning did not complete\n\n{reason}\n\n{detail}\n", encoding="utf-8")
-            (directory / "metadata.json").write_text(json.dumps(dict(
-                run_id=run_id, status="INCONCLUSIVE_UNVERIFIED", failure_reason=reason,
-                planning_error=detail, diagnostics=diagnostics, llm_telemetry=session.summary())), encoding="utf-8")
+            telemetry = session.summary()
+            write_planning_record(
+                ResearchVaultManager(self.workspace_root).run_dir(run_id), run_id=run_id, question=question,
+                outcome="INCONCLUSIVE_UNVERIFIED", certificate_json=certificate.model_dump_json(indent=2),
+                report_md=f"# Research planning did not complete\n\n{reason}\n\n{detail}\n",
+                metadata=dict(run_id=run_id, kind="planning", status="INCONCLUSIVE_UNVERIFIED",
+                              epistemic_verdict="INCONCLUSIVE_UNVERIFIED", failure_reason=reason, planning_error=detail,
+                              diagnostics=diagnostics, llm_telemetry=telemetry),
+                llm_telemetry=telemetry)
             await self._emit("accelerator_log", "research_completed", dict(
                 epistemic_verdict="INCONCLUSIVE_UNVERIFIED", reason=reason,
                 meaningfulness_certificate=certificate.model_dump(mode="json")))
@@ -795,7 +819,7 @@ class HypothesisPipeline:
         cert = getattr(outcome, "meaningfulness_certificate", None)
         reason = getattr(cert, "failure_reason", None) if cert is not None else None
         return VerdictReceipt(
-            terminal_state=terminal, reason_code=InconclusiveReasonCode.NONE,
+            terminal_state=terminal, reason_code=_reason_code(terminal, cert),
             sciir_commitment_blake3=str(getattr(bp, "sciir_commitment_blake3", "") or ""),
             kernel_commitment_blake3=str(getattr(outcome, "executed_module_digest", "") or ""),
             summary=f"{verdict}" + (f": {reason}" if reason else ""),
@@ -1321,8 +1345,14 @@ class HypothesisPipeline:
         try:
             from .reporter import generate_comprehensive_research_report
             telemetry = dict(state.results[-1].telemetry) if state.results else {}
+            # the planner's feasibility verdict is shown in the report only: attaching it to the run's blueprint would
+            # let it answer the feasibility gate
+            report_bp = state.blueprint
+            planned_feas = self.planner_result.get("feasibility") if isinstance(self.planner_result, dict) else None
+            if report_bp.feasibility is None and planned_feas is not None:
+                report_bp = report_bp.model_copy(update={"feasibility": planned_feas})
             state.report = generate_comprehensive_research_report(
-                state.blueprint, telemetry, state.literature, results=state.results, status=state.status,
+                report_bp, telemetry, state.literature, results=state.results, status=state.status,
                 checkpoint_path=state.checkpoint_path, epistemic_verdict=state.epistemic_verdict,
                 certificate=state.meaningfulness_certificate, sci_ir=planned_sci_ir)
         except Exception as exc:  # noqa: BLE001 - report is best-effort

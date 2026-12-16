@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from functools import lru_cache
 from typing import Any, Literal
 
-from .function_registry import FUNCTION_REGISTRY, prompt_function_vocabulary
+from .function_registry import BUILTIN_CONSTANTS, FUNCTION_REGISTRY, prompt_function_vocabulary
 
 CAPABILITY_CONTRACT_VERSION = "1.0.0"
 
@@ -311,7 +311,7 @@ class CapabilityManifest:
     trajectory_functional_ops: tuple[str, ...]
     global_functional_ops: tuple[str, ...]
     unsupported_functional_ops: tuple[str, ...]
-    constants: tuple[str, ...] = field(default=("pi", "e_euler"))
+    constants: tuple[str, ...] = field(default=BUILTIN_CONSTANTS)
 
     def target(self, target_id: str | None) -> SupportedTargetSpec | None:
         return _TARGETS_BY_ID.get(str(target_id or ""))

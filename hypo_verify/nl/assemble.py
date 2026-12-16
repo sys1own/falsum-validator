@@ -307,6 +307,24 @@ def _same_unit(a: str, b: str) -> bool:
     return (pa.dim, pa.scale, pa.offset, pa.kind) == (pb.dim, pb.scale, pb.offset, pb.kind)
 
 
+def _clear_contradicted_claim_units(claims, notes: list[str], units: dict[str, str]) -> list:
+    """`G >= 0.40` labelled `rad/s` (the unit of the swept control) over a dimensionless `G`, where the quote itself says
+    "0.40, dimensionless": the label contradicts both the quantity and the user's words, so the claim names none. Without
+    that wording, or over a dimensional quantity, the mismatch stays and fails closed."""
+    out: list = []
+    for c in claims:
+        unit, name, threshold = c.claim_unit.strip(), c.lhs.strip(), c.rhs.strip()
+        if (c.role == "HYPOTHESIS_CLAIM" and unit and c.op in ("<", "<=", ">", ">=")
+                and units.get(name) in ("1", "dimensionless") and not _same_unit(unit, "1")
+                and re.fullmatch(r"-?\d+(?:\.\d+)?(?:[eE]-?\d+)?", threshold)
+                and re.search(rf"(?<![\d.]){re.escape(threshold)}[\s$,()\[\]]*(?:\\text\{{)?dimensionless", c.source_quote)):
+            notes.append(f"contradicted_claim_unit_cleared:{c.name}")
+            out.append(c.model_copy(update={"claim_unit": ""}))
+        else:
+            out.append(c)
+    return out
+
+
 def _clear_mixed_claim_units(claims, notes: list[str], units: dict[str, str]) -> list:
     """One claim carries one unit, but a conjunction may bound quantities of different units (`L_loss <= 1.03 * L_min and
     Z_0 >= 125 Ohm`): the model names the unit of one clause and the number of another is then judged in the wrong unit.
@@ -499,7 +517,14 @@ def _pointwise_extremum_claims(core: IntentCore, notes: list[str]) -> IntentCore
         return core
     swept = {q.name: (_exact(q.domain_low), _exact(q.domain_high)) for q in core.quantities if q.role == "sweep_param"}
     static = not core.families and not any(e.form == "ode" for e in core.equations)
-    constants = {q.name for q in core.quantities if q.role == "parameter" and q.value_expr.strip()}
+    if static:  # without dynamics the independent variable is one more searched coordinate
+        for q in core.quantities:
+            if q.role == "independent_var":
+                horizon = (core.horizon_low.strip(), core.horizon_high.strip())
+                low, high = horizon if all(horizon) else (q.domain_low.strip(), q.domain_high.strip())
+                if low and high:
+                    swept[q.name] = (_exact(low), _exact(high))
+    constants = {q.name for q in core.quantities if q.role == "parameter" and q.value_expr.strip()} | {"pi", "e_euler"}
     outputs = {q.name for q in core.quantities if q.role in ("observable", "derived", "output_metric")}
     claims, kept = list(core.claims), []
     for f in core.functionals:
@@ -886,6 +911,7 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
     grounded_claims = _ground_claim_source_quotes(core.claims, user_prompt, notes)
     claim_units = {q.name: q.unit.strip() for q in core.quantities}
     core_claims = _clear_mixed_claim_units(_merge_split_existence(grounded_claims, notes, claim_units), notes, claim_units)
+    core_claims = _clear_contradicted_claim_units(core_claims, notes, claim_units)
     for c in core_claims:
         predicate = f"{c.lhs.strip()} {c.op} {c.rhs.strip()}".strip() if c.op else c.lhs.strip()
         for est_name, est_symbol in estimand_rename.items():

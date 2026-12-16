@@ -130,16 +130,20 @@ class _Oracle:
                 m.solve_query(f"({_expression(updates[target])}) != ({_expression(expected)})",self.graph.omega).status == "UNSAT")
             if not equivalent:
                 raise UnsupportedVerification("ORACLE_EXECUTABLE_MISMATCH")
-        quantities = [{"symbol":s.symbol,"si_dimension":s.si_dim,"interval":self.graph.omega[s.symbol],
-            "is_state_variable":s.role == "DYNAMIC_STATE","semantic_tag":s.semantic_tag} for s in self.graph.slots]
-        arena = _native.PyHolographicHin(m._json(quantities))
-        exprs = {k:m._csel(m._parse(e.expression)) for k,e in self.outputs.items()}
+        terms = {k: m._parse(e.expression) for k, e in self.outputs.items()}
+        scaled = m.hin_quantities(self.graph, list(terms.values()))
+        if scaled is None:
+            raise UnsupportedVerification("ORACLE_DIMENSION_MISMATCH")
+        quantities, dim_scale = scaled
+        arena = _native.PyHolographicHin(m._json(quantities), dim_scale=dim_scale)
+        exprs = {k: m._csel(term) for k, term in terms.items()}
         dimensions = json.loads(arena.verify_equations(m._json(exprs)))
         def declared(row):
             equation, found = self.outputs[row["equation_name"]], tuple(row["output_dimensions"])
+            expected = tuple(int(round(x * dim_scale)) for x in equation.si_dim)
             # a balance set to zero may be a rate of its unknown (dx/dt = 0), so one inverse time is allowed there
-            rate = (*equation.si_dim[:2], equation.si_dim[2] - 1, *equation.si_dim[3:])
-            return found == equation.si_dim or (equation.kind == "FIXED_POINT_RESIDUAL" and found == rate)
+            rate = (*expected[:2], expected[2] - dim_scale, *expected[3:])
+            return found == expected or (equation.kind == "FIXED_POINT_RESIDUAL" and found == rate)
         if not dimensions["all_valid"] or not all(map(declared, dimensions["equations"])):
             raise UnsupportedVerification("ORACLE_DIMENSION_MISMATCH")
         if not json.loads(arena.verify_observational_purity(m._json(exprs)))["valid"]:
@@ -1123,14 +1127,17 @@ def _fixed_from_ode_kernel(machine, state, code):
         raise UnsupportedVerification("FIXED_POINT_SYSTEM_NOT_SQUARE")
 
     # 1. Verify SI dimensions, semantic tags, and observational purity via native HIN arena.
-    quantities = [{
-        "symbol": s.symbol, "si_dimension": s.si_dim, "interval": graph.omega[s.symbol],
-        "is_state_variable": s.role == "DYNAMIC_STATE", "semantic_tag": s.semantic_tag,
-    } for s in graph.slots]
-    arena = _native.PyHolographicHin(m._json(quantities))
-    exprs = {k: m._csel(m._parse(e.expression)) for k, e in graph.equations.items()}
+    terms = {k: m._parse(e.expression) for k, e in graph.equations.items()}
+    scaled = m.hin_quantities(graph, list(terms.values()))
+    if scaled is None:
+        raise UnsupportedVerification("ORACLE_DIMENSION_MISMATCH")
+    quantities, dim_scale = scaled
+    arena = _native.PyHolographicHin(m._json(quantities), dim_scale=dim_scale)
+    exprs = {k: m._csel(term) for k, term in terms.items()}
     dimensions = json.loads(arena.verify_equations(m._json(exprs)))
-    if not dimensions["all_valid"] or any(tuple(r["output_dimensions"]) != graph.equations[r["equation_name"]].si_dim for r in dimensions["equations"]):
+    if not dimensions["all_valid"] or any(
+            tuple(r["output_dimensions"]) != tuple(int(round(x * dim_scale)) for x in graph.equations[r["equation_name"]].si_dim)
+            for r in dimensions["equations"]):
         raise UnsupportedVerification("ORACLE_DIMENSION_MISMATCH")
     if not json.loads(arena.verify_observational_purity(m._json(exprs)))["valid"]:
         raise UnsupportedVerification("ORACLE_STATIC_IMPURITY")

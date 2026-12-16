@@ -299,10 +299,10 @@ def _infer_expr(
         return node, NodeUnit(DIM_ZERO, Fraction(1), wildcard=True)
 
     if isinstance(node, Sym):
+        if node.name in sym_units:  # a declared quantity wins over a constant of the same name
+            return node, sym_units[node.name]
         if node.name in ("pi", "e", "e_euler"):
             return node, NodeUnit(DIM_ZERO, Fraction(1), wildcard=False)
-        if node.name in sym_units:
-            return node, sym_units[node.name]
         return node, NodeUnit(DIM_ZERO, Fraction(1), wildcard=False)
 
     if isinstance(node, Rand):

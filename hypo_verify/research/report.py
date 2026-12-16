@@ -206,8 +206,24 @@ def _values(table, units) -> str:
                      for k, v in sorted((table or {}).items())) or "n/a"
 
 
+def _claim_slots(bp) -> set:
+    from .reporter import obligation_slot_keys
+    return obligation_slot_keys(bp)
+
+
+def _endpoints(lo, hi) -> str:
+    """``lo, hi`` at ten significant digits, or as many more as it takes to keep a narrow interval's two ends apart."""
+    if lo is None or hi is None or float(lo) == float(hi):
+        return f"{_number(lo)}, {_number(hi)}"
+    for digits in range(10, 18):
+        low, high = f"{float(lo):.{digits}g}", f"{float(hi):.{digits}g}"
+        if low != high:
+            break
+    return f"{low}, {high}"
+
+
 def _ranges(table) -> str:
-    return ", ".join(f"`{k}` in [{_number(lo)}, {_number(hi)}]" for k, (lo, hi) in sorted((table or {}).items())) or "n/a"
+    return ", ".join(f"`{k}` in [{_endpoints(lo, hi)}]" for k, (lo, hi) in sorted((table or {}).items())) or "n/a"
 
 
 def statistical_mode(certificate) -> bool:
@@ -264,7 +280,7 @@ def proof_lines(certificate, units=None) -> list:
     elif positive.mode == "DUAL_MODE2A_EXISTENCE_WITNESS":
         lo, hi = positive.witness_margin_interval
         lines += [f"- **Witness x\\*:** {_values(positive.witness_theta, units)}",
-                  f"- **Outward-rounded margin enclosure [m_lo, m_hi]:** [{_number(lo)}, {_number(hi)}]",
+                  f"- **Outward-rounded margin enclosure [m_lo, m_hi]:** [{_endpoints(lo, hi)}]",
                   f"- **Enclosed outputs:** {_ranges(positive.witness_enclosure)}",
                   f"- **Global-extremum enclosure:** {_ranges(positive.constant_enclosures) if positive.constant_enclosures else 'none used'}",
                   f"- **Domain:** {_ranges(positive.domain)}"]
@@ -498,12 +514,12 @@ def build_research_report(state) -> str:
         lines.extend(stage_rows)
     lines.append("")
     if results:
-        lines.append("| Contract | Stage Status | Time (ms) | Telemetry (final) |")
+        lines.append("| Contract | Nominal-point kernel status | Time (ms) | Telemetry (final) |")
         lines.append("|---|---|---|---|")
         for r in results[-6:]:
             tel = ", ".join(
                 f"{k}={_fmt_value(v)}" for k, v in sorted(r.telemetry.items())
-                if isinstance(v, (int, float)) and k.startswith(("final_", "obs_"))
+                if isinstance(v, (int, float)) and k.startswith(("final_", "obs_")) and k not in _claim_slots(bp)
             ) or "n/a"
             row_status = "INVARIANTS_HELD" if str(r.status or "").upper() == "VERIFIED" else r.status
             lines.append(f"| `{r.contract_id}` | {row_status} | "

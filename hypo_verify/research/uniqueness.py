@@ -136,7 +136,7 @@ class _Field:
         self.observables = [m._parse(c.observable) for c in problem.claims]
 
     def values(self, u, tau):
-        values = {"pi": math.pi, "e": math.e, **self.p.constants}
+        values = {"pi": math.pi, "e": math.e, "e_euler": math.e, **self.p.constants}
         if self.p.clock is not None:
             values[self.p.clock] = self.p.t0 + self.p.horizon * tau
         values.update({s: self.p.scales[s] * x for s, x in zip(self.order, u)})
@@ -208,7 +208,7 @@ def _build_trajectory_problem(ihcg, contract, variable_map):
     constants = {}
 
     def bind(tree):
-        for name in _referenced(tree) - set(states) - {clock, "pi", "e"}:
+        for name in _referenced(tree) - set(states) - {clock, "pi", "e", "e_euler"}:
             lo, hi = ihcg.omega[name]
             if lo != hi or name in functionals:
                 raise ValueError("not a sealed constant")
@@ -224,7 +224,7 @@ def _build_trajectory_problem(ihcg, contract, variable_map):
     x0 = {s: float(initial[variable_map[s]]) for s in states}
 
     def at_start(tree):
-        return _value(tree, {"pi": math.pi, "e": math.e, **constants, **x0, **({clock: t0} if clock else {})})
+        return _value(tree, {"pi": math.pi, "e": math.e, "e_euler": math.e, **constants, **x0, **({clock: t0} if clock else {})})
 
     claims = []
     for obligation in ihcg.obligations:

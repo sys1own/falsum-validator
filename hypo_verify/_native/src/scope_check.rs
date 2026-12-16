@@ -285,19 +285,24 @@ fn const_fold(node: &ExprNode) -> Option<f64> {
     }
 }
 
-/// A constant exponent as an exact rational with denominator <= 24 (|value| <= 64), else None.
-fn const_rational(node: &ExprNode) -> Option<Rat> {
-    let v = const_fold(node)?;
+/// A folded exponent as a reduced `(p, q)` with `q <= 24` and `|p/q| <= 64`, else None.
+pub(crate) fn rational_from_f64(v: f64) -> Option<(i32, i32)> {
     if !v.is_finite() || v.abs() > 64.0 {
         return None;
     }
     for d in 1..=24 {
         let n = (v * d as f64).round();
         if (v - n / d as f64).abs() <= 1e-12 {
-            return Some(Rat::new(n as i32, d));
+            let r = Rat::new(n as i32, d);
+            return Some((r.0, r.1));
         }
     }
     None
+}
+
+/// A constant exponent as an exact rational with denominator <= 24 (|value| <= 64), else None.
+fn const_rational(node: &ExprNode) -> Option<Rat> {
+    rational_from_f64(const_fold(node)?).map(|(p, q)| Rat(p, q))
 }
 
 fn dim_is_zero(a: &[(i32, i32); 7]) -> bool {

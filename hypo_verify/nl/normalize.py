@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ast
+import math
 import re
 from typing import Any
 import unicodedata
@@ -53,6 +55,52 @@ class NormalizationResult:
 
 
 _MULTI_REF_SPLIT = re.compile(r"\s*(?:[,;|/\n]|\s+and\s+|\s+&\s+)\s*", re.IGNORECASE)
+
+
+def _restates_builtin(symbol: dict) -> bool:
+    """A declared ``pi`` / ``e`` / ``e_euler`` that only repeats the constant. A quantity that reuses the name for something
+    else (``e = 1.6e-19 C``, an eccentricity) has another unit or value and is kept."""
+    value = {"pi": math.pi, "e": math.e, "e_euler": math.e}.get(symbol.get("name"))
+    if value is None or symbol.get("role") != "constant":
+        return False
+    if str(symbol.get("unit") or "").strip() not in ("", "1", "dimensionless"):
+        return False
+    text = str(symbol.get("value_expr") or "").strip()
+    if text in ("", symbol.get("name"), "e_euler", "pi"):
+        return True
+    try:
+        return abs(float(text) - value) <= 1e-9
+    except ValueError:
+        return False
+
+
+def _reads_pointwise(functional, items) -> bool:
+    """Whether every hypothesis keeps its meaning when a static model's ``max`` / ``min`` is read point by point:
+    ``max <= c`` is "every point <= c" and ``max >= c`` is "some point >= c" (dually for ``min``). Any other reading, such
+    as ``forall`` over ``max >= c`` or a difference of two extrema, would judge a different statement."""
+    if functional.op == "final":
+        return True
+    word = re.compile(rf"\b{re.escape(functional.id)}\b")
+    for item in items:
+        if item.role != "HYPOTHESIS_CLAIM" or not word.search(item.predicate_expr):
+            continue
+        try:
+            node = ast.parse(item.predicate_expr.replace("^", "**"), mode="eval").body
+        except SyntaxError:
+            return False
+        if not (isinstance(node, ast.Compare) and len(node.ops) == 1
+                and isinstance(node.ops[0], (ast.Lt, ast.LtE, ast.Gt, ast.GtE))):
+            return False
+        sides = [node.left, node.comparators[0]]
+        at = [i for i, side in enumerate(sides) if isinstance(side, ast.Name) and side.id == functional.id]
+        if len(at) != 1 or word.search(ast.unparse(sides[1 - at[0]])):
+            return False
+        upper_bound = isinstance(node.ops[0], (ast.Lt, ast.LtE)) == (at[0] == 0)
+        favourable = upper_bound == (functional.op == "max")
+        allowed = ("forall_domain", "point_eval", "none") if favourable else ("exists_domain",)
+        if item.quantifier not in allowed:
+            return False
+    return True
 
 
 def _split_multi_refs(ref: str) -> list[str]:
@@ -393,31 +441,6 @@ def normalize_blueprint(
 
         new_items.append(item)
 
-    # Drop trajectory-reduction functionals on purely algebraic models (no ODEs, no PDE families)
-    # and rewrite any claim/predicate references from fn.id (e.g. eta_min) to fn.target (eta).
-    has_dynamic_states = any(e.form == "ode" for e in equations) or bool(blueprint.families)
-    if not has_dynamic_states and functionals:
-        fn_remap: dict[str, str] = {}
-        kept_funcs: list[IntentFunctional] = []
-        for fn in functionals:
-            if fn.op in ("min", "max", "final") and not (fn.window_low.strip() or fn.window_high.strip()):
-                fn_remap[fn.id] = fn.target
-            else:
-                kept_funcs.append(fn)
-        if fn_remap:
-            functionals = kept_funcs
-            remapped_items: list[IntentClaim] = []
-            for item in new_items:
-                expr = item.predicate_expr
-                for old_id, tgt in fn_remap.items():
-                    expr = re.sub(rf"\b{re.escape(old_id)}\b", tgt, expr)
-                remapped_items.append(
-                    item if expr == item.predicate_expr else item.model_copy(update={"predicate_expr": expr})
-                )
-            new_items = remapped_items
-            assumptions = [a for a in assumptions if a.symbol_or_eq_ref not in fn_remap]
-            ledger_notes.append(f"elided_algebraic_trajectory_functionals:{','.join(sorted(fn_remap))}")
-
     # Normalize full-horizon functional windows (e.g. window_low="0", window_high="5" matching horizon [0, 5])
     def _num_eq(a: str, b: str) -> bool:
         try:
@@ -437,6 +460,34 @@ def normalize_blueprint(
             norm_functionals.append(fn.model_copy(update={"window_low": "", "window_high": ""}))
         else:
             norm_functionals.append(fn)
+    functionals = norm_functionals
+
+    # Drop trajectory-reduction functionals on purely algebraic models (no ODEs, no PDE families)
+    # and rewrite any claim/predicate references from fn.id (e.g. eta_min) to fn.target (eta).
+    has_dynamic_states = any(e.form == "ode" for e in equations) or bool(blueprint.families)
+    if not has_dynamic_states and functionals:
+        fn_remap: dict[str, str] = {}
+        kept_funcs: list[IntentFunctional] = []
+        for fn in functionals:
+            if (fn.op in ("min", "max", "final") and not (fn.window_low.strip() or fn.window_high.strip())
+                    and _reads_pointwise(fn, new_items)):
+                fn_remap[fn.id] = fn.target
+            else:
+                kept_funcs.append(fn)
+        if fn_remap:
+            functionals = kept_funcs
+            remapped_items: list[IntentClaim] = []
+            for item in new_items:
+                expr = item.predicate_expr
+                for old_id, tgt in fn_remap.items():
+                    expr = re.sub(rf"\b{re.escape(old_id)}\b", tgt, expr)
+                remapped_items.append(
+                    item if expr == item.predicate_expr else item.model_copy(update={"predicate_expr": expr})
+                )
+            new_items = remapped_items
+            assumptions = [a for a in assumptions if a.symbol_or_eq_ref not in fn_remap]
+            ledger_notes.append(f"elided_algebraic_trajectory_functionals:{','.join(sorted(fn_remap))}")
+    norm_functionals = functionals
     # Orthogonal point/interval semantics: a point query at t0 before the horizon end integrates exactly to t0, and a
     # window that only restates the horizon end is not an interval.
     horizon_high_out = blueprint.horizon_high
@@ -788,7 +839,7 @@ def pre_normalize_raw_blueprint(raw: dict[str, Any]) -> dict[str, Any]:
             if not isinstance(s, dict):
                 kept_syms.append(s)
                 continue
-            if s.get("name") in ("pi", "e") and s.get("role") == "constant":
+            if _restates_builtin(s):
                 dropped_builtins.add(str(s.get("name")))
                 continue
             sc = dict(s)

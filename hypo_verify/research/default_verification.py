@@ -955,18 +955,22 @@ class DefaultVerificationRunner:
                     "parameters": dict(graph.control_values),
                     "symbol_metadata": {s.symbol: {"unit_scale": list(s.unit_scale)} for s in graph.slots},
                 }
-                quantities = [{"symbol": s.symbol, "si_dimension": s.si_dim, "interval": graph.omega[s.symbol],
-                               "is_state_variable": s.role == "DYNAMIC_STATE", "semantic_tag": s.semantic_tag} for s in graph.slots]
+                terms_of = {name: m._equation_arithmetic(expr) for name, expr in formal_eqs.items()}
+                scaled = m.hin_quantities(graph, [term for terms in terms_of.values() for term in terms])
                 arithmetic, owners = {}, {}
-                for eq_name, expr in formal_eqs.items():
-                    for idx_t, term in enumerate(m._equation_arithmetic(expr)):
+                for eq_name, terms in terms_of.items():
+                    for idx_t, term in enumerate(terms):
                         key = f"{eq_name}:{idx_t}"
                         arithmetic[key] = m._csel(term)
                         owners[key] = eq_name
-                reports = json.loads(_native.PyHolographicHin(m._json(quantities)).verify_equations(m._json(arithmetic)))
+                reports, dim_scale = {"all_valid": False}, 1
+                if scaled is not None:
+                    quantities, dim_scale = scaled
+                    arena = _native.PyHolographicHin(m._json(quantities), dim_scale=dim_scale)
+                    reports = json.loads(arena.verify_equations(m._json(arithmetic)))
                 dim_ok = bool(reports.get("all_valid")) and all(
                     (exp := graph.equations.get(owners[rep["equation_name"]])) is not None
-                    and tuple(rep["output_dimensions"]) == exp.si_dim
+                    and tuple(rep["output_dimensions"]) == tuple(int(round(x * dim_scale)) for x in exp.si_dim)
                     and rep["output_semantic_tag"] == exp.semantic_tag
                     and not rep["dimensional_warnings"]
                     for rep in reports.get("equations", [])

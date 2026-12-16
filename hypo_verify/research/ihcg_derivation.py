@@ -299,8 +299,8 @@ def derive_ihcg_evidence(question, blueprint, raw):
                 kind='SI_CONSTANT', symbol_or_field=sym, value_or_expr=str(val),
                 source='LLM_DOMAIN_DEFAULT', rationale=f'Bound module-level constant {sym} from code_template.',
             ))
-        elif sym == 'pi':
-            constants['pi'] = dict(symbol='pi', value=math.pi, si_unit='', si_dim=[0] * 7, source='REFERENCE_REGISTRY')
+        elif sym in ('pi', 'e_euler'):
+            constants[sym] = dict(symbol=sym, value=math.pi if sym == 'pi' else math.e, si_unit='', si_dim=[0] * 7, source='REFERENCE_REGISTRY')
 
     # Bind referenced constants: dimensional -> locked CONTROL_PARAM slot; dimensionless -> inline literal.
     inline_const_ast = {}

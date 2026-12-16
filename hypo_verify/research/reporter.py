@@ -10,6 +10,7 @@ the report can never invent values.
 from __future__ import annotations
 
 import re
+from fractions import Fraction
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..schemas.research import ResearchBlueprint, SimulationResult
@@ -162,6 +163,40 @@ def _num(value: Any) -> str:
 
 
 _STATE_REF = re.compile(r"\b(?:state|initial_state|initial)\[(\d+)\]")
+_LOWERED_RATIONAL = re.compile(r"\((\d+)\.0 / (\d+)\.0\)")
+
+
+def fold_rationals(text: str) -> str:
+    """Show a lowered ``(21.0 / 20.0)`` as the decimal ``1.05``, for display only. A ratio without a finite decimal
+    expansion stays as it is."""
+    def decimal(match: "re.Match[str]") -> str:
+        numerator, denominator = int(match[1]), int(match[2])
+        if denominator:
+            value = Fraction(numerator, denominator)
+            digits = f"{float(value):.15g}"
+            if Fraction(digits) == value:
+                return digits
+        return match[0]
+
+    folded = _LOWERED_RATIONAL.sub(decimal, str(text))
+    return re.sub(r"(?<![A-Za-z0-9_])\((\d+(?:\.\d+)?)\)", r"\1", folded) if folded != str(text) else folded
+
+
+def obligation_slot_keys(bp: Any) -> set:
+    """Telemetry names of the kernel's bookkeeping slots for claims: they are not physical quantities."""
+    evidence = bp.ihcg_evidence if isinstance(getattr(bp, "ihcg_evidence", None), dict) else {}
+    obligations = (evidence.get("evidence") or {}).get("obligations") or []
+    return {f"obs_{ob.get('id')}" for ob in obligations if isinstance(ob, dict)}
+
+
+def _claims_as_asked(bp: Any) -> List[str]:
+    """The user's own wording of each tested claim, which keeps the window, operator and "unique" / "stable" that the
+    lowered predicate does not show."""
+    evidence = bp.ihcg_evidence if isinstance(getattr(bp, "ihcg_evidence", None), dict) else {}
+    quotes = [str((ob.get("provenance") or {}).get("quote") or "").strip()
+              for ob in (evidence.get("evidence") or {}).get("obligations") or []
+              if isinstance(ob, dict) and ob.get("obligation_class") == "HYPOTHESIS_TARGET"]
+    return list(dict.fromkeys(q for q in quotes if q))
 
 
 class _ReportContext:
@@ -197,7 +232,7 @@ class _ReportContext:
 
     def readable(self, expression: str) -> str:
         """Replace opaque ``state[i]`` slot references with the symbol names of the sealed ``variable_map``."""
-        return _STATE_REF.sub(lambda m: self.slot_names.get(int(m.group(1)), m.group(0)), str(expression))
+        return fold_rationals(_STATE_REF.sub(lambda m: self.slot_names.get(int(m.group(1)), m.group(0)), str(expression)))
 
     def _engines(self) -> List[str]:
         engines: List[str] = []
@@ -318,7 +353,7 @@ def _verdict_summary(ctx: _ReportContext, verdict_val: str) -> List[str]:
     if cert is None:
         return []
     out: List[str] = []
-    hypothesis = math_inline(ctx.bp.falsifiable_hypothesis)
+    hypothesis = math_inline(fold_rationals(ctx.bp.falsifiable_hypothesis))
     from .report import proof_lines
 
     units = {name: meta.get("unit") for name, meta in ctx.sym_meta.items()}
@@ -494,7 +529,9 @@ def generate_comprehensive_research_report(
     lines.append(f"# Quantitative Research Report: {concise_title(bp.title, 100)}")
     lines.append("")
     lines.append(f"**Blueprint:** `{bp.blueprint_id}`  ")
-    lines.append(f"**Hypothesis:** {math_inline(bp.falsifiable_hypothesis)}")
+    lines.append(f"**Hypothesis:** {math_inline(fold_rationals(bp.falsifiable_hypothesis))}")
+    for quote in _claims_as_asked(bp):
+        lines.append(f"  \n**Claim as asked:** “{quote}”")
     from .report import statistical_mode
     from .meaningfulness import STATISTICAL_CERTIFICATION_LABEL
 
@@ -544,7 +581,7 @@ def generate_comprehensive_research_report(
         tel_bits = ", ".join(
             f"{k}={_fmt_value(v)}" for k, v in sorted(r.telemetry.items())
             if isinstance(v, (int, float)) and k.startswith(("final_", "obs_"))
-            and not re.match(r"^obs_state_\d+$", k)
+            and not re.match(r"^obs_state_\d+$", k) and k not in obligation_slot_keys(bp)
         )
         tel_heading = "Final verified telemetry" if is_certified else "Final observed telemetry (unverified)"
         lines.append(f"**{tel_heading}** ({r.contract_id}, "
@@ -626,12 +663,12 @@ def generate_comprehensive_research_report(
         lines.append(f"- **Checkpoint:** `{checkpoint_path}`")
     lines.append("")
     if results:
-        lines.append("| Contract | Stage Status | Time (ms) | Telemetry (final) |")
+        lines.append("| Contract | Nominal-point kernel status | Time (ms) | Telemetry (final) |")
         lines.append("| :--- | :--- | :--- | :--- |")
         for r in results[-8:]:
             tel = ", ".join(
                 f"{k}={_fmt_value(v)}" for k, v in sorted(r.telemetry.items())
-                if isinstance(v, (int, float)) and k.startswith(("final_", "obs_"))
+                if isinstance(v, (int, float)) and k.startswith(("final_", "obs_")) and k not in obligation_slot_keys(bp)
             ) or "n/a"
             row_st = "INVARIANTS_HELD" if str(r.status or "").upper() == "VERIFIED" else r.status
             lines.append(f"| `{r.contract_id}` | {row_st} | "

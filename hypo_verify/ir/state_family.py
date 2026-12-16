@@ -124,13 +124,13 @@ def expand_state_family(
         if isinstance(node, _EConst):
             return float(node.as_fraction())
         if isinstance(node, _ESym):
+            if node.name in env:
+                return float(env[node.name])
             if node.name == "pi":
                 return math.pi
-            if node.name == "e":
+            if node.name in ("e", "e_euler"):
                 return math.e
-            if node.name not in env:
-                raise ValueError(f"STATE_FAMILY_UNSAFE_EXPR: unknown symbol {node.name!r}")
-            return float(env[node.name])
+            raise ValueError(f"STATE_FAMILY_UNSAFE_EXPR: unknown symbol {node.name!r}")
         if isinstance(node, _EUnary):
             return -_eval_ast(node.arg, env)
         if isinstance(node, _EBin):
