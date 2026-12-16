@@ -342,7 +342,7 @@ def _solve_mode1(sources, box, deadline):
     translator = _ExactTranslator(box, False)
     calls = 0
     try:
-        formulas = {name: translator.formula(m._parse(text)) for name, text in sources.items()}
+        formulas = {name: translator.bounded_formula(m._parse(text)) for name, text in sources.items()}
     except (ValueError, z3.Z3Exception):
         return None
 

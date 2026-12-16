@@ -167,7 +167,7 @@ def _run_mode1_locked(ihcg, locked, mode, fidelity, deadline, run_carcara):
             sources[f"domain:{name}:lo"] = f"{name} >= {lo!r}"
             sources[f"domain:{name}:hi"] = f"{name} <= {hi!r}"
         sources["h_user"] = m._and([o.expression for o in ihcg.obligations if o.obligation_class == "HYPOTHESIS_TARGET"])
-        formulas = {name: tr.formula(m._parse(text)) for name, text in sources.items()}
+        formulas = {name: tr.bounded_formula(m._parse(text)) for name, text in sources.items()}
     except (ValueError, z3.Z3Exception):
         return _certificate(mode, ihcg, fidelity, "SYMBOLIC_ENCODING_UNSUPPORTED")
     def check(names, tracked=False):

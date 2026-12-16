@@ -167,12 +167,22 @@ pub fn eval_interval(expr: &CselExpr, env: &HashMap<String, IntervalF64>) -> Res
     eval_interval_with_deadline(expr, env, None)
 }
 
+/// `pi` and `e` arrive as their nearest doubles. Neither is exact, so such a literal is the interval between its two
+/// neighbouring doubles, which holds the true constant.
+fn literal_interval(value: f64) -> IntervalF64 {
+    if value.abs() == std::f64::consts::PI || value.abs() == std::f64::consts::E {
+        IntervalF64::outward(value, value)
+    } else {
+        IntervalF64::point(value)
+    }
+}
+
 pub(crate) fn eval_interval_with_deadline(expr: &CselExpr, env: &HashMap<String, IntervalF64>, deadline: Option<std::time::Instant>) -> Result<IntervalF64, String> {
     if deadline.map_or(false, |d| std::time::Instant::now() >= d) {
         return Err("interval evaluation time budget exhausted".into());
     }
     let result = match expr {
-        CselExpr::Literal { value } => IntervalF64::point(*value),
+        CselExpr::Literal { value } => literal_interval(*value),
         CselExpr::Symbol { name } => *env.get(name).ok_or_else(|| format!("missing symbol: {name}"))?,
         CselExpr::Unary { op, arg } => {
             let a = eval_interval_with_deadline(arg, env, deadline)?;

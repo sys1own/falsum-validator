@@ -162,7 +162,7 @@ def _equivalent(lhs, rhs, *, dynamic_symbols=()):
     left,right = Atomize().visit(left),Atomize().visit(right)
     from ..runtime.isolation import run_on_z3_thread
     def _z3_check_2():
-        translator = m._Translator({name:(-1,1) for name in reserved},False)
+        translator = m._Translator({name:(-1,1) for name in reserved},False,constants_as_written=True)
         solver = z3.SolverFor("QF_NRA"); solver.set(timeout=100,rlimit=1_000_000)
         solver.add(translator.term(left) != translator.term(right))
         return solver.check() == z3.unsat

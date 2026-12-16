@@ -1042,6 +1042,16 @@ class IhcgCompiler:
         return child.model_copy(update={"h_ihcg": _native.py_compute_ihcg_digest(child.model_dump_json())})
 
 
+# ``pi`` and ``e`` reach the provers as their nearest doubles: the sealed IR keeps no name for them, so a literal typed with
+# the same digits reads the same way. Neither is exact. Each occurrence is its own unknown inside the two neighbouring
+# doubles, which hold the true constant; sharing one unknown would prove ``pi <= 3.141592653589793``.
+_ROUNDED_CONSTANTS = (math.pi, math.e)
+
+
+def _is_rounded_constant(value: object) -> bool:
+    return type(value) is float and abs(value) in _ROUNDED_CONSTANTS
+
+
 def _exact_literal(value: int | float) -> Fraction:
     """The rational the author wrote: ``0.8`` is 4/5, not the binary64 neighbour 3602879701896397/4503599627370496.
 
@@ -1054,7 +1064,7 @@ def _exact_literal(value: int | float) -> Fraction:
 
 def _fraction(node: ast.AST) -> Fraction | None:
     if isinstance(node, ast.Constant) and type(node.value) in (int, float):
-        return _exact_literal(node.value)
+        return None if _is_rounded_constant(node.value) else _exact_literal(node.value)
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.USub, ast.UAdd)):
         value = _fraction(node.operand)
         return (-value if isinstance(node.op, ast.USub) else value) if value is not None else None
@@ -1220,6 +1230,8 @@ def _narrow_box_for_test(test: ast.AST, box: Bounds) -> tuple[Bounds, Bounds]:
 def _iv(node: ast.AST, box: Bounds) -> _IV:
     _check_query_deadline()
     if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        if _is_rounded_constant(node.value):
+            return _IV(math.nextafter(node.value, -math.inf), math.nextafter(node.value, math.inf))
         return _IV.rational(Fraction(node.value))
     if isinstance(node, ast.Name):
         return _IV(*box[node.id])
@@ -1355,7 +1367,8 @@ def _truth(node: ast.AST, box: Bounds) -> bool | None:
         values = []
         for a, op, b in zip([node.left, *node.comparators], node.ops, node.comparators):
             x, y = _iv(a, box), _iv(b, box)
-            same = ast.dump(a) == ast.dump(b)
+            same = ast.dump(a) == ast.dump(b) and not any(
+                isinstance(n, ast.Constant) and _is_rounded_constant(n.value) for n in ast.walk(a))
             if isinstance(op, ast.Lt): v = True if x.hi < y.lo else (False if x.lo >= y.hi else None)
             elif isinstance(op, ast.LtE): v = True if x.hi <= y.lo or same else (False if x.lo > y.hi else None)
             elif isinstance(op, ast.Gt): v = True if x.lo > y.hi else (False if x.hi <= y.lo else None)
@@ -1369,7 +1382,7 @@ def _truth(node: ast.AST, box: Bounds) -> bool | None:
 
 
 def _degree(node: ast.AST) -> int:
-    if isinstance(node, ast.Constant): return 0
+    if isinstance(node, ast.Constant): return int(_is_rounded_constant(node.value))  # an unknown, like a symbol
     if isinstance(node, ast.Name): return 1
     if isinstance(node, ast.UnaryOp): return _degree(node.operand)
     if isinstance(node, ast.BinOp):
@@ -1388,8 +1401,9 @@ def _degree(node: ast.AST) -> int:
 
 
 class _Translator:
-    def __init__(self, box: Bounds, outer: bool):
-        self.box, self.outer = box, outer
+    def __init__(self, box: Bounds, outer: bool, *, constants_as_written: bool = False):
+        # ``constants_as_written`` is for comparing two programs over the same doubles, never for proving a claim.
+        self.box, self.outer, self.constants_as_written = box, outer, constants_as_written
         self.vars = {s: z3.Real(s) for s in box}
         self.constraints = [c for s, (lo, hi) in box.items() for c in (self.vars[s] >= _q(lo), self.vars[s] <= _q(hi))]
         self.serial = 0
@@ -1401,6 +1415,13 @@ class _Translator:
         self.constraints.extend((value >= _q(iv.lo), value <= _q(iv.hi)))
         return value
 
+    def bounded_formula(self, node):
+        """``formula(node)`` together with the bounds it introduced, for a prover that does not add ``constraints``."""
+        start = len(self.constraints)
+        formula = self.formula(node)
+        added = self.constraints[start:]
+        return z3.And(formula, *added) if added else formula
+
     def product(self, a, b, x: _IV, y: _IV):
         w = self.fresh(x * y)
         xl, xu, yl, yu = map(_q, (x.lo, x.hi, y.lo, y.hi))
@@ -1411,6 +1432,8 @@ class _Translator:
     def term(self, node):
         _check_query_deadline()
         if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            if _is_rounded_constant(node.value) and not self.constants_as_written:
+                return self.fresh(_iv(node, {}))
             # The exact (non-outer) translation reads the decimal the author wrote. The outer relaxation brackets values
             # computed in binary64 (its interval bounds are float arithmetic), so its literals must be the same doubles:
             # mixing a decimal reading into float-derived McCormick bounds can make a satisfiable box spuriously UNSAT.
@@ -2562,12 +2585,13 @@ def _native_equation_domain_valid(node: ast.AST, box: Bounds) -> bool:
             if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Pow) or isinstance(n, ast.Call) and n.func.id == "pow":
                 a, b = (n.left, n.right) if isinstance(n, ast.BinOp) else n.args
                 exponent = _fraction(b)
+                fixed = isinstance(b, ast.Constant) and _is_rounded_constant(b.value)
                 if exponent is None or exponent.denominator != 1:
                     # A constant exponent (`-3.5`, `-7/2`, `-(7.0/2.0)`) is one exact point: the folded ratio's interval
                     # image is merely outward-rounded, not a varying exponent.
                     x, y = _iv(a, box), (_IV.rational(exponent) if exponent is not None else _iv(b, box))
                     # Near-integer exponent snapping is a healing operation.
-                    if y.lo != y.hi or abs(y.lo-round(y.lo)) < 1e-12 or x.lo < 1e-30: return False
+                    if not fixed and (y.lo != y.hi or abs(y.lo-round(y.lo)) < 1e-12) or x.lo < 1e-30: return False
                     power = y * x.op("log")
                     if power.lo < -80 or power.hi > 80: return False
                 value = _iv(n, box)
