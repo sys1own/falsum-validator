@@ -27,6 +27,7 @@ from hypo_verify.nl.repair2 import Severity, severity
 from hypo_verify.nl.target_schemas import (
     OutsideForm,
     equilibrium_core,
+    threshold_core,
     equilibrium_question,
     is_target_form_payload,
     target_form_to_intent_core,
@@ -267,7 +268,8 @@ def evaluate_payload(index: int, stage: str, parsed: dict[str, Any], *, prompt: 
             core = (target_form_to_intent_core(parsed, prompt=prompt, notes=notes) if is_target_form_payload(parsed)
                     else IntentCore.model_validate(parsed))
             core, restated = equilibrium_core(core, prompt)
-            cand.recovery_steps = tuple(notes) + restated
+            core, margins = threshold_core(core, prompt)
+            cand.recovery_steps = tuple(notes) + restated + margins
             asm = assemble_blueprint(core, user_prompt=prompt)
             cand.assembly, cand.blueprint = asm, asm.blueprint
         else:

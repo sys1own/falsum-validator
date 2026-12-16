@@ -12,7 +12,9 @@ import pytest
 
 from hypo_verify.cli import main as cli_main
 from hypo_verify.ir.schema import reserved_alias
+from hypo_verify.nl.core_schema import IntentCore
 from hypo_verify.nl.frontend import may_clarify
+from hypo_verify.nl.target_schemas import target_form_to_intent_core, threshold_core
 from hypo_verify.research import falsification as f
 from hypo_verify.research import meaningfulness as m
 from hypo_verify.research.claim_ledger import extract_claim_ledger, verify_claim_fidelity
@@ -102,6 +104,90 @@ def test_only_the_value_of_a_constant_the_claim_names_covers_a_threshold(locked,
         ledger, [dict(id="h", expression="R >= R_min", obligation_class="HYPOTHESIS_TARGET")], [],
         {"R": (0.0, 50.0), "R_min": (locked.get("R_min", 0.0), locked.get("R_min", 50.0))}, locked_constants=locked)
     assert ("CLAIM_UNCOVERED" not in {v.code for v in violations}) is covered
+
+
+def _margin_form(high, expr="R - 30.0", quote=None, requirement=None):
+    base = c.projectile_form("0.10", high)
+    prompt = c.projectile_prompt("0.10", high)
+    return prompt, dict(base, formulas=base["formulas"] + [_formula("S", "m", expr)],
+                        requirement=requirement or dict(lhs="S", op=">=", rhs="0"),
+                        source_quote=quote or prompt[prompt.index("Locate"):])
+
+
+@pytest.mark.parametrize("high,verdict", [("0.78", "VERIFIED_BOUNDARY_DISCOVERY"), ("3.80", "INCONCLUSIVE_UNVERIFIED")])
+def test_a_margin_draft_is_judged_as_the_threshold_it_equals(tmp_path, high, verdict):
+    prompt, form = _margin_form(high)
+    result = _run(prompt, form, tmp_path)
+    assert result.epistemic_verdict == verdict
+    if verdict == "VERIFIED_BOUNDARY_DISCOVERY":
+        assert _gates_passed(result) == 8 and "R \\ge 30.0" in result.report
+    else:
+        assert _outcome(result)[0]["boundary_certificate"]["failure_reason"] == "BOUNDARY_UNIQUENESS_UNPROVEN"
+
+
+@pytest.mark.parametrize("expr,quote", [
+    ("R - 25.0", None),  # not the threshold the question states
+    ("30.0 - R", r"($R \ge 30.0\ \text{m}$)"),  # the opposite side of the quoted requirement
+    ("R - 30.0", "Locate the critical launch angle boundary"),  # a quote that states no threshold
+    ("R / 30.0 - 1.0", None),
+])
+def test_a_margin_draft_that_does_not_say_what_was_asked_stays_refused(tmp_path, expr, quote):
+    prompt, form = _margin_form("0.78", expr, quote)
+    assert _run(prompt, form, tmp_path).epistemic_verdict == "INCONCLUSIVE_UNVERIFIED"
+
+
+def _restated(expr, op, quote, rhs="0"):
+    prompt, form = _margin_form("0.78", expr, quote, dict(lhs="S", op=op, rhs=rhs))
+    core = target_form_to_intent_core(form, prompt=prompt, notes=[])
+    claim = threshold_core(IntentCore.model_validate(core.model_dump()), prompt)[0].claims[0]
+    return claim.lhs, claim.op, claim.rhs
+
+
+def test_the_margin_restatement_is_exact_and_leaves_margin_questions_alone():
+    quote = "R at least 30.0 m"
+    assert _restated("R - 30.0", ">=", quote) == ("R", ">=", "30.0")
+    assert _restated("30.0 - R", "<=", quote) == ("R", ">=", "30.0")
+    assert _restated("(v0**2 / g) * sin(2.0 * theta) - 30", ">", quote) == ("(v0**2 / g) * sin(2.0 * theta)", ">", "30")
+    # the question itself compares a margin with zero: nothing to restate
+    assert _restated("R - 30.0", ">", r"$S = R - 30.0$ and $S \gt 0$ fails") == ("S", ">", "0")
+    assert _restated("R - 30.0", ">=", "where R - 30.0 >= 0 stops holding") == ("S", ">=", "0")
+    assert _restated("R + 30.0", ">=", quote) == ("S", ">=", "0")
+
+
+def _margin_sweep(limit, margins, quantifier="forall_domain"):
+    """The gap question drafted with margins: ``margins`` is ``(name, expression, comparator)`` against 0."""
+    form = c.gap_form("g_p", limit)
+    form = dict(form, quantifier=quantifier, formulas=form["formulas"] + [_formula(n, "V/m", e) for n, e, _ in margins],
+                conditions=[dict(lhs=n, op=op, rhs="0") for n, _, op in margins])
+    return c.gap_prompt("g_p", limit), form
+
+
+@pytest.mark.parametrize("limit,verdict", [("6000.0", "VERIFIED_DISCOVERY"), ("1000.0", "VERIFIED_FALSIFICATION")])
+@pytest.mark.parametrize("expression,op", [("E - {}", "<="), ("{} - E", ">=")])
+def test_a_margin_sweep_gets_the_verdict_of_the_threshold_it_equals(tmp_path, limit, verdict, expression, op):
+    prompt, form = _margin_sweep(limit, [("M", expression.format(limit), op)])
+    result = _run(prompt, form, tmp_path)
+    assert result.epistemic_verdict == verdict and _gates_passed(result) == 8
+
+
+@pytest.mark.parametrize("margins", [
+    [("M", "6000.0 - E", "<=")],  # the opposite side of what was asked
+    [("M", "E - 10.0", "<=")],  # another threshold
+    [("M", "E - 6000.0", "<="), ("N", "6000.0 - E", "<=")],  # a second condition nobody asked for
+])
+def test_a_margin_sweep_that_does_not_say_what_was_asked_stays_refused(tmp_path, margins):
+    prompt, form = _margin_sweep("6000.0", margins)
+    assert _run(prompt, form, tmp_path).epistemic_verdict == "INCONCLUSIVE_UNVERIFIED"
+
+
+def test_only_boundary_and_static_sweep_claims_are_restated():
+    prompt, form = _margin_sweep("6000.0", [("M", "E - 6000.0", "<=")])
+    core = IntentCore.model_validate(target_form_to_intent_core(form, prompt=prompt, notes=[]).model_dump())
+    claim = threshold_core(core, prompt)[0].claims[0]
+    assert (claim.lhs, claim.op, claim.rhs) == ("E", "<=", "6000.0")
+    trajectory = core.model_copy(update={"claims": [core.claims[0].model_copy(update={"time_scope": "always"})]})
+    other = core.model_copy(update={"archetype_hint": "FIXED_POINT"})
+    assert threshold_core(trajectory, prompt)[1] == () and threshold_core(other, prompt)[1] == ()
 
 
 # ---------------------------------------------------------------------------------------------------- E1 + E2 + C1

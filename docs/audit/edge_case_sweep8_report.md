@@ -280,7 +280,11 @@ The sections above describe `6b99d36` and are unchanged. All listed items are cl
 
 **Found during live verification.** A boundary draft that names its threshold as a constant (`R >= R_threshold`, `R_threshold = 30`) was refused as `CLAIM_UNCOVERED`, because the coverage check looked only for the literal number. This also reproduces on `6b99d36`. The check now substitutes the constants the claim itself names.
 
-**Still open (fails closed).** A boundary draft written as a margin (`S = R - 30`, require `S >= 0`) is refused by the compile gates as ungrounded, although the boundary form's own example uses that style. Raw model drafts are still not archived, which made the item above harder to diagnose.
+**Closed after the commit above.** A boundary draft written as a margin (`S = R - 30`, require `S >= 0`) was refused by the compile gates as ungrounded. It is now restated as `R >= 30` before the gates run, only when the claim's quote states 30 and compares nothing with 0. The same applies to a single-condition sweep claim (`M = E - 6000`, `M <= 0`). Offline replays only; no live run.
+
+**Still open (wrong verdict, predates this sweep).** The comparator direction check reads only the first comparator of a claim joined by `and`. A draft `E <= 6000 and E >= 6000` for the question `E <= 6000` passes and ends `VERIFIED_FALSIFICATION` although the claim asked is true. It reproduces on `6b99d36`. Margin claims joined by `and` are deliberately not restated, so they do not reach it.
+
+**Still open (fails closed).** Raw model drafts are still not archived, which made the threshold item above harder to diagnose.
 
 ### Live verification (`deepseek-v4-pro`, one draw per prompt, then one fix cycle)
 

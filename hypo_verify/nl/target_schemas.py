@@ -11,6 +11,7 @@ A model that finds the question does not fit answers `OUTSIDE_FORM` and the full
 """
 from __future__ import annotations
 
+import ast
 import json
 import re
 from typing import Any, Literal
@@ -21,7 +22,7 @@ from hypo_verify.ir.capabilities import get_manifest
 from hypo_verify.nl.assemble import AssemblyError
 from hypo_verify.nl.contracts import _Wire, to_portable_wire_schema
 from hypo_verify.nl.core_schema import IntentCore
-from hypo_verify.nl.fidelity import asks_boundary_discovery
+from hypo_verify.nl.fidelity import _NUMBER, _SCI_TAIL_RE, _to_fraction, asks_boundary_discovery
 from hypo_verify.nl.quote_anchor import reanchor_quote
 
 FORM_PREFIX = "invar.form."
@@ -596,6 +597,73 @@ def equilibrium_core(core: IntentCore, prompt: str) -> tuple[IntentCore, tuple[s
     return restated, ("equilibrium_balances_from_rates:" + ",".join(sorted(states)),)
 
 
+_MIRRORED = {">=": "<=", ">": "<", "<=": ">=", "<": ">"}
+#: a comparison with zero in the quoted words: the question itself is stated as a margin
+_AGAINST_ZERO = re.compile(r"(?:[<>=≤≥]|\\(?:ge|le|gt|lt)q?(?![A-Za-z]))\s*0(?:\.0*)?(?![.\d])")
+
+
+def _quoted_values(quote: str) -> set:
+    """The numbers the quoted words state, ``5 \\times 10^{-6}`` read as one."""
+    values = set()
+    for match in _NUMBER.finditer(quote):
+        value, tail = _to_fraction(match.group(0)), _SCI_TAIL_RE.match(quote, match.end())
+        if value is not None and tail is not None:
+            value *= _to_fraction("10") ** int(tail.group(1).replace("−", "-"))
+        values.add(value)
+    return values
+
+
+def _split_margin(margin: str, constants: dict[str, str]) -> tuple[str, str, Any, bool] | None:
+    """``(quantity, threshold, threshold value, mirrored)`` for ``quantity - threshold`` or ``threshold - quantity``, the
+    threshold being a number or a named constant; None for any other expression."""
+    text = margin.replace("^", "**").strip()
+    try:
+        node = ast.parse(text, mode="eval").body
+    except SyntaxError:
+        return None
+    if not (isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub)):
+        return None
+
+    def threshold(side: ast.expr):
+        source = ast.get_source_segment(text, side) or ""
+        value = _to_fraction(constants.get(source, source))
+        return (source, value) if value is not None else None
+
+    for side, other, mirrored in ((node.right, node.left, False), (node.left, node.right, True)):
+        if (found := threshold(side)) and not threshold(other):
+            return ast.get_source_segment(text, other) or "", found[0], found[1], mirrored
+    return None
+
+
+def threshold_core(core: IntentCore, prompt: str) -> tuple[IntentCore, tuple[str, ...]]:
+    """A boundary or sweep claim drafted as a margin, ``S >= 0`` with ``S = Q - c``, IS ``Q >= c``: state it that way.
+
+    An exact identity (in floating point too: a difference has the sign of its comparison), so every check then reads the
+    threshold the user wrote. Applied only when the claim's quote states the number ``c`` and compares nothing with zero;
+    a question that is itself put as a margin, any other expression and any other kind of claim are returned unchanged.
+    A claim of several conditions joined by ``and`` is left alone: only its first comparator is checked against the quote,
+    so restating a later one could let a condition the question never asked through."""
+    constants = {q.name: q.value_expr.strip() for q in core.quantities if q.value_expr.strip()}
+    defined = {e.lhs.strip(): e.rhs for e in core.equations if e.form == "algebraic_explicit"}
+
+    claims, notes = [], []
+    for claim in core.claims:
+        static = core.archetype_hint == "PARAM_SWEEP" and claim.time_scope == "none"
+        split = None
+        if (claim.role == "HYPOTHESIS_CLAIM" and claim.op in _MIRRORED and _to_fraction(claim.rhs) == 0
+                and not _AGAINST_ZERO.search(claim.source_quote)
+                and (claim.quantifier == "boundary_threshold"
+                     or static and claim.quantifier in ("forall_domain", "exists_domain"))):
+            split = _split_margin(defined.get(claim.lhs.strip(), claim.lhs), constants)
+        if split is not None and split[2] != 0 and split[2] in _quoted_values(claim.source_quote):
+            quantity, threshold, _, mirrored = split
+            notes.append(f"threshold_from_margin:{claim.name}")
+            claim = claim.model_copy(update={"lhs": quantity, "op": _MIRRORED[claim.op] if mirrored else claim.op,
+                                             "rhs": threshold})
+        claims.append(claim)
+    return (core.model_copy(update={"claims": claims}), tuple(notes)) if notes else (core, ())
+
+
 def classify_target(prompt: str, matched_target_id: str | None = None, *, suggested: str | None = None) -> str | None:
     """The target whose form Stage 2 gets; None means the full `IntentCore` contract.
 
@@ -791,6 +859,7 @@ def render_stage2_prompt(target_id: str) -> str:
 __all__ = [
     "BoundaryClaimForm", "ComputeOnlyForm", "EXAMPLES", "FixedPointStabilityForm", "FixedValueForm", "FORM_BY_TARGET", "MonteCarloContrastForm",
     "OdeClaimForm", "OutsideForm", "SweepClaimForm", "classify_target", "equilibrium_core", "equilibrium_question",
+    "threshold_core",
     "form_wire_schema", "is_target_form_payload",
     "render_stage2_prompt", "target_form_to_intent_core",
 ]
