@@ -17,6 +17,7 @@ from hypo_verify.ir.schema import SlotRole
 from hypo_verify.research.blueprint_compiler import compile_and_preflight_blueprint
 from hypo_verify.research.claim_ledger import (
     boundary_target_span,
+    bind_reserved_aliases,
     extract_claim_ledger,
     verify_claim_fidelity,
 )
@@ -136,7 +137,7 @@ async def finalize_sealed_blueprint(
             ihcg_ev["obligations"] = [ob for ob in obligations if str(ob.get("id")) not in pruned_ids]
 
     # Step 2: `claim_ledger.verify_claim_fidelity`
-    ledger = extract_claim_ledger(question)
+    ledger = bind_reserved_aliases(extract_claim_ledger(question), sealed.ir.symbols)
     fidelity_diags = [] if ihcg_ev.get("claimless") else await asyncio.to_thread(
         verify_claim_fidelity,
         ledger,

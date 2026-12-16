@@ -336,8 +336,46 @@ def _pointwise_model_certified(ihcg, box):
         return False
 
 
+def _probe_boxes(ihcg, box):
+    """Concrete witnesses inside ``box`` of a closed-form algebraic model: the centre, the corners (up to four varying
+    inputs), then interior points. Each derived symbol is its sealed definition evaluated at that point."""
+    if not ihcg.equations or any(e.kind != "ALGEBRAIC" or _is_formula(m._parse(e.expression)) for e in ihcg.equations.values()):
+        return
+    free = sorted(name for name in box if name not in ihcg.equations)
+    varying = [name for name in free if box[name][0] < box[name][1]]
+    if not varying: return
+    corners = 1 << min(len(varying), 4)
+    patterns = [(0.5,) * len(varying)]
+    patterns += [tuple(float((mask >> (j % 4)) & 1) for j in range(len(varying))) for mask in range(corners)]
+    patterns += [tuple(0.25 if (mask >> (j % 4)) & 1 == 0 else 0.75 for j in range(len(varying))) for mask in range(corners)]
+    for pattern in patterns:
+        point = {name: box[name][0] for name in free}
+        for name, f in zip(varying, pattern):
+            lo, hi = box[name]
+            point[name] = lo + f * (hi - lo) if 0 < f < 1 else box[name][int(f)]
+        probe = {name: (value, value) for name, value in point.items()}
+        pending = dict(ihcg.equations)
+        try:
+            while pending:
+                ready = [name for name, e in pending.items() if not m._variables(m._parse(e.expression)) & pending.keys()]
+                if not ready: return
+                for name in ready:
+                    value = m._iv(m._parse(pending.pop(name).expression), probe)
+                    low, high = max(box[name][0], value.lo), min(box[name][1], value.hi)
+                    if low > high: break
+                    probe[name] = (low, high)
+                else:
+                    continue
+                break
+        except (ValueError, OverflowError, ZeroDivisionError, KeyError, m._DomainError):
+            continue
+        if not pending: yield probe
+
+
 def _model_feasibility(ihcg, box, deadline=None):
     if _pointwise_model_certified(ihcg, box): return "SAT"
+    # one certified point settles feasibility; a solver over the whole box cannot decide exp/log definitions
+    if any(_pointwise_model_certified(ihcg, probe) for probe in _probe_boxes(ihcg, box)): return "SAT"
     constraints = [*_model_constraints(ihcg).values(), *ihcg.environmental_assumptions]
     return m.solve_query(m._and(constraints), box, witness=True, _deadline=deadline).status
 
@@ -540,6 +578,31 @@ def run_mode2b_exhaustive_refutation(ihcg: IhcgGraph, margin_spec: MarginSpec, f
         unresolved_bound_unbounded=result["unresolved_bound_unbounded"], effective_max_boxes=result["effective_max_boxes"], enclosure_method="NATIVE_STRICT_F64_THRESHOLD")
 
 
+def _prove_single_boundary(ihcg, node, parameter, fixed, exteriors, eps):
+    """Prove the margin keeps its certified sign everywhere outside the bracket, or raise.
+
+    Opposite signs at the two ends of a box prove an odd number of crossings, not one. ``exteriors`` holds
+    ``(low, high, sign)`` for the two parts of the parameter range outside the bracket; interval branch-and-bound must
+    show ``sign * margin > eps`` on each. A tangent root, an operation with no interval extension, or a margin that still
+    reads a symbol the model computes (pinning it would freeze a quantity that moves with the parameter) fails closed."""
+    computed = set(ihcg.equations) | {equation.state_symbol for equation in ihcg.equations.values()}
+    computed |= {s.symbol for s in ihcg.slots if s.role in {"DERIVED_OBSERVABLE", "CONSERVATION_AUX", "DYNAMIC_STATE"}}
+    others = m._variables(node) - {parameter}
+    if any(name not in ihcg.omega or (name in computed and ihcg.omega[name][0] < ihcg.omega[name][1]) for name in others):
+        raise _Unresolved("BOUNDARY_UNIQUENESS_UNPROVEN")
+    pinned = {name: (fixed[name], fixed[name]) for name in others}
+    for low, high, sign in exteriors:
+        if not low < high: continue  # the bracket starts at the domain edge, which is already certified pointwise
+        # _native_refute proves ``expression < -eps``; negate the margin on the side where it must stay positive
+        expression = ast.UnaryOp(op=ast.USub(), operand=copy.deepcopy(node)) if sign > 0 else node
+        try:
+            result = _native_refute(ast.fix_missing_locations(expression), {**pinned, parameter: (low, high)}, eps, 32768)
+        except (ValueError, OverflowError, KeyError, m._DomainError) as error:
+            raise _Unresolved("BOUNDARY_UNIQUENESS_UNPROVEN") from error
+        if not result["refuted"] or result["budget_exhausted"]:
+            raise _Unresolved("BOUNDARY_UNIQUENESS_UNPROVEN")
+
+
 def certify_phase_boundary(ihcg: IhcgGraph, sandbox_runner: Callable[[Mapping[str, float]], WitnessEvaluation], delta_boundary: float, *,
                            fidelity: FidelityAudit, parameter: str | None = None, fixed_values: Mapping[str, float] | None = None,
                            budget_seconds: float = 30.0) -> BoundaryDiscoveryCertificate:
@@ -603,6 +666,9 @@ def certify_phase_boundary(ihcg: IhcgGraph, sandbox_runner: Callable[[Mapping[st
                 if sign(value) == sign(lower): left, lower, changed = point, value, True; break
                 if sign(value) == sign(upper): right, upper, changed = point, value, True; break
             if not changed or right[parameter]-left[parameter] >= width: raise _Unresolved("MARGIN_WITHIN_UNCERTAINTY")
+        domain_lo, domain_hi = ihcg.omega[parameter]
+        _prove_single_boundary(ihcg, node, parameter, fixed,
+            ((domain_lo, left[parameter], sign(lower)), (right[parameter], domain_hi, sign(upper))), fidelity.epsilon_total)
         reason = None
     except (_Unresolved, m._DomainError) as error:
         reason = str(error)

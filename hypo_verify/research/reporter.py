@@ -189,6 +189,96 @@ def obligation_slot_keys(bp: Any) -> set:
     return {f"obs_{ob.get('id')}" for ob in obligations if isinstance(ob, dict)}
 
 
+def _sealed_equations(bp: Any) -> Dict[str, Dict[str, Any]]:
+    evidence = bp.ihcg_evidence if isinstance(getattr(bp, "ihcg_evidence", None), dict) else {}
+    equations = (evidence.get("evidence") or {}).get("equations") or {}
+    return {str(k): v for k, v in equations.items() if isinstance(v, dict)}
+
+
+def _equation_lines(ctx: "_ReportContext") -> List[str]:
+    """The sealed governing equations, in the form each one has in the model."""
+    out = []
+    for name, equation in _sealed_equations(ctx.bp).items():
+        text, kind, state = str(equation.get("expression") or ""), str(equation.get("kind") or ""), equation.get("state_symbol")
+        if kind == "ODE_RHS":
+            out.append(f"`d({state})/dt = {text}`")
+        elif kind == "FIXED_POINT_RESIDUAL":
+            out.append(f"`0 = {text}` (balance of `{state}`)")
+        elif kind == "FIXED_POINT_MAP":
+            out.append(f"`{state} = {text}` (fixed-point map)")
+        elif kind.startswith("TRAJECTORY_"):
+            out.append(f"`{name}` = {_reduction_words(ctx, equation)}")
+        else:
+            out.append(f"`{name} = {text}`")
+    return out
+
+
+def _reduction_words(ctx: "_ReportContext", equation: Dict[str, Any]) -> str:
+    """"maximum of `x` over t in [0, 20]": the operator and window of a trajectory functional."""
+    kind = str(equation.get("kind") or "").removeprefix("TRAJECTORY_")
+    of = f"|{equation.get('state_symbol')}|" if equation.get("fold") == "abs" else str(equation.get("state_symbol"))
+    word = {"MAX": "maximum", "MIN": "minimum", "FINAL": "final value", "PERIOD": "period"}.get(kind, kind.lower())
+    window = equation.get("window")
+    if kind == "FINAL":
+        horizon = max((c.dt * c.steps for c in ctx.bp.contracts), default=0.0)
+        return f"{word} of `{of}` (at t = {horizon:g})"
+    if window:
+        return f"{word} of `{of}` over t in [{float(window[0]):g}, {float(window[1]):g}]"
+    horizon = max((c.dt * c.steps for c in ctx.bp.contracts), default=0.0)
+    return f"{word} of `{of}` over t in [0, {horizon:g}]"
+
+
+def _question_property(ctx: "_ReportContext") -> str:
+    """What the hypothesis line alone does not say: uniqueness, stability, or the window and operator of a functional."""
+    from .equilibria import asks_uniqueness
+
+    prompt = getattr(ctx.bp, "research_prompt", "") or ""
+    equations = _sealed_equations(ctx.bp)
+    parts = [f"`{name}` = {_reduction_words(ctx, e)}" for name, e in equations.items()
+             if str(e.get("kind") or "").startswith("TRAJECTORY_")]
+    if any(str(e.get("kind") or "").startswith("FIXED_POINT_") for e in equations.values()):
+        words = ["unique"] if asks_uniqueness(prompt) else []
+        if re.search(r"(?i)asymptotically\s+stable", prompt):
+            words.append("locally asymptotically stable")
+        elif re.search(r"(?i)\bstable\b|\bstability\b", prompt):
+            words.append("stable")
+        if words:
+            parts.append(f"asked of a {', '.join(words)} equilibrium")
+    return "; ".join(parts)
+
+
+def _plain_markdown(text: str) -> str:
+    """Escape raw ``^`` and ``_`` in prose so they are not read as markup; code spans and ``$`` math are left alone."""
+    pieces = re.split(r"(`[^`]*`|\$[^$]*\$)", str(text or ""))
+    return "".join(piece if index % 2 else re.sub(r"(?<!\\)([_^])", r"\\\1", piece) for index, piece in enumerate(pieces))
+
+
+def display_names(report: str, sci_ir: Optional[Dict[str, Any]]) -> str:
+    """Show each quantity under the user's own name where the compiler had to rename it (a reserved word such as ``d``)."""
+    from ..ir.schema import reserved_alias
+
+    for entry in (sci_ir or {}).get("symbols") or []:
+        name, shown = str(entry.get("name") or ""), str(entry.get("display_symbol") or "")
+        if not shown or shown == name or reserved_alias(shown) != name:
+            continue
+        stem, _, suffix = name.partition("_")
+        forms = [name, name.replace("_", "\\_")] + ([f"{stem}_{{{suffix}}}"] if suffix else [])
+        pattern = r"(?<![A-Za-z0-9\\])(?:(?<=obs_)|(?<!_))(?:" + "|".join(map(re.escape, forms)) + r")(?![A-Za-z0-9_])"
+        report = re.sub(pattern, lambda _: shown, report)
+    return report
+
+
+#: why a boundary question stays open, in words; neither says that no transition exists
+_BOUNDARY_REASONS = {
+    "OPPOSING_CERTIFIED_WITNESSES_REQUIRED":
+        "The two ends of the searched interval could not be certified on opposite sides of the requirement, so no single "
+        "boundary is certified. This does not show that there is no transition inside the interval.",
+    "BOUNDARY_UNIQUENESS_UNPROVEN":
+        "A change of side was located, but the requirement could not be proven to keep one side everywhere below it and the "
+        "other everywhere above it, so it is not certified as the only boundary.",
+}
+
+
 def _claims_as_asked(bp: Any) -> List[str]:
     """The user's own wording of each tested claim, which keeps the window, operator and "unique" / "stable" that the
     lowered predicate does not show."""
@@ -197,6 +287,16 @@ def _claims_as_asked(bp: Any) -> List[str]:
               for ob in (evidence.get("evidence") or {}).get("obligations") or []
               if isinstance(ob, dict) and ob.get("obligation_class") == "HYPOTHESIS_TARGET"]
     return list(dict.fromkeys(q for q in quotes if q))
+
+
+_STATE_ROLES = frozenset({"state", "dynamic state"})
+_CLOCK_ROLES = frozenset({"independent var", "clock"})
+_DERIVED_ROLES = frozenset({"derived observable", "derived"})
+
+
+def _symbol_line(row: Dict[str, str]) -> str:
+    return (f"`{row['name']}` {row['value']}" + ("" if row["unit"] == "n/a" else f" {row['unit']}")
+            + (f", initial value {row['initial']}" if row.get("initial") else ""))
 
 
 class _ReportContext:
@@ -278,8 +378,29 @@ class _ReportContext:
                 shown = "derived"
             role = meta.get("role") or slot_roles.get(str(name)) or ("PARAMETER" if bounds is not None else "DERIVED")
             unit = f"[{pretty_unit(meta['unit'])}]" if meta.get("unit") else "n/a"
-            rows.append({"name": str(name), "role": role.lower().replace("_", " "), "unit": unit, "value": shown})
+            row = {"name": str(name), "role": role.lower().replace("_", " "), "unit": unit, "value": shown}
+            if self.temporal and row["role"] in _STATE_ROLES and value is not None:
+                row["initial"] = _num(float(value))
+            rows.append(row)
         return rows
+
+    def residual_states(self) -> set:
+        """Unknowns whose kernel slot holds the value of their balance equation, not of the unknown itself."""
+        return {str(e.get("state_symbol")) for e in _sealed_equations(self.bp).values()
+                if e.get("kind") == "FIXED_POINT_RESIDUAL"}
+
+    def shows_telemetry(self, key: str) -> bool:
+        """Whether a telemetry entry describes something real for this model."""
+        if key in obligation_slot_keys(self.bp):
+            return False
+        if not self.temporal and self.archetype and key in ("energy_drift", "max_abs_change"):
+            return False  # nothing is stepped in time, so nothing drifts
+        if self.temporal and key.removeprefix("obs_") in {r["name"] for r in self.symbols if r["role"] in _CLOCK_ROLES}:
+            return False  # the clock is not an observation
+        residual = self.residual_states()
+        if residual and (key.startswith("final_") or key.removeprefix("obs_") in residual):
+            return False
+        return True
 
     def _derived_names(self) -> set:
         evidence = self.bp.ihcg_evidence if isinstance(self.bp.ihcg_evidence, dict) else {}
@@ -287,8 +408,9 @@ class _ReportContext:
         return {str(sl.get("symbol")) for sl in slots if str(sl.get("role") or "").upper() == "DERIVED_OBSERVABLE"}
 
     def parameter_lines(self, bp: ResearchBlueprint) -> List[str]:
-        out = [f"`{r['name']}` {r['value']}" + ("" if r["unit"] == "n/a" else f" {r['unit']}") for r in self.symbols]
-        if not out:
+        out = [_symbol_line(r) for r in self.symbols
+               if r["role"] not in _STATE_ROLES | _CLOCK_ROLES | _DERIVED_ROLES and not r["value"].startswith("derived")]
+        if not self.symbols:
             for contract in bp.contracts:
                 if contract.initial_state:
                     out.append(f"`{contract.contract_id}` initial_state = "
@@ -438,6 +560,8 @@ def _verdict_summary(ctx: _ReportContext, verdict_val: str) -> List[str]:
     elif verdict:
         reason = _get(cert, "failure_reason") or _get(f, "failure_reason")
         out.append("**Inconclusive.** No verdict was established" + (f" (`{reason}`)." if reason else "."))
+        if explanation := _BOUNDARY_REASONS.get(str(reason)):
+            out.extend(["", explanation])
         out.append("")
     return out
 
@@ -526,10 +650,12 @@ def generate_comprehensive_research_report(
 
     lines: List[str] = []
     ctx = _ReportContext.build(bp, certificate=certificate, sci_ir=sci_ir, results=results, status=status)
-    lines.append(f"# Quantitative Research Report: {concise_title(bp.title, 100)}")
+    lines.append(f"# Quantitative Research Report: {_plain_markdown(concise_title(bp.title, 100))}")
     lines.append("")
     lines.append(f"**Blueprint:** `{bp.blueprint_id}`  ")
-    lines.append(f"**Hypothesis:** {math_inline(fold_rationals(bp.falsifiable_hypothesis))}")
+    asked_property = _question_property(ctx)
+    lines.append(f"**Hypothesis:** {math_inline(fold_rationals(bp.falsifiable_hypothesis))}"
+                 + (f" — {asked_property}" if asked_property else ""))
     for quote in _claims_as_asked(bp):
         lines.append(f"  \n**Claim as asked:** “{quote}”")
     from .report import statistical_mode
@@ -547,6 +673,15 @@ def generate_comprehensive_research_report(
     lines.append(findings_heading)
     lines.append("")
     lines.extend(_verdict_summary(ctx, verdict_val))
+    residual = ctx.residual_states()
+    bookkeeping = {key.removeprefix("obs_") for key in obligation_slot_keys(bp)} | residual
+    if ctx.temporal:
+        bookkeeping |= {row["name"] for row in ctx.symbols if row["role"] in _CLOCK_ROLES}
+    observables = {name: obs for name, obs in observables.items() if name not in bookkeeping}
+    if residual:
+        lines.append("*The nominal kernel point of a balance model holds the residual of each balance equation, not a value of "
+                     + ", ".join(f"`{name}`" for name in sorted(residual)) + ", so none is tabulated for them.*")
+        lines.append("")
     if observables:
         sealed_units = {str(row["name"]): str(row["unit"]).removeprefix("[").removesuffix("]") for row in ctx.symbols if str(row.get("unit") or "") not in ("", "n/a", "—")}
         at_boundary = verdict_val in ("VERIFIED_BOUNDARY_DISCOVERY", "VERIFIED_DISCOVERY")
@@ -581,7 +716,7 @@ def generate_comprehensive_research_report(
         tel_bits = ", ".join(
             f"{k}={_fmt_value(v)}" for k, v in sorted(r.telemetry.items())
             if isinstance(v, (int, float)) and k.startswith(("final_", "obs_"))
-            and not re.match(r"^obs_state_\d+$", k) and k not in obligation_slot_keys(bp)
+            and not re.match(r"^obs_state_\d+$", k) and ctx.shows_telemetry(k)
         )
         tel_heading = "Final verified telemetry" if is_certified else "Final observed telemetry (unverified)"
         lines.append(f"**{tel_heading}** ({r.contract_id}, "
@@ -590,7 +725,7 @@ def generate_comprehensive_research_report(
     elif telemetry:
         tel_bits = ", ".join(
             f"{k}={_fmt_value(v)}" for k, v in sorted(telemetry.items())
-            if isinstance(v, (int, float)) and (ctx.temporal or not _is_stepping_key(k))
+            if isinstance(v, (int, float)) and (ctx.temporal or not _is_stepping_key(k)) and ctx.shows_telemetry(k)
         )
         if tel_bits:
             lines.append(f"**Final telemetry:** {tel_bits}")
@@ -601,16 +736,18 @@ def generate_comprehensive_research_report(
     lines.append("")
     if feasibility is not None:
         lines.append(f"- **Verdict:** `{_enum_value(feasibility.verdict)}`")
-        lines.append(f"- **Rationale & Assumptions:** {feasibility.rationale}")
+        lines.append(f"- **Rationale & Assumptions:** {_plain_markdown(feasibility.rationale)}")
         if feasibility.violated_boundary:
-            lines.append(f"- **Violated boundary:** {feasibility.violated_boundary}")
+            lines.append(f"- **Violated boundary:** {_plain_markdown(feasibility.violated_boundary)}")
         if feasibility.reformulation:
-            lines.append(f"- **Surrogate formulation:** {feasibility.reformulation}")
+            lines.append(f"- **Surrogate formulation:** {_plain_markdown(feasibility.reformulation)}")
     else:
         lines.append("- No feasibility assessment recorded.")
     lines.append("")
     lines.append("- **Governing equations & verified constraints** (as encoded in "
                  "the verification contracts and checked by Z3 and the isolated kernel runner):")
+    for equation in _equation_lines(ctx):
+        lines.append(f"  - {equation}")
     inv_count = 0
     for contract in bp.contracts:
         for inv in contract.invariants:
@@ -629,6 +766,16 @@ def generate_comprehensive_research_report(
         lines.append("- **Parameters used in the sealed model:**")
         for bit in param_bits:
             lines.append(f"  - {bit}")
+        lines.append("")
+    if derived := [row for row in ctx.symbols if row["role"] in _DERIVED_ROLES or row["value"].startswith("derived")]:
+        lines.append("- **Quantities the model computes** (not inputs):")
+        for row in derived:
+            lines.append(f"  - {_symbol_line(row)}")
+        lines.append("")
+    if states := [row for row in ctx.symbols if row["role"] in _STATE_ROLES]:
+        lines.append("- **State variables** (unknowns the model solves for; a range bounds the unknown and is not a parameter):")
+        for row in states:
+            lines.append(f"  - {_symbol_line(row)}")
         lines.append("")
 
     # -- 4. Computational implementation ---------------------------------------
@@ -668,9 +815,11 @@ def generate_comprehensive_research_report(
         for r in results[-8:]:
             tel = ", ".join(
                 f"{k}={_fmt_value(v)}" for k, v in sorted(r.telemetry.items())
-                if isinstance(v, (int, float)) and k.startswith(("final_", "obs_")) and k not in obligation_slot_keys(bp)
+                if isinstance(v, (int, float)) and k.startswith(("final_", "obs_")) and ctx.shows_telemetry(k)
             ) or "n/a"
             row_st = "INVARIANTS_HELD" if str(r.status or "").upper() == "VERIFIED" else r.status
+            if residual:
+                row_st = "NOT_APPLICABLE (balance residuals)"
             lines.append(f"| `{r.contract_id}` | {row_st} | "
                          f"{r.execution_time_ms:.1f} | {tel} |")
         lines.append("")

@@ -24,6 +24,7 @@ from hypo_verify.nl.frontend import (
     _emit,
     _invoke,
     load_prompt_text,
+    may_clarify,
     with_capability_contract,
 )
 from hypo_verify.nl.planlint import lint_plan, render_findings
@@ -39,10 +40,6 @@ from hypo_verify.nl.sample import (
     structured_error_digest,
 )
 from hypo_verify.nl.target_schemas import classify_target, form_wire_schema, render_stage2_prompt
-
-# An answerable prompt may only end in NEEDS_CLARIFICATION when what is missing is something the USER must supply.
-_CLARIFIABLE = frozenset({"E_UNDERDETERMINED_SYSTEM", "E_DOMAIN_UNBOUND", "E_UNGROUNDED_CLAIM", "E_TEMPORAL_SCOPE_UNBOUND"})
-
 
 def stage2_mode() -> str:
     raw = (os.environ.get("HYPO_NL_STAGE2") or "").strip().lower()
@@ -232,9 +229,9 @@ async def run_core_stage2(
                               advisories=cres.advisories + notes, attempt_log=_attempt_log(rep, "", (), ""),
                               telemetry=tele, **common)
 
-    codes = {d.error_code for d in cres.diagnostics}
     asked = rep.clarification or tuple((rep.blueprint.clarification_needed or ())[:3])
-    if rep.clarification or (asked and codes and codes <= _CLARIFIABLE):
+    # the draft's own question needs a blocking diagnostic the user can answer; a repair's question needs no other kind
+    if may_clarify(cres.diagnostics, asked) and (cres.diagnostics or rep.clarification):
         return FrontendResult(ok=True, compile_result=cres, compile_repair_count=rep.llm_calls,
                               early_verdict="NEEDS_CLARIFICATION", clarification_questions=tuple(asked[:3]),
                               diagnostics=cres.diagnostics, advisories=cres.advisories + notes,

@@ -726,7 +726,8 @@ class HypothesisPipeline:
                 violated = getattr(feas, "violated_boundary", "") or ""
                 questions = list(getattr(feas, "questions", []) or [])
                 title = "Research Request Refused" if verdict in _REFUSAL_VERDICTS else "Clarification Needed"
-                report_md = f"# {title} ({verdict})\n\n**Violated Boundary:** {violated}\n\n{rationale}\n"
+                boundary_line = f"**Violated Boundary:** {violated}\n\n" if violated else ""
+                report_md = f"# {title} ({verdict})\n\n{boundary_line}{rationale}\n"
                 if questions:
                     report_md += "\n" + "\n".join(f"- {q}" for q in questions) + "\n"
                 # The compile attempts (diagnostics and the claims/quotes Stage 2 chose) explain WHY a clarification was asked for;
@@ -736,6 +737,15 @@ class HypothesisPipeline:
                     run_id, question, verdict,
                     diagnostics={"feasibility": feas.model_dump(mode="json") if hasattr(feas, "model_dump") else str(feas),
                                  **({"compile_attempts": attempts} if attempts else {})})
+                # archived like any planning outcome, so `vault verify` can check it; it is never evidence
+                session.run_id = session.run_id or run_id
+                telemetry = session.summary()
+                write_planning_record(
+                    ResearchVaultManager(self.workspace_root).run_dir(run_id), run_id=run_id, question=question,
+                    outcome=verdict, certificate_json=certificate.model_dump_json(indent=2), report_md=report_md,
+                    metadata=dict(run_id=run_id, kind="planning", status=verdict, epistemic_verdict=verdict,
+                                  failure_reason=verdict, llm_telemetry=telemetry),
+                    llm_telemetry=telemetry)
                 await self._emit("accelerator_log", "research_completed", dict(
                     epistemic_verdict=verdict, reason=verdict,
                     meaningfulness_certificate=certificate.model_dump(mode="json")))
@@ -1049,7 +1059,8 @@ class HypothesisPipeline:
             verified = sum(1 for r in state.results if r.status == "VERIFIED")
             await self.emit_activity(
                 "STAGE_1_EXEC", "sandbox_step",
-                f"Sandbox execution complete: {len(state.results)} contract run(s), {verified} VERIFIED.",
+                f"Sandbox execution complete: {len(state.results)} contract run(s); invariants held at the nominal point in "
+                f"{verified} (the verdict is decided by the epistemic gates, not by this point).",
                 telemetry=_json_safe(_aggregate_telemetry(state.results)))
             if state.ihcg is None or state.ihcg.claimless:
                 break
@@ -1141,7 +1152,10 @@ class HypothesisPipeline:
                     run["trace_max"][target] = max(initial[target], value)
             telemetry = _telemetry(run, initial)
             if "diag" in run:
-                domain_tag = f"stage1/{kernel_mode}/{contract.contract_id}"
+                evidence = bp.ihcg_evidence if isinstance(bp.ihcg_evidence, dict) else {}
+                # a static model has no integrator: its purity row must not be labelled with a time stepper
+                static = str(evidence.get("archetype") or "ODE_PDE") != "ODE_PDE"
+                domain_tag = f"stage1/{'static' if static else kernel_mode}/{contract.contract_id}"
                 audit = purity_audit_from_diag(run["diag"], domain_tag=domain_tag, static_purity_passed=False,
                                                violations=("ARENA_PURITY_NOT_CERTIFIED",))
                 self._runtime_purity[domain_tag] = audit
@@ -1363,6 +1377,8 @@ class HypothesisPipeline:
             sealed_hypothesis=state.ihcg is not None and not state.ihcg.claimless)
         await self._attach_statistical_evidence(state)
         await self._attach_claim_check(state)
+        from .reporter import display_names
+        state.report = display_names(state.report or "", planned_sci_ir)
         await self.emit_activity("REPORT", "report_generated",
                                  f"Synthesized report ({len(state.report or '')} chars, status {state.status}).")
         report_path: Optional[Path] = None

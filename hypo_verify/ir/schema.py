@@ -131,6 +131,29 @@ class IntervalBound(BaseModel):
         return self
 
 
+#: reserved names that only mean something when called: `d(x)/dt`, `d2(u)`, `ddx(u)`, `lap(u)`
+CALL_ONLY_OPERATORS = frozenset({"d", "d2", "ddx", "ddy", "ddz", "lap"})
+
+
+def reserved_alias(name: str) -> Optional[str]:
+    """The identifier a quantity called ``name`` takes because the compiler reserves that name (`d` -> `d_q`,
+    `d2` -> `d_2`, `e` -> `e_q`); None for a free name."""
+    if name == "e":
+        return "e_q"
+    if name not in CALL_ONLY_OPERATORS:
+        return None
+    alias = re.sub(r"^([a-z]+)([0-9])$", r"\1_\2", name)
+    return alias if alias != name else f"{name}_q"
+
+
+def renamed_symbols(symbols: Any) -> dict[str, str]:
+    """``{compiled name: the user's name}`` for the symbols renamed away from a reserved name. A renamed symbol keeps the
+    user's name as its ``display_symbol``; a name that another symbol still carries is not an alias."""
+    names = {s.name for s in symbols}
+    return {s.name: s.display_symbol for s in symbols
+            if reserved_alias(s.display_symbol) == s.name and s.display_symbol not in names}
+
+
 class SymbolDecl(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

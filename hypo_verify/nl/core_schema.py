@@ -16,6 +16,9 @@ import re
 from typing import Any, Literal
 
 from pydantic import Field, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
+
+from hypo_verify.ir.schema import CALL_ONLY_OPERATORS, reserved_alias
 
 from hypo_verify.nl.contracts import (
     IntentAnalysis,
@@ -56,16 +59,11 @@ def _restates_constant(quantity: dict) -> bool:
         return False
 
 
-#: reserved names that only mean something when called: `d(x)/dt`, `d2(u)`, `ddx(u)`, `lap(u)`
-_CALL_ONLY_OPERATORS = frozenset({"d", "d2", "ddx", "ddy", "ddz", "lap"})
 def operator_aliases(declared: set[str] | None = None) -> dict[str, str]:
     """For each name in `declared` (default: every operator) that collides with a call-only operator, the alias it takes
     instead (`d2` -> `d_2`)."""
-    aliases = {}
-    for name in sorted(_CALL_ONLY_OPERATORS if declared is None else declared & _CALL_ONLY_OPERATORS):
-        alias = re.sub(r"^([a-z]+)([0-9])$", r"\1_\2", name)
-        aliases[name] = alias if alias != name else f"{name}_q"
-    return aliases
+    names = CALL_ONLY_OPERATORS if declared is None else declared & CALL_ONLY_OPERATORS
+    return {name: reserved_alias(name) for name in sorted(names)}
 
 
 def rename_quantities(text: str, aliases: dict[str, str]) -> str:
@@ -165,6 +163,8 @@ class IntentCore(_Wire):
     conservation_pools: list[IntentPool]
     analyses: list[IntentAnalysis]
     clarification_needed: list[str]
+    #: compiled name -> the user's name, for quantities renamed away from a reserved name (set by the validator below)
+    quantity_aliases: SkipJsonSchema[dict[str, str]] = Field(default_factory=dict)
 
     @model_validator(mode="before")
     @classmethod
@@ -174,15 +174,19 @@ class IntentCore(_Wire):
 
         `e` names Euler's number only while no quantity is called that: a user's charge or eccentricity takes an alias, and
         a declaration that merely restates a built-in constant is dropped."""
-        if not isinstance(data, dict) or not isinstance(data.get("quantities"), list):
+        if not isinstance(data, dict):
+            return data
+        # the rename map is the compiler's record, never something a model may supply
+        data = {k: v for k, v in data.items() if k != "quantity_aliases"}
+        if not isinstance(data.get("quantities"), list):
             return data
         restated = [q for q in data["quantities"] if isinstance(q, dict) and _restates_constant(q)]
         if restated:
             data = {**data, "quantities": [q for q in data["quantities"] if q not in restated]}
         declared = {str(q.get("name")) for q in data["quantities"] if isinstance(q, dict)}
         aliases = {name: alias for name, alias in operator_aliases(declared).items() if alias not in declared}
-        if "e" in declared and "e_q" not in declared:
-            aliases["e"] = "e_q"
+        if "e" in declared and reserved_alias("e") not in declared:
+            aliases["e"] = reserved_alias("e")
         elif any(q.get("name") == "e" for q in restated):
             aliases["e"] = "e_euler"
         if not aliases:
@@ -197,7 +201,7 @@ class IntentCore(_Wire):
                 return rename_quantities(value, aliases)
             return value
 
-        return walk(data)
+        return {**walk(data), "quantity_aliases": {alias: name for name, alias in aliases.items() if name in declared}}
 
     @model_validator(mode="before")
     @classmethod

@@ -2573,13 +2573,19 @@ def _csel(node: ast.AST) -> dict[str, Any]:
     raise ValueError("arithmetic CSEL required")
 
 
-def _native_equation_domain_valid(node: ast.AST, box: Bounds) -> bool:
-    """Restrict proof equations to domains where native healing is inactive."""
+def _native_equation_domain_valid(node: ast.AST, box: Bounds, constants: frozenset[str] = frozenset()) -> bool:
+    """Restrict proof equations to domains where native healing is inactive.
+
+    The 1e-12 divisor floor mirrors the totalized ``safe_div`` of the native healer. A divisor built only from sealed
+    constants and literals is one known number, however small (an electron mass, a Boltzmann constant): it only has to
+    exclude zero. A swept or state-dependent divisor keeps the floor."""
     try:
         for n in ast.walk(node):
             if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Div):
                 d = _iv(n.right, box)
-                if d.lo < 1e-12 and d.hi > -1e-12: return False
+                if d.lo < 1e-12 and d.hi > -1e-12:
+                    sealed = all(name in constants and box[name][0] == box[name][1] for name in _variables(n.right))
+                    if d.lo <= 0 <= d.hi or not sealed: return False
                 value = _iv(n, box)
                 if max(abs(value.lo), abs(value.hi)) > 1e300: return False
             if isinstance(n, ast.BinOp) and isinstance(n.op, ast.Pow) or isinstance(n, ast.Call) and n.func.id == "pow":
@@ -2648,6 +2654,18 @@ def hin_quantities(ihcg: IhcgGraph, terms: Sequence[ast.AST]) -> tuple[list[dict
              "is_state_variable": s.role == "DYNAMIC_STATE", "semantic_tag": s.semantic_tag} for s in ihcg.slots], scale
 
 
+def hin_arena(ihcg: IhcgGraph, terms: Sequence[ast.AST], metadata: Mapping[str, Any] | None = None):
+    """The one way a native dimension/purity arena is built: quantities and exponent scale come from ``hin_quantities``.
+
+    Returns ``(arena, scale)``, or None when the scaled exponents do not fit so that the caller refuses instead of
+    checking unscaled dimensions."""
+    scaled = hin_quantities(ihcg, terms)
+    if scaled is None:
+        return None
+    quantities, scale = scaled
+    return _native.PyHolographicHin(_json(quantities), None if metadata is None else _json(metadata), dim_scale=scale), scale
+
+
 def certify_implementation_fidelity(ihcg: IhcgGraph, uast: Mapping[str, Any], sandbox_runner: Callable[..., Any],
                                     *, budget_seconds: float = 30.0) -> FidelityAudit:
     """Runner adapter: six GridRuns, MC blocks, or a fixed-point residual oracle.
@@ -2666,8 +2684,8 @@ def certify_implementation_fidelity(ihcg: IhcgGraph, uast: Mapping[str, Any], sa
         result = json.loads(_native.py_check_algebraic_equivalence(_json(_csel(_parse(expected.expression))), _json(_csel(_parse(equations[name]))), iter_limit=30, node_limit=10000, time_limit_ms=5))
         alg = alg and result["equivalent"]
     terms_of = {name: _equation_arithmetic(expression) for name, expression in equations.items()}
-    scaled = hin_quantities(ihcg, [term for terms in terms_of.values() for term in terms])
-    quantities, dim_scale = scaled if scaled is not None else ([], 1)
+    built = hin_arena(ihcg, [term for terms in terms_of.values() for term in terms])
+    dim_scale = built[1] if built is not None else 1
     arithmetic = {}
     owners = {}
     for name, terms in terms_of.items():
@@ -2676,8 +2694,8 @@ def certify_implementation_fidelity(ihcg: IhcgGraph, uast: Mapping[str, Any], sa
             arithmetic[key] = _csel(term)
             owners[key] = name
     reports = {"all_valid": False, "equations": []}
-    if scaled is not None:
-        reports = json.loads(_native.PyHolographicHin(_json(quantities), dim_scale=dim_scale).verify_equations(_json(arithmetic)))
+    if built is not None:
+        reports = json.loads(built[0].verify_equations(_json(arithmetic)))
     dim = reports["all_valid"] and set(equations) == set(ihcg.equations)
     for report in reports["equations"]:
         eq_name = owners[report["equation_name"]]
@@ -2694,7 +2712,8 @@ def certify_implementation_fidelity(ihcg: IhcgGraph, uast: Mapping[str, Any], sa
                              physical_checks_passed=False, epsilon_disc=0.0, epsilon_total=0.0, failure_reason=reason)
     if not locked: return failed("CONTROL_PARAM_CHANGED")
     if not alg or not dim: return failed("ALGEBRAIC_MISMATCH" if not alg else "SI_OR_SEMANTIC_MISMATCH")
-    if not all(_native_equation_domain_valid(term, ihcg.omega) for e in ihcg.equations.values() for term in _equation_arithmetic(e.expression)):
+    constants = frozenset(ihcg.control_values)
+    if not all(_native_equation_domain_valid(term, ihcg.omega, constants) for e in ihcg.equations.values() for term in _equation_arithmetic(e.expression)):
         return failed("NATIVE_HEALING_DOMAIN_MISMATCH")
     if ihcg.archetype in {"ODE_PDE", "PARAM_SWEEP"}:
         step = float(uast["step_size"])
@@ -2780,7 +2799,7 @@ def _null_levels(ihcg: IhcgGraph) -> tuple[dict[str, float], list[str]]:
         return levels, []
     terms = [term for e in ihcg.equations.values() for term in _equation_arithmetic(e.expression)]
     def defined(box):
-        return all(_native_equation_domain_valid(term, box) for term in terms)
+        return all(_native_equation_domain_valid(term, box, frozenset(ihcg.control_values)) for term in terms)
     if not defined(ihcg.omega):
         return levels, []
     box, held = dict(ihcg.omega), []
@@ -3003,9 +3022,10 @@ def build_meaningfulness_certificate(*, run_id: str, verdict: EpistemicVerdict, 
             if not getattr(identifiability_audit, "coupling_passed", True) and not (
                 falsification_certificate and falsification_certificate.passed
                 and collinear_only(ihcg.archetype, identifiability_audit)) else None,
+            # a boundary that did not certify is why its significance could not be measured, so it is named first
+            (boundary_certificate.failure_reason if boundary_certificate and boundary_certificate.epistemic_verdict != EpistemicVerdict.VERIFIED_BOUNDARY_DISCOVERY else None),
             (significance_audit.failure_reason if significance_audit and not significance_audit.passed else None),
             (falsification_certificate.failure_reason if falsification_certificate and falsification_certificate.epistemic_verdict != EpistemicVerdict.VERIFIED_FALSIFICATION else None),
-            (boundary_certificate.failure_reason if boundary_certificate and boundary_certificate.epistemic_verdict != EpistemicVerdict.VERIFIED_BOUNDARY_DISCOVERY else None),
             (positive_certificate.failure_reason if positive_certificate and not positive_certificate.passed else None),
             (f"UNIQUENESS_FAILED:{uniqueness_audit.vault_class or 'UNCLASSIFIED'}" if not uniqueness_audit.passed else None),
             (f"CONTRACT_AUDIT_FAILED:{contract_audit.classification}" if not (contract_audit.entailment_locked and contract_audit.classification == "NON_TRIVIAL") else None),

@@ -469,6 +469,7 @@ def lower_to_sciir(
         symbol_decls.append(
             SymbolDecl(
                 name=s.name,
+                display_symbol=blueprint.quantity_aliases.get(s.name, ""),
                 role=slot_role,
                 dimension=dim_obj,
                 initial_or_default=default_val,

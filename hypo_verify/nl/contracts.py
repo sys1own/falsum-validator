@@ -11,7 +11,10 @@ import keyword
 import re
 from typing import Any, Literal, get_args, get_origin
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
+from pydantic.json_schema import SkipJsonSchema
+
+from hypo_verify.ir.schema import reserved_alias
 
 IDENT_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
 ITEM_ID_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
@@ -191,9 +194,19 @@ class IntentBlueprint(_Wire):
     analyses: list[IntentAnalysis]
     assumptions_ledger: list[IntentAssumption]
     clarification_needed: list[str]
+    #: compiled name -> the user's name, for quantities renamed away from a reserved name
+    quantity_aliases: SkipJsonSchema[dict[str, str]] = Field(default_factory=dict)
+
+    @model_serializer(mode="wrap")
+    def _omit_empty_aliases(self, handler):
+        data = handler(self)
+        if not self.quantity_aliases:
+            data.pop("quantity_aliases", None)
+        return data
 
     @model_validator(mode="after")
     def _unique_ids(self) -> "IntentBlueprint":
+        self.quantity_aliases = {a: o for a, o in self.quantity_aliases.items() if reserved_alias(o) == a}
         groups = {
             "symbols.name": [s.name for s in self.symbols],
             "equations.id": [e.id for e in self.equations],

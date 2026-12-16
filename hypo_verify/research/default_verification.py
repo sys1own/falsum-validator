@@ -27,6 +27,7 @@ from .positive import seek_violation, static_sweep_eligible
 from .epistemic import ExecutionEvidence
 from .evolution import _SymbolicKernel
 from .falsification import MarginSpec, WitnessEvaluation, _claim_margin, _model_constraints, _is_formula, _ExactTranslator
+from ..algorithms.prng import invar_splitmix64_stateless
 from ..runtime.purity import instrument_purity, purity_audit_from_diag, _SAFE_DIV_SRC
 from ..runtime.kernel_runner import KernelExecutionError
 
@@ -371,6 +372,25 @@ def _certify_invariant_cancellations(graph,code,slots):
     return tuple(invariants)
 
 
+def _joint_candidates(box, limit=16):
+    """Deterministic points that move two or more swept parameters at once: the corners of the swept box (all of them up
+    to four parameters, ``limit`` of them beyond that), then interior points. They only propose a counterexample; every
+    check on a proposal is the one a single-parameter candidate passes."""
+    names = sorted(box)
+    n = len(names)
+    if n < 2: return []
+    if n <= 4:
+        masks = list(range(1 << n))
+    else:
+        full = (1 << n) - 1
+        masks = list(dict.fromkeys([0, full, *(invar_splitmix64_stateless(0, i, 0) & full for i in range(4 * limit))]))[:limit]
+    def at(fractions):
+        return {p: box[p][0] + f * (box[p][1] - box[p][0]) if 0 < f < 1 else box[p][int(f)] for p, f in zip(names, fractions)}
+    corners = [at([(mask >> j) & 1 for j in range(n)]) for mask in masks]
+    interior = [at([0.25 if (mask >> j) & 1 == 0 else 0.75 for j in range(n)]) for mask in masks]
+    return corners + interior
+
+
 def certified_valid_domain(graph, boundary):
     """Prove a positive-volume box, not a sampled interpolation of a boundary."""
     varying = [s for s in graph.mechanism_parameters if graph.omega[s][0] < graph.omega[s][1]]
@@ -693,13 +713,13 @@ class _Kernel:
             if not mutable <= set(self.outputs): raise UnsupportedVerification("UNDECLARED_EXECUTABLE_STATE_UPDATE")
             inputs = set().union(*(m._variables(m._parse(_expression(v))) for v in expected.values()))
             if inputs & set(self.outputs): raise UnsupportedVerification("RECURRENT_MAP_NOT_AN_ALGEBRAIC_MODEL")
-        quantities = [{"symbol":s.symbol, "si_dimension":s.si_dim, "interval":self.graph.omega[s.symbol],
-            "is_state_variable":s.role == "DYNAMIC_STATE", "semantic_tag":s.semantic_tag} for s in self.graph.slots]
         metadata = {s.symbol:{"role":s.role} for s in self.graph.slots}
-        arena = _native.PyHolographicHin(m._json(quantities), m._json(metadata))
-        expressions = {f"{name}:{i}":m._csel(term) for name,e in self.graph.equations.items()
+        terms = {f"{name}:{i}":term for name,e in self.graph.equations.items()
             for i,term in enumerate(m._equation_arithmetic(e.expression))}
-        purity = json.loads(arena.verify_observational_purity(m._json(expressions)))
+        built = m.hin_arena(self.graph, list(terms.values()), metadata)
+        if built is None: raise UnsupportedVerification("ORACLE_DIMENSION_MISMATCH")
+        expressions = {key:m._csel(term) for key,term in terms.items()}
+        purity = json.loads(built[0].verify_observational_purity(m._json(expressions)))
         if not purity["valid"]: raise UnsupportedVerification("ARENA_PURITY_VIOLATION")
         self.margin = _claim_margin(self.graph)
         self.raw_margin = _claim_margin(self.graph, substitute_model=False)
@@ -956,7 +976,7 @@ class DefaultVerificationRunner:
                     "symbol_metadata": {s.symbol: {"unit_scale": list(s.unit_scale)} for s in graph.slots},
                 }
                 terms_of = {name: m._equation_arithmetic(expr) for name, expr in formal_eqs.items()}
-                scaled = m.hin_quantities(graph, [term for terms in terms_of.values() for term in terms])
+                built = m.hin_arena(graph, [term for terms in terms_of.values() for term in terms])
                 arithmetic, owners = {}, {}
                 for eq_name, terms in terms_of.items():
                     for idx_t, term in enumerate(terms):
@@ -964,9 +984,8 @@ class DefaultVerificationRunner:
                         arithmetic[key] = m._csel(term)
                         owners[key] = eq_name
                 reports, dim_scale = {"all_valid": False}, 1
-                if scaled is not None:
-                    quantities, dim_scale = scaled
-                    arena = _native.PyHolographicHin(m._json(quantities), dim_scale=dim_scale)
+                if built is not None:
+                    arena, dim_scale = built
                     reports = json.loads(arena.verify_equations(m._json(arithmetic)))
                 dim_ok = bool(reports.get("all_valid")) and all(
                     (exp := graph.equations.get(owners[rep["equation_name"]])) is not None
@@ -1115,6 +1134,8 @@ class DefaultVerificationRunner:
                         val = lo_p + frac * (hi_p - lo_p)
                         if not math.isclose(val, kernel.base[p], rel_tol=1e-12, abs_tol=1e-12):
                             candidates.append({p: val})
+            if kernel.odes:  # a violation of a trajectory claim may need several parameters to move together
+                candidates.extend(_joint_candidates({p: graph.omega[p] for p in varying_params}))
             if interior := seek_violation(graph):  # e.g. a resonance peak that no endpoint reaches
                 candidates.append(interior)
             for cand_overrides in candidates:

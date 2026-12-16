@@ -131,11 +131,10 @@ class _Oracle:
             if not equivalent:
                 raise UnsupportedVerification("ORACLE_EXECUTABLE_MISMATCH")
         terms = {k: m._parse(e.expression) for k, e in self.outputs.items()}
-        scaled = m.hin_quantities(self.graph, list(terms.values()))
-        if scaled is None:
+        built = m.hin_arena(self.graph, list(terms.values()))
+        if built is None:
             raise UnsupportedVerification("ORACLE_DIMENSION_MISMATCH")
-        quantities, dim_scale = scaled
-        arena = _native.PyHolographicHin(m._json(quantities), dim_scale=dim_scale)
+        arena, dim_scale = built
         exprs = {k: m._csel(term) for k, term in terms.items()}
         dimensions = json.loads(arena.verify_equations(m._json(exprs)))
         def declared(row):
@@ -1128,11 +1127,10 @@ def _fixed_from_ode_kernel(machine, state, code):
 
     # 1. Verify SI dimensions, semantic tags, and observational purity via native HIN arena.
     terms = {k: m._parse(e.expression) for k, e in graph.equations.items()}
-    scaled = m.hin_quantities(graph, list(terms.values()))
-    if scaled is None:
+    built = m.hin_arena(graph, list(terms.values()))
+    if built is None:
         raise UnsupportedVerification("ORACLE_DIMENSION_MISMATCH")
-    quantities, dim_scale = scaled
-    arena = _native.PyHolographicHin(m._json(quantities), dim_scale=dim_scale)
+    arena, dim_scale = built
     exprs = {k: m._csel(term) for k, term in terms.items()}
     dimensions = json.loads(arena.verify_equations(m._json(exprs)))
     if not dimensions["all_valid"] or any(

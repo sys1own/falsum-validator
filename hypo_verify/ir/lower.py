@@ -843,9 +843,9 @@ def sciir_to_research_blueprint(
     mechanism_params: list[str] = []
     control_values: dict[str, float] = {}
 
-    ledger = extract_claim_ledger(user_prompt)
-    from hypo_verify.research.claim_ledger import user_locked_constants
+    from hypo_verify.research.claim_ledger import bind_reserved_aliases, user_locked_constants
 
+    ledger = bind_reserved_aliases(extract_claim_ledger(user_prompt), symbols_sorted)
     control_names = {s.name for s in symbols_sorted if s.role in (SlotRole.CONSTANT, SlotRole.CONTROL_PARAM)}
     locked = user_locked_constants(ledger, control_names)
     from hypo_verify.research.claim_ledger import resolve_symbol

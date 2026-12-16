@@ -140,6 +140,15 @@ def _emit(cb: ProgressCallback | None, event: str, payload: dict[str, Any]) -> N
             pass
 
 
+# An answerable prompt may only end in NEEDS_CLARIFICATION when what is missing is something the USER must supply.
+_CLARIFIABLE = frozenset({"E_UNDERDETERMINED_SYSTEM", "E_DOMAIN_UNBOUND", "E_UNGROUNDED_CLAIM", "E_TEMPORAL_SCOPE_UNBOUND"})
+
+
+def may_clarify(diagnostics: Any, questions: Any) -> bool:
+    """True when ``questions`` may be put to the user: there is something to ask, and no blocking diagnostic is a compile
+    failure the user cannot fix. A repair model that gives up does not make an answerable prompt underdetermined."""
+    return bool(questions) and {d.error_code for d in diagnostics} <= _CLARIFIABLE
+
 @dataclass(frozen=True)
 class FrontendResult:
     ok: bool
@@ -551,7 +560,7 @@ async def run_frontend(
                 else "no diagnostic is repairable inside the patch allow-list (Claim Lock / read-only targets)"
             )
             _add_outcome(entry, f"halted: {halt_reason}")
-            if active_bp.clarification_needed:
+            if may_clarify(cres.diagnostics, active_bp.clarification_needed):
                 return FrontendResult(
                     ok=True,
                     mode=mode,
@@ -616,7 +625,7 @@ async def run_frontend(
             carried = (cres, slc, entry)
             continue
 
-        if not patch.operations and patch.residual_clarification:
+        if not patch.operations and may_clarify(cres.diagnostics, patch.residual_clarification):
             return FrontendResult(
                 ok=True,
                 mode=mode,

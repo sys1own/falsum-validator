@@ -948,7 +948,8 @@ def assemble_blueprint(core: IntentCore, *, user_prompt: str = "") -> AssemblyRe
             horizon_low=horizon_low, horizon_high=horizon_high, symbols=symbols, equations=equations,
             families=list(core.families), conservation_pools=list(core.conservation_pools), functionals=functionals,
             intent_items=claims, analyses=list(core.analyses), assumptions_ledger=ledger,
-            clarification_needed=list(core.clarification_needed))
+            clarification_needed=list(core.clarification_needed),
+            quantity_aliases={a: o for a, o in core.quantity_aliases.items() if any(s.name == a for s in symbols)})
     except (ValidationError, ValueError) as exc:
         raise AssemblyError(f"assembled blueprint failed invar.intent.v1 validation: {exc}") from exc
 

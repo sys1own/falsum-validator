@@ -275,7 +275,8 @@ def proof_lines(certificate, units=None) -> list:
         lines += [f"- **Proof digest:** `{positive.proof_digest}`", f"- **Domain:** {_ranges(positive.domain)}"]
     elif positive.mode == "DUAL_MODE2B_UNIVERSAL_INTERVAL":
         lines += [f"- **Certified margin lower bound over the whole domain:** {_number(positive.certified_margin_lower_bound)}",
-                  f"- **Domain coverage:** {_number(positive.domain_coverage)} of {_ranges(positive.domain)}",
+                  f"- **Domain coverage:** {_number(100 * positive.domain_coverage) if positive.domain_coverage is not None else 'n/a'}% "
+                  f"of the domain {_ranges(positive.domain)}",
                   f"- **Boxes evaluated:** {positive.boxes_evaluated}; certified sub-boxes: {positive.certified_subbox_count}"]
     elif positive.mode == "DUAL_MODE2A_EXISTENCE_WITNESS":
         lo, hi = positive.witness_margin_interval

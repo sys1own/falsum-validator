@@ -16,8 +16,10 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
+
+from ..ir.schema import renamed_symbols
 
 
 TIME_UNIT_TO_SECONDS: Dict[str, float] = {
@@ -153,6 +155,21 @@ def resolve_symbol(name: str, candidates: Iterable[str]) -> Optional[str]:
         return name
     key = symbol_key(name)
     return next((c for c in names if symbol_key(c) == key), None)
+
+
+def bind_reserved_aliases(ledger: "ClaimLedger", symbols: Iterable[Any]) -> "ClaimLedger":
+    """The ledger with every prompt symbol the compiler had to rename (``d`` -> ``d_q``) spelled by its compiled name, so
+    the range or value the prompt states for it binds. Case matters (``D`` is another quantity)."""
+    originals = {symbol_key(user): compiled for compiled, user in renamed_symbols(symbols).items()}
+    if not originals:
+        return ledger
+    def compiled(name: Optional[str]) -> Optional[str]:
+        return originals.get(symbol_key(name), name) if name else name
+    return replace(
+        ledger,
+        pinned_literals=[replace(lit, symbol=compiled(lit.symbol)) for lit in ledger.pinned_literals],
+        intervals={compiled(name): bounds for name, bounds in ledger.intervals.items()},
+        claim_clauses=[replace(clause, symbol_hint=compiled(clause.symbol_hint)) for clause in ledger.claim_clauses])
 
 
 def clause_implied_by_domain(clause: "ClaimClause", box: Mapping[str, Sequence[float]]) -> bool:
@@ -535,6 +552,13 @@ def verify_claim_fidelity(
     from ..ir.provenance import collapse_exact_decimal_ratios
     all_hyp_text = " ".join(collapse_exact_decimal_ratios(str(ob.get("expression") or "")) for ob in hyp_obs)
     hyp_nums = [_to_float(m.group(0)) for m in re.finditer(_NUM_RE, all_hyp_text)]
+    # a threshold the model states by name (`R >= R_min`, `R_min = 30` fixed) is that number: substitution is exact
+    for ob in hyp_obs:
+        try:
+            named = _variables(_parse(str(ob.get("expression"))))
+        except (SyntaxError, ValueError):
+            continue
+        hyp_nums += [float(value) for name, value in (locked_constants or {}).items() if name in named]
     for clause in ledger.claim_clauses:
         if clause_implied_by_domain(clause, box):
             continue

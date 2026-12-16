@@ -279,6 +279,7 @@ async def plan_with_nl_frontend(
 
     sciir_doc = json.loads(sealed.canonical_sciir_jcs)
     compiled_target = _target_id_for_compiled(bp, sciir_doc)
+    nl_report["matched_target_id"] = nl_report.get("matched_target_id") or compiled_target
     feas = _make_feasibility(
         bp.feasibility_verdict, bp.problem_summary, matched_target_id=compiled_target,
         advisories=_advisory_notes(compiled_target) if compiled_target else (
