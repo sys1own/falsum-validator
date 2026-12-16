@@ -282,7 +282,7 @@ The sections above describe `6b99d36` and are unchanged. All listed items are cl
 
 **Closed after the commit above.** A boundary draft written as a margin (`S = R - 30`, require `S >= 0`) was refused by the compile gates as ungrounded. It is now restated as `R >= 30` before the gates run, only when the claim's quote states 30 and compares nothing with 0. The same applies to a single-condition sweep claim (`M = E - 6000`, `M <= 0`). Offline replays only; no live run.
 
-**Still open (wrong verdict, predates this sweep).** The comparator direction check reads only the first comparator of a claim joined by `and`. A draft `E <= 6000 and E >= 6000` for the question `E <= 6000` passes and ends `VERIFIED_FALSIFICATION` although the claim asked is true. It reproduces on `6b99d36`. Margin claims joined by `and` are deliberately not restated, so they do not reach it.
+**Closed afterwards (wrong verdict, predates this sweep).** The comparator direction check read only the first comparator of a claim joined by `and`, so a draft `E <= 6000 and E >= 6000` for the question `E <= 6000` ended `VERIFIED_FALSIFICATION` (also on `6b99d36`). Every condition is now checked, each against the comparator the quote puts beside its own threshold. A condition that only repeats a declared range is exempt. Two limits remain: one number used by two quantities in opposite directions allows either, and a quote with no comparator or direction wording is not checked.
 
 **Still open (fails closed).** Raw model drafts are still not archived, which made the threshold item above harder to diagnose.
 

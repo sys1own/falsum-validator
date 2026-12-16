@@ -6,13 +6,16 @@ import json
 import math
 import os
 import pathlib
+from fractions import Fraction
 from unittest import mock
 
 import pytest
 
 from hypo_verify.cli import main as cli_main
 from hypo_verify.ir.schema import reserved_alias
+from hypo_verify.nl.contracts import IntentClaim
 from hypo_verify.nl.core_schema import IntentCore
+from hypo_verify.nl.fidelity import _check_comparator_polarity
 from hypo_verify.nl.frontend import may_clarify
 from hypo_verify.nl.target_schemas import target_form_to_intent_core, threshold_core
 from hypo_verify.research import falsification as f
@@ -188,6 +191,50 @@ def test_only_boundary_and_static_sweep_claims_are_restated():
     trajectory = core.model_copy(update={"claims": [core.claims[0].model_copy(update={"time_scope": "always"})]})
     other = core.model_copy(update={"archetype_hint": "FIXED_POINT"})
     assert threshold_core(trajectory, prompt)[1] == () and threshold_core(other, prompt)[1] == ()
+
+
+# ------------------------------------------------------------------------------- direction of every compound condition
+ONE_WAY = r"Does $E \le 6000.0$ V/m hold"
+TWO_WAYS = r"Does $E \le 6000.0$ V/m and $G \ge 500.0$ V/m hold"
+
+
+def _agrees(predicate, quote, **ranges):
+    claim = IntentClaim.model_construct(predicate_expr=predicate, source_quote=quote)
+    return _check_comparator_polarity(
+        claim, {name: (Fraction(str(low)), Fraction(str(high))) for name, (low, high) in ranges.items()})
+
+
+@pytest.mark.parametrize("predicate,quote", [
+    ("(E <= 6000.0) and (E >= 6000.0)", ONE_WAY),
+    ("(E >= 6000.0) and (E <= 6000.0)", ONE_WAY),
+    ("E <= 6000.0 and 6000.0 <= E", ONE_WAY),
+    ("(E <= 6000.0) and (G >= 500.0) and (E >= 6000.0)", TWO_WAYS),  # a question with both directions
+    ("(E >= 6000.0) and (G >= 500.0)", TWO_WAYS),
+    ("(E <= 6000.0) and (x >= 1.5)", ONE_WAY),  # the other side, and narrower than the declared range of x
+])
+def test_a_condition_on_the_wrong_side_is_drift_wherever_it_stands(predicate, quote):
+    assert not _agrees(predicate, quote, x=(1, 2))
+
+
+@pytest.mark.parametrize("predicate,quote", [
+    ("E <= 6000.0", ONE_WAY),
+    ("(E <= 6000.0) and (G >= 500.0)", TWO_WAYS),
+    ("(6000.0 >= E) and (500.0 <= G)", TWO_WAYS),
+    ("(x_1 >= 2) and (y >= 1)", "with x_1 >= 2 and y >= 1"),  # the digit of a name is not a threshold
+    ("(y >= 1.5) and (x <= 2)", "a point with y >= 1.5"),  # repeats the declared range of x
+    ("(y >= 1) and (y <= 2)", "a point with y in [1, 2]"),  # the quote states no direction
+])
+def test_compound_claims_that_say_what_was_asked_still_pass(predicate, quote):
+    assert _agrees(predicate, quote, x=(1, 2))
+
+
+@pytest.mark.parametrize("conditions", [[("E", "<=", "6000.0"), ("E", ">=", "6000.0")],
+                                        [("E", ">=", "6000.0"), ("E", "<=", "6000.0")]])
+def test_an_unasked_condition_cannot_falsify_a_true_claim(tmp_path, conditions):
+    form = dict(c.gap_form("g_p", "6000.0"), conditions=[dict(lhs=a, op=op, rhs=r) for a, op, r in conditions])
+    result = _run(c.gap_prompt("g_p", "6000.0"), form, tmp_path)
+    assert result.epistemic_verdict == "INCONCLUSIVE_UNVERIFIED"
+    assert "E_PREDICATE_DRIFT" in json.dumps(result.meaningfulness_certificate.model_dump(mode="json"))
 
 
 # ---------------------------------------------------------------------------------------------------- E1 + E2 + C1

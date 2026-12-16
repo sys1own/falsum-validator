@@ -641,8 +641,7 @@ def threshold_core(core: IntentCore, prompt: str) -> tuple[IntentCore, tuple[str
     An exact identity (in floating point too: a difference has the sign of its comparison), so every check then reads the
     threshold the user wrote. Applied only when the claim's quote states the number ``c`` and compares nothing with zero;
     a question that is itself put as a margin, any other expression and any other kind of claim are returned unchanged.
-    A claim of several conditions joined by ``and`` is left alone: only its first comparator is checked against the quote,
-    so restating a later one could let a condition the question never asked through."""
+    A claim of several conditions joined by ``and`` is left alone."""
     constants = {q.name: q.value_expr.strip() for q in core.quantities if q.value_expr.strip()}
     defined = {e.lhs.strip(): e.rhs for e in core.equations if e.form == "algebraic_explicit"}
 

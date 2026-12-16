@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 import json
+import ast
+from typing import Mapping
 import re
 import unicodedata
 
@@ -112,35 +114,97 @@ def _collect_blueprint_numbers(bp: IntentBlueprint) -> set[Fraction]:
     return nums
 
 
-def _check_comparator_polarity(item: IntentClaim) -> bool:
-    """Check that the comparator in predicate_expr does not contradict source_quote."""
-    m = _CMP_IN_PRED_RE.search(item.predicate_expr)
-    if not m:
-        return True
-    op = m.group(1)
-    q = normalize_latex_comparators(item.source_quote or "")
+def _quoted_directions(quote: str) -> tuple[str, ...] | None:
+    """The comparators the quoted words allow; None when they state no direction."""
+    q = normalize_latex_comparators(quote or "")
+    above, below = (">=", ">"), ("<=", "<")
     # Explicit symbols in quote take precedence; a multi-clause quote may carry both >= and <=.
-    has_ge = ">=" in q or "≥" in q
-    has_le = "<=" in q or "≤" in q
-    if has_ge and not has_le:
-        return op in (">=", ">")
-    if has_le and not has_ge:
-        return op in ("<=", "<")
-    if has_ge and has_le:
-        return op in (">=", ">", "<=", "<")
-    has_ge_p = bool(_GE_PHRASES.search(q))
-    has_le_p = bool(_LE_PHRASES.search(q))
-    if has_ge_p and not has_le_p:
-        return op in (">=", ">")
-    if has_le_p and not has_ge_p:
-        return op in ("<=", "<")
-    if has_ge_p and has_le_p:
-        return op in (">=", ">", "<=", "<")
-    if _GT_PHRASES.search(q) and not _LT_PHRASES.search(q):
-        return op in (">", ">=")
-    if _LT_PHRASES.search(q) and not _GT_PHRASES.search(q):
-        return op in ("<", "<=")
-    return True
+    for has_above, has_below in (
+            (">=" in q or "≥" in q, "<=" in q or "≤" in q),
+            (bool(_GE_PHRASES.search(q)), bool(_LE_PHRASES.search(q))),
+            (bool(_GT_PHRASES.search(q)), bool(_LT_PHRASES.search(q)))):
+        if has_above or has_below:
+            return (above if has_above else ()) + (below if has_below else ())
+    return None
+
+
+_COMPARATORS = {ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">=", ast.Eq: "==", ast.NotEq: "!="}
+_MIRRORED = {"<": ">", "<=": ">=", ">": "<", ">=": "<=", "==": "==", "!=": "!="}
+
+
+def _conditions(predicate: str) -> list[tuple[str, str, str]]:
+    """``(left, comparator, right)`` for every comparison in the predicate; the operands are '' where it cannot be parsed."""
+    text = predicate.replace("^", "**")
+    try:
+        tree = ast.parse(text.strip(), mode="eval")
+    except SyntaxError:
+        return [("", op, "") for op in _CMP_IN_PRED_RE.findall(predicate)]
+    found = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            operands = [ast.get_source_segment(text.strip(), x) or "" for x in (node.left, *node.comparators)]
+            found += [(left, _COMPARATORS.get(type(op), "?"), right)
+                      for left, op, right in zip(operands, node.ops, operands[1:])]
+    return found
+
+
+def _restates_range(left: str, op: str, right: str, ranges: Mapping[str, tuple[Fraction | None, Fraction | None]]) -> bool:
+    """``x <= 2`` for ``x`` declared in [1, 2]: true at every point of the box, so it cannot change a verdict."""
+    if left not in ranges:
+        left, op, right = right, _MIRRORED.get(op, "?"), left
+    low, high = ranges.get(left, (None, None))
+    bound = _to_fraction(right)
+    if bound is None:
+        return False
+    if op in ("<=", "<"):
+        return high is not None and (high <= bound if op == "<=" else high < bound)
+    if op in (">=", ">"):
+        return low is not None and (low >= bound if op == ">=" else low > bound)
+    return False
+
+
+def _comparators_beside(quote: str, bound: Fraction) -> set[str]:
+    """The comparators the quoted words put next to the number ``bound``, each read as ``quantity <comparator> bound``."""
+    q = normalize_latex_comparators(quote or "")
+    found: set[str] = set()
+    for match in _NUMBER.finditer(q):
+        if match.start() and (q[match.start() - 1].isalnum() or q[match.start() - 1] in "_{."):
+            continue  # part of a name such as x_1, not a threshold
+        value, end = _to_fraction(match.group(0)), match.end()
+        if value is not None and (tail := _SCI_TAIL_RE.match(q, end)):
+            value, end = value * Fraction(10) ** int(tail.group(1).replace("−", "-")), tail.end()
+        if value != bound:
+            continue
+        if before := re.search(r"(<=|>=|≤|≥|<|>)\s*$", q[:match.start()]):
+            found.add(before.group(1).replace("≤", "<=").replace("≥", ">="))
+        if after := re.match(r"\s*(<=|>=|≤|≥|<|>)", q[end:]):
+            found.add(_MIRRORED[after.group(1).replace("≤", "<=").replace("≥", ">=")])
+    return found
+
+
+def _check_comparator_polarity(item: IntentClaim,
+                               ranges: Mapping[str, tuple[Fraction | None, Fraction | None]] | None = None) -> bool:
+    """Check that no comparator in predicate_expr contradicts source_quote.
+
+    Every condition of a compound claim counts, and each one is held to the comparators the quote puts beside its own
+    threshold: a question using both directions does not allow either direction for every quantity."""
+    conditions = _conditions(item.predicate_expr)
+    allowed = _quoted_directions(item.source_quote)
+    if not conditions or allowed is None:
+        return True
+    compound = len(conditions) > 1
+
+    def agrees(left: str, op: str, right: str) -> bool:
+        if compound and op in ("<", "<=", ">", ">="):
+            bound, direction = _to_fraction(right), op
+            if bound is None:
+                bound, direction = _to_fraction(left), _MIRRORED[op]
+            stated = _comparators_beside(item.source_quote, bound) if bound is not None else set()
+            if stated:
+                return any(direction[0] == beside[0] for beside in stated)  # same side; strictness is not compared
+        return op in allowed
+
+    return all(agrees(*c) or compound and _restates_range(*c, ranges or {}) for c in conditions)
 
 
 _SIGN_CONSTRAINT_RE = re.compile(
@@ -412,7 +476,8 @@ def check_fidelity(
                 continue
 
             # Check 4: Comparator & sign polarity
-            if not _check_comparator_polarity(item):
+            ranges = {s.name: (_to_fraction(s.domain_low), _to_fraction(s.domain_high)) for s in blueprint.symbols}
+            if not _check_comparator_polarity(item, ranges):
                 diags.append(
                     DiagnosticItem(
                         error_code="E_PREDICATE_DRIFT",
